@@ -34,8 +34,13 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
+      - name: Initialize PostgreSQL baseline schema
+        env:
+          PGPASSWORD: worklens_ci_password
+        run: psql -h 127.0.0.1 -p 5432 -U worklens -d worklens -v ON_ERROR_STOP=1 -f src/main/resources/db/migration/V1__baseline.sql
       - name: Run Maven tests
         env:
+          TZ: Asia/Shanghai
           WORKLENS_DB_HOST: 127.0.0.1
           WORKLENS_DB_PORT: "5432"
           WORKLENS_DB_NAME: worklens
@@ -59,6 +64,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run unit tests
+        env:
+          TZ: Asia/Shanghai
         run: npm test
       - name: Build
         run: npm run build
