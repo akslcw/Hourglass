@@ -177,7 +177,7 @@ class UsageRecordControllerIntegrationTests extends PostgresIntegrationTestSuppo
                                   "startedAt": "%sT10:00:00",
                                   "endedAt": "%sT10:30:00"
                                 }
-                                """.formatted(RECENT_DATE, RECENT_DATE).formatted(longName)))
+                                """.formatted(longName, RECENT_DATE, RECENT_DATE)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.appName").value(expectedTruncated));
     }
