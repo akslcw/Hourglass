@@ -1,5 +1,7 @@
 # WorkLens
 
+[![CI](https://github.com/akslcw/WorkLens/actions/workflows/ci.yml/badge.svg)](https://github.com/akslcw/WorkLens/actions/workflows/ci.yml)
+
 WorkLens 采集 Windows 桌面应用使用数据，为员工提供个人回顾，为管理者提供隐私受限的团队聚合分析和自动报告。
 
 > 当前状态：已完成八阶段真实回归测试。
