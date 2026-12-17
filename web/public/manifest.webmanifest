@@ -1,13 +1,13 @@
 {
   "name": "沙漏 Hourglass",
   "short_name": "沙漏",
-  "description": "本地优先的私人全生活助理",
+  "description": "本地优先的阶段计划与全生活时间对账工作台",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f6f1e9",
-  "theme_color": "#f6f1e9",
+  "background_color": "#f2f2f2",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icon.svg",

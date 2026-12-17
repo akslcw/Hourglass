@@ -12,6 +12,7 @@ export interface RhythmBlock {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+const pad = (n: number) => String(n).padStart(2, '0')
 
 /**
  * Map timeline segments onto a day bar. Segments are clipped to [dayStart, dayEnd);
@@ -44,16 +45,32 @@ export function nowPosition(now: number, dayStart: number, dayEnd: number): numb
   return ((now - dayStart) / (dayEnd - dayStart)) * 100
 }
 
-/** Hour ticks with percent offsets; handles 23/25 h DST days by using real timestamps. */
-export function hourTicks(dayStart: number, dayEnd: number, every = 3): { hour: number; left: number }[] {
-  const ticks: { hour: number; left: number }[] = []
+/**
+ * Hour ticks with percent offsets across [dayStart, dayEnd].
+ * `hour` is offset hours `0..24` from `dayStart` (backward-compatible with unit tests),
+ * while `clockLabel` is the actual wall-clock hour label (e.g. `04`, `08`, `12`, ..., `00`, `04`).
+ */
+export function hourTicks(
+  dayStart: number,
+  dayEnd: number,
+  every = 4,
+): { hour: number; clockHour: number; label: string; left: number }[] {
+  const ticks: { hour: number; clockHour: number; label: string; left: number }[] = []
   const span = dayEnd - dayStart
-  const d = new Date(dayStart)
+  if (span <= 0) return ticks
+  const startHour = new Date(dayStart).getHours()
   for (let h = 0; h <= 24; h += every) {
-    const t = new Date(d)
-    t.setHours(h, 0, 0, 0)
+    const t = new Date(dayStart)
+    t.setHours(startHour + h, 0, 0, 0)
     const ms = h === 24 ? dayEnd : t.getTime()
-    ticks.push({ hour: h, left: clamp(((ms - dayStart) / span) * 100, 0, 100) })
+    const clockHour = (startHour + h) % 24
+    const label = h === 24 && startHour !== 0 ? `+${pad(clockHour)}` : pad(clockHour)
+    ticks.push({
+      hour: h,
+      clockHour,
+      label,
+      left: clamp(((ms - dayStart) / span) * 100, 0, 100),
+    })
   }
   return ticks
 }

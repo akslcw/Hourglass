@@ -50,6 +50,13 @@ func (srv *Server) routes() {
 
 	m.HandleFunc("GET /api/status", srv.handleStatus)
 	m.HandleFunc("GET /api/timeline", srv.handleTimeline)
+	m.HandleFunc("POST /api/timeline/bind", srv.handleBindTimeline)
+
+	m.HandleFunc("GET /api/plan", srv.handleGetPlan)
+	m.HandleFunc("PUT /api/plan", srv.handlePutPlan)
+	m.HandleFunc("POST /api/plan/tasks", srv.handleCreatePlanTask)
+	m.HandleFunc("PATCH /api/plan/tasks/{id}", srv.handleUpdatePlanTask)
+	m.HandleFunc("DELETE /api/plan/tasks/{id}", srv.handleDeletePlanTask)
 
 	m.HandleFunc("POST /api/life-entries", srv.handleCreateLifeEntry)
 	m.HandleFunc("PATCH /api/life-entries/{id}", srv.handleUpdateLifeEntry)
@@ -69,6 +76,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/assistant/review", srv.handlePostReview)
 	m.HandleFunc("POST /api/assistant/chat", srv.handleChat)
 	m.HandleFunc("POST /api/assistant/note", srv.handleNote)
+	m.HandleFunc("POST /api/assistant/test", srv.handleTestAssistant)
 
 	m.HandleFunc("GET /api/trends", srv.handleTrends)
 
@@ -116,19 +124,248 @@ func (srv *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
 	if dateStr == "" {
-		dateStr = now.Format("2006-01-02")
+		dateStr = model.PhysiologicalDate(now)
 	}
 	cfg := assistant.LoadConfig(srv.store)
-	var open *model.Span
-	if dateStr == now.Format("2006-01-02") {
-		open = srv.tracker.OpenSpan()
-	}
-	dv, err := timeline.LoadDay(srv.store, dateStr, now, open, cfg.OfflineGapMinutes)
+	dv, err := timeline.LoadDay(srv.store, dateStr, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, dv)
+}
+
+func (srv *Server) handleBindTimeline(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Kind      string `json:"kind"`
+		ID        string `json:"id"`
+		StartedAt int64  `json:"startedAt"`
+		EndedAt   int64  `json:"endedAt"`
+		App       string `json:"app"`
+		TaskID    string `json:"taskId"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	taskID := strings.TrimSpace(body.TaskID)
+	if taskID != "" {
+		if _, err := srv.store.GetPlanTask(taskID); errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "plan task not found")
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	switch strings.TrimSpace(body.Kind) {
+	case "life":
+		id := strings.TrimSpace(body.ID)
+		if id == "" {
+			writeErr(w, http.StatusBadRequest, "id is required for life segment binding")
+			return
+		}
+		n, err := srv.store.BindLifeEntryTask(id, taskID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "life entry not found")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n})
+
+	case "activity":
+		if body.EndedAt <= body.StartedAt && strings.TrimSpace(body.ID) == "" {
+			writeErr(w, http.StatusBadRequest, "endedAt > startedAt or id is required for activity binding")
+			return
+		}
+		ids, err := srv.store.BindActivitySpansTask(body.StartedAt, body.EndedAt, body.App, body.ID, taskID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		srv.tracker.SetSpanTaskID(ids, taskID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": len(ids)})
+
+	default:
+		writeErr(w, http.StatusBadRequest, "kind must be activity or life")
+	}
+}
+
+func (srv *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
+	if dateStr == "" {
+		dateStr = model.PhysiologicalDate(now)
+	}
+	cfg := assistant.LoadConfig(srv.store)
+	pv, err := timeline.LoadPlan(srv.store, dateStr, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, pv)
+}
+
+func (srv *Server) handlePutPlan(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title     string `json:"title"`
+		Guardrail string `json:"guardrail"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := srv.store.UpsertActiveStagePlan(strings.TrimSpace(body.Title), strings.TrimSpace(body.Guardrail)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	now := time.Now()
+	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
+	if dateStr == "" {
+		dateStr = model.PhysiologicalDate(now)
+	}
+	cfg := assistant.LoadConfig(srv.store)
+	pv, err := timeline.LoadPlan(srv.store, dateStr, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, pv)
+}
+
+func (srv *Server) handleCreatePlanTask(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title          string `json:"title"`
+		Code           string `json:"code"`
+		TargetDailyMin *int   `json:"targetDailyMin"`
+		MatchPattern   string `json:"matchPattern"`
+		Status         string `json:"status"`
+		SortOrder      *int   `json:"sortOrder"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		writeErr(w, http.StatusBadRequest, "title cannot be empty")
+		return
+	}
+	targetMin := 60
+	if body.TargetDailyMin != nil {
+		if *body.TargetDailyMin < 0 {
+			writeErr(w, http.StatusBadRequest, "targetDailyMin cannot be negative")
+			return
+		}
+		if *body.TargetDailyMin > 0 {
+			targetMin = *body.TargetDailyMin
+		}
+	}
+	status := strings.TrimSpace(body.Status)
+	if status == "" {
+		status = model.TaskStatusActive
+	} else if !model.ValidTaskStatus(status) {
+		writeErr(w, http.StatusBadRequest, "status must be active or done")
+		return
+	}
+	sortOrder := 0
+	if body.SortOrder != nil {
+		sortOrder = *body.SortOrder
+	}
+
+	created, err := srv.store.CreatePlanTask(model.PlanTask{
+		Title:          title,
+		Code:           strings.TrimSpace(body.Code),
+		TargetDailyMin: targetMin,
+		MatchPattern:   strings.TrimSpace(body.MatchPattern),
+		Status:         status,
+		SortOrder:      sortOrder,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg := assistant.LoadConfig(srv.store)
+	tv, err := timeline.LoadPlanTaskView(srv.store, created, time.Now(), srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		writeJSON(w, http.StatusCreated, created)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tv)
+}
+
+func (srv *Server) handleUpdatePlanTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Title          *string `json:"title"`
+		Code           *string `json:"code"`
+		TargetDailyMin *int    `json:"targetDailyMin"`
+		MatchPattern   *string `json:"matchPattern"`
+		Status         *string `json:"status"`
+		SortOrder      *int    `json:"sortOrder"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Title != nil && strings.TrimSpace(*body.Title) == "" {
+		writeErr(w, http.StatusBadRequest, "title cannot be empty")
+		return
+	}
+	if body.Code != nil && strings.TrimSpace(*body.Code) == "" {
+		writeErr(w, http.StatusBadRequest, "code cannot be empty")
+		return
+	}
+	if body.TargetDailyMin != nil && *body.TargetDailyMin < 0 {
+		writeErr(w, http.StatusBadRequest, "targetDailyMin cannot be negative")
+		return
+	}
+	if body.Status != nil && !model.ValidTaskStatus(strings.TrimSpace(*body.Status)) {
+		writeErr(w, http.StatusBadRequest, "status must be active or done")
+		return
+	}
+
+	updated, err := srv.store.UpdatePlanTask(id, store.PlanTaskPatch{
+		Title:          body.Title,
+		Code:           body.Code,
+		TargetDailyMin: body.TargetDailyMin,
+		MatchPattern:   body.MatchPattern,
+		Status:         body.Status,
+		SortOrder:      body.SortOrder,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "plan task not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg := assistant.LoadConfig(srv.store)
+	tv, err := timeline.LoadPlanTaskView(srv.store, updated, time.Now(), srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+	writeJSON(w, http.StatusOK, tv)
+}
+
+func (srv *Server) handleDeletePlanTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := srv.store.DeletePlanTask(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "plan task not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (srv *Server) handleCreateLifeEntry(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +375,7 @@ func (srv *Server) handleCreateLifeEntry(w http.ResponseWriter, r *http.Request)
 		Category  string `json:"category"`
 		Title     string `json:"title"`
 		Note      string `json:"note"`
+		TaskID    string `json:"taskId"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -154,6 +392,16 @@ func (srv *Server) handleCreateLifeEntry(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid category")
 		return
 	}
+	taskID := strings.TrimSpace(body.TaskID)
+	if taskID != "" {
+		if _, err := srv.store.GetPlanTask(taskID); errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusBadRequest, "invalid taskId")
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	created, err := srv.store.CreateLifeEntry(model.LifeEntry{
 		StartedAt: body.StartedAt,
 		EndedAt:   body.EndedAt,
@@ -161,6 +409,7 @@ func (srv *Server) handleCreateLifeEntry(w http.ResponseWriter, r *http.Request)
 		Title:     strings.TrimSpace(body.Title),
 		Note:      strings.TrimSpace(body.Note),
 		Source:    model.SourceManual,
+		TaskID:    taskID,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -177,6 +426,7 @@ func (srv *Server) handleUpdateLifeEntry(w http.ResponseWriter, r *http.Request)
 		Category  *string `json:"category"`
 		Title     *string `json:"title"`
 		Note      *string `json:"note"`
+		TaskID    *string `json:"taskId"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -207,12 +457,25 @@ func (srv *Server) handleUpdateLifeEntry(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid category")
 		return
 	}
+	if body.TaskID != nil {
+		tid := strings.TrimSpace(*body.TaskID)
+		if tid != "" {
+			if _, err := srv.store.GetPlanTask(tid); errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusBadRequest, "invalid taskId")
+				return
+			} else if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
 	updated, err := srv.store.UpdateLifeEntry(id, store.LifeEntryPatch{
 		StartedAt: body.StartedAt,
 		EndedAt:   body.EndedAt,
 		Category:  body.Category,
 		Title:     body.Title,
 		Note:      body.Note,
+		TaskID:    body.TaskID,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "life entry not found")
@@ -441,7 +704,7 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
 	if dateStr == "" {
-		dateStr = time.Now().Format("2006-01-02")
+		dateStr = model.PhysiologicalDate(time.Now())
 	}
 	rev, err := srv.assistant.GetReview(dateStr)
 	if errors.Is(err, store.ErrNotFound) {
@@ -465,7 +728,7 @@ func (srv *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 	}
 	dateStr := strings.TrimSpace(body.Date)
 	if dateStr == "" {
-		dateStr = time.Now().Format("2006-01-02")
+		dateStr = model.PhysiologicalDate(time.Now())
 	}
 	rev, err := srv.assistant.GenerateReview(r.Context(), dateStr)
 	if err != nil {
@@ -493,8 +756,9 @@ func (srv *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func (srv *Server) handleNote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text string `json:"text"`
-		At   int64  `json:"at"`
+		Text   string `json:"text"`
+		At     int64  `json:"at"`
+		TaskID string `json:"taskId"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -504,12 +768,38 @@ func (srv *Server) handleNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "text cannot be empty")
 		return
 	}
-	res, err := srv.assistant.ParseAndCreateNote(r.Context(), body.Text, body.At)
+	taskID := strings.TrimSpace(body.TaskID)
+	if taskID != "" {
+		if _, err := srv.store.GetPlanTask(taskID); errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusBadRequest, "invalid taskId")
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	res, err := srv.assistant.ParseAndCreateNote(r.Context(), body.Text, body.At, taskID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (srv *Server) handleTestAssistant(w http.ResponseWriter, r *http.Request) {
+	var body assistant.TestOverride
+	if r.Body != nil {
+		if err := decodeJSONOptional(w, r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	res, status, err := srv.assistant.TestConnection(r.Context(), body)
+	if err != nil {
+		writeErr(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (srv *Server) handleTrends(w http.ResponseWriter, r *http.Request) {

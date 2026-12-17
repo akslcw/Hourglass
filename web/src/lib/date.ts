@@ -1,5 +1,7 @@
-/** Date helpers. Dates (`YYYY-MM-DD`) are interpreted in the browser's local timezone,
- * which matches the engine's local timezone because both run on the same machine. */
+/** Date helpers. Dates (`YYYY-MM-DD`) are interpreted in the browser's local timezone.
+ * Physiological day rollover is 04:00 local time (matching core DayRolloverHour = 4). */
+
+export const DAY_ROLLOVER_HOUR = 4
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -7,8 +9,17 @@ export function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/** Physiological date key: timestamps before 04:00 local belong to the previous date. */
+export function physiologicalDateKey(now: Date = new Date()): string {
+  const d = new Date(now)
+  if (d.getHours() < DAY_ROLLOVER_HOUR) {
+    d.setDate(d.getDate() - 1)
+  }
+  return toDateKey(d)
+}
+
 export function todayKey(now: Date = new Date()): string {
-  return toDateKey(now)
+  return physiologicalDateKey(now)
 }
 
 export function parseDateKey(key: string): Date {
@@ -22,9 +33,18 @@ export function shiftDate(key: string, days: number): string {
   return toDateKey(d)
 }
 
-/** [start, end) of a local calendar day in epoch ms (handles DST days of 23/25 h). */
+/** [start, end) of a local calendar day (00:00 -> 24:00) in epoch ms. */
 export function dayBounds(key: string): [number, number] {
   const start = parseDateKey(key)
+  const end = new Date(start)
+  end.setDate(end.getDate() + 1)
+  return [start.getTime(), end.getTime()]
+}
+
+/** [start, end) of a physiological day (04:00 -> next day 04:00) in epoch ms. */
+export function physiologicalDayBounds(key: string): [number, number] {
+  const start = parseDateKey(key)
+  start.setHours(DAY_ROLLOVER_HOUR, 0, 0, 0)
   const end = new Date(start)
   end.setDate(end.getDate() + 1)
   return [start.getTime(), end.getTime()]

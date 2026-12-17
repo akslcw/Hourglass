@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-17T07:53:00Z",
+  "title": "Design System: 沙漏 Hourglass",
+  "extensions": {
+    "colorMeta": {
+      "utility-red": {
+        "role": "primary",
+        "displayName": "功能信号红 Utility Red",
+        "canonical": "#c80010",
+        "tonalRamp": ["#3b0004", "#630007", "#8a000b", "#a1000d", "#c80010", "#e33b48", "#f5a3a9", "#fff5f5"]
+      },
+      "utility-red-deep": {
+        "role": "primary-hover",
+        "displayName": "深信号红 Deep Utility Red",
+        "canonical": "#a1000d",
+        "tonalRamp": ["#2e0003", "#520006", "#780009", "#a1000d", "#c80010", "#df4a56", "#f2adb3", "#fdebec"]
+      },
+      "ink-black": {
+        "role": "neutral-ink",
+        "displayName": "浓墨黑 Ink Black",
+        "canonical": "#111111",
+        "tonalRamp": ["#111111", "#24292f", "#373e47", "#464e57", "#57606a", "#8d97a5", "#c2c9d2", "#f3f5f8"]
+      },
+      "ink-secondary": {
+        "role": "neutral-ink-secondary",
+        "displayName": "次级墨色 Secondary Ink",
+        "canonical": "#262626",
+        "tonalRamp": ["#181818", "#262626", "#3a3a3a", "#525252", "#6e6e6e", "#9e9e9e", "#d6d6d6", "#f7f7f7"]
+      },
+      "ink-muted": {
+        "role": "neutral-ink-muted",
+        "displayName": "静音炭灰 Muted Gray",
+        "canonical": "#525252",
+        "tonalRamp": ["#1a1a1a", "#2e2e2e", "#404040", "#525252", "#6e6e6e", "#9e9e9e", "#d6d6d6", "#f5f5f5"]
+      },
+      "ink-faint": {
+        "role": "neutral-ink-faint",
+        "displayName": "底线中灰 Faint Gray",
+        "canonical": "#666666",
+        "tonalRamp": ["#1d1d1d", "#333333", "#4d4d4d", "#666666", "#808080", "#a8a8a8", "#d6d6d6", "#f7f7f7"]
+      },
+      "canvas-gray": {
+        "role": "neutral-background",
+        "displayName": "拼贴底版灰 Canvas Gray",
+        "canonical": "#f2f2f2",
+        "tonalRamp": ["#111111", "#1d1d1d", "#333333", "#595959", "#8c8c8c", "#c7c7c7", "#e5e5e5", "#f2f2f2"]
+      },
+      "module-white": {
+        "role": "neutral-surface",
+        "displayName": "模块纯白 Module White",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#181818", "#262626", "#424242", "#6b6b6b", "#9e9e9e", "#d6d6d6", "#f2f2f2", "#ffffff"]
+      },
+      "header-gray": {
+        "role": "neutral-surface-subtle",
+        "displayName": "顶栏浅灰 Header Gray",
+        "canonical": "#f7f7f7",
+        "tonalRamp": ["#1d1d1d", "#2e2e2e", "#4a4a4a", "#707070", "#9e9e9e", "#cccccc", "#ebebeb", "#f7f7f7"]
+      },
+      "hover-gray": {
+        "role": "neutral-surface-hover",
+        "displayName": "悬停浅灰 Hover Gray",
+        "canonical": "#ebebeb",
+        "tonalRamp": ["#202020", "#303030", "#4d4d4d", "#737373", "#9e9e9e", "#c7c7c7", "#dedede", "#ebebeb"]
+      },
+      "life-ivory": {
+        "role": "semantic-life-surface",
+        "displayName": "生活象牙底 Life Ivory",
+        "canonical": "#faf8f2",
+        "tonalRamp": ["#1c1b17", "#2f2e26", "#4f4c3e", "#74705d", "#9f9a85", "#cac5b2", "#eae6d8", "#faf8f2"]
+      },
+      "drift-blush": {
+        "role": "semantic-drift-surface",
+        "displayName": "偏航警示底 Drift Blush",
+        "canonical": "#fff5f5",
+        "tonalRamp": ["#241517", "#471c22", "#732630", "#a12f3d", "#cb626e", "#e89fa7", "#f7d4d8", "#fff5f5"]
+      },
+      "rule-gray": {
+        "role": "neutral-border",
+        "displayName": "模块细线灰 Rule Gray",
+        "canonical": "#d6d6d6",
+        "tonalRamp": ["#1d1d1d", "#303030", "#4d4d4d", "#707070", "#9e9e9e", "#bdbdbd", "#d6d6d6", "#f0f0f0"]
+      },
+      "rule-strong": {
+        "role": "neutral-border-strong",
+        "displayName": "控件边框灰 Strong Rule Gray",
+        "canonical": "#9e9e9e",
+        "tonalRamp": ["#1c1c1c", "#303030", "#4d4d4d", "#737373", "#9e9e9e", "#bdbdbd", "#dedede", "#f5f5f5"]
+      },
+      "rule-subtle": {
+        "role": "neutral-border-subtle",
+        "displayName": "内部分隔浅灰 Subtle Divider Gray",
+        "canonical": "#e5e5e5",
+        "tonalRamp": ["#181818", "#242424", "#404040", "#666666", "#969696", "#c2c2c2", "#e5e5e5", "#f7f7f7"]
+      },
+      "status-green": {
+        "role": "semantic-ok",
+        "displayName": "语义采集绿 Status Green",
+        "canonical": "#126b32",
+        "tonalRamp": ["#072913", "#0c4721", "#126b32", "#198c43", "#32ad5e", "#6fd191", "#b8ebc9", "#eefaf2"]
+      },
+      "status-amber": {
+        "role": "semantic-warn",
+        "displayName": "暂停琥珀棕 Status Amber",
+        "canonical": "#8a3c09",
+        "tonalRamp": ["#331502", "#5c2705", "#8a3c09", "#b05112", "#d47535", "#eba371", "#f7d2b7", "#fdf3ec"]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline / Page H1",
+        "purpose": "各视图顶部通栏主标题（.page-h1），与模块标题拉开 1.36× 明确层级。"
+      },
+      "module-title": {
+        "displayName": "Module Title / H2",
+        "purpose": "模块顶栏标题（.mod-title），始终与功能红角标同行排列。"
+      },
+      "metric-value": {
+        "displayName": "Metric Value",
+        "purpose": "核心对账格与周期趋势 KPI 等宽数值。"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "时间轴活动主名称、导师复盘正文与表单输入内容。"
+      },
+      "label": {
+        "displayName": "Label & Micro Data",
+        "purpose": "模块角标、时间戳列、分类筛选芯片与图表刻度（严格 ≥12px）。"
+      },
+      "code": {
+        "displayName": "Code / Pattern",
+        "purpose": "隐私规则匹配词与展开后的原始窗口标题。"
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-menu",
+        "value": "0 6px 18px rgba(17, 17, 17, 0.14)",
+        "purpose": "仅限顶栏采集状态浮动菜单与右下角撤销通知条使用；主工作面模块保持零阴影平面线框。"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-snap",
+        "value": "140ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "按钮、行悬停与通知条进出的快速无拖泥带水反馈，遵循 prefers-reduced-motion。"
+      }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "768px" },
+      { "name": "tablet", "value": "1140px" },
+      { "name": "workbench-max", "value": "1480px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Utility Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "功能红实心首要行动按钮（记入时间轴、生成导师复盘、保存设置）。",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">生成导师对账复盘</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 10px; border-radius: 2px; border: 1px solid #c80010; background: #c80010; color: #ffffff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 140ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-primary:hover { background: #a1000d; border-color: #a1000d; } .ds-btn-primary:focus-visible { outline: 2px solid #c80010; outline-offset: 1px; } .ds-btn-primary:active { background: #8a000b; }"
+    },
+    {
+      "name": "Secondary Ruled Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "白底细线常规操作按钮（改绑、规则、测试连接、精确时段）。",
+      "html": "<button class=\"ds-btn-sec\" type=\"button\">测试连接</button>",
+      "css": ".ds-btn-sec { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 10px; border-radius: 2px; border: 1px solid #8d97a5; background: #ffffff; color: #111111; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; } .ds-btn-sec:hover { background: #e9edf2; border-color: #111111; } .ds-btn-sec:focus-visible { outline: 2px solid #c80010; outline-offset: 1px; } .ds-btn-sec:active { background: #dde2e8; }"
+    },
+    {
+      "name": "Ruled Module Header & Panel",
+      "kind": "card",
+      "refersTo": "module-panel",
+      "description": "日式高密度 1px 细线矩形模块容器与实心功能红页签顶栏。",
+      "html": "<section class=\"ds-mod\"><div class=\"ds-mod-head\"><div class=\"ds-mod-left\"><span class=\"ds-mod-tag\">计划</span><h2 class=\"ds-mod-title\">阶段子任务绑定</h2></div><span class=\"ds-mod-meta\">04:00 起算</span></div><div class=\"ds-mod-body\">[T1] Go 核心引擎与多端同步协议 · 2h50m / 3h</div></section>",
+      "css": ".ds-mod { background: #ffffff; border: 1px solid #c2c9d2; border-radius: 2px; color: #111111; font-size: 13px; } .ds-mod-head { min-height: 30px; padding: 4px 10px; background: #f3f5f8; border-bottom: 1px solid #c2c9d2; display: flex; align-items: center; justify-content: space-between; gap: 8px; } .ds-mod-left { display: inline-flex; align-items: center; gap: 7px; } .ds-mod-tag { padding: 1px 6px; background: #c80010; color: #ffffff; font-size: 12px; font-weight: 700; border-radius: 1px; } .ds-mod-title { margin: 0; font-size: 14px; font-weight: 800; } .ds-mod-meta { font-size: 12px; color: #464e57; } .ds-mod-body { padding: 10px; font-weight: 600; }"
+    },
+    {
+      "name": "Quick Capture Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "置顶统一随手记与子任务关联输入框。",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"一句话快记或关联子任务（例：刚跑完 5km #T3）\" />",
+      "css": ".ds-input { width: 100%; min-height: 30px; padding: 5px 9px; border-radius: 2px; border: 1px solid #8d97a5; background: #ffffff; color: #111111; font-size: 13px; } .ds-input::placeholder { color: #57606a; opacity: 1; } .ds-input:hover { border-color: #111111; } .ds-input:focus, .ds-input:focus-visible { outline: 2px solid #c80010; outline-offset: -1px; border-color: #c80010; }"
+    },
+    {
+      "name": "Swatch Category Filter Chip",
+      "kind": "chip",
+      "refersTo": "module-tag",
+      "description": "实心色标方点配高对比中性字的分类筛选胶囊。",
+      "html": "<button class=\"ds-chip\" type=\"button\"><span class=\"ds-swatch\"></span><span>工作</span><strong>4h58m</strong></button>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 2px 8px; border: 1px solid #c2c9d2; border-radius: 1px; background: #ffffff; color: #24292f; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; } .ds-chip:hover { background: #e9edf2; border-color: #8d97a5; } .ds-chip:focus-visible { outline: 2px solid #c80010; outline-offset: 1px; } .ds-chip:active { background: #111111; color: #ffffff; } .ds-swatch { width: 8px; height: 8px; border-radius: 1px; background: #1d4ed8; }"
+    },
+    {
+      "name": "Proportional Timeline Row",
+      "kind": "custom",
+      "refersTo": "module-panel",
+      "description": "带等宽时间列、真实时长比例横条、子任务徽章与就地操作的时间轴分隔行。",
+      "html": "<div class=\"ds-row\"><span class=\"ds-time\">14:25 – 16:10</span><span class=\"ds-dur\"><strong>1h45m</strong><i class=\"ds-bar\"><b style=\"width:88%\"></b></i></span><span class=\"ds-main\"><span class=\"ds-sw\"></span><strong>Hourglass · 高密度界面重构</strong><span class=\"ds-task\">T1 · Go 核心引擎</span></span><button class=\"ds-op\" type=\"button\">规则</button></div>",
+      "css": ".ds-row { display: grid; grid-template-columns: 96px 66px 1fr auto; gap: 10px; align-items: center; padding: 13px 10px; background: #ffffff; border-bottom: 1px solid #dde2e8; font-variant-numeric: tabular-nums; font-size: 13px; color: #111111; } .ds-row:hover { background: #f3f5f8; } .ds-time { font-size: 12px; font-weight: 600; color: #24292f; } .ds-dur { display: flex; flex-direction: column; gap: 3px; font-weight: 800; } .ds-bar { display: block; height: 4px; background: #e9edf2; } .ds-bar b { display: block; height: 100%; background: #1d4ed8; } .ds-main { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; } .ds-sw { width: 8px; height: 8px; background: #1d4ed8; border-radius: 1px; } .ds-task { padding: 1px 6px; background: #111111; color: #ffffff; font-size: 12px; font-weight: 700; border-radius: 1px; } .ds-op { min-height: 24px; padding: 2px 7px; border: 1px solid #c2c9d2; background: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer; } .ds-op:hover { border-color: #111111; background: #e9edf2; } .ds-op:focus-visible { outline: 2px solid #c80010; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "日式高密度执行对账台 (The High-Density Precision Mosaic)",
+    "overview": "沙漏 Hourglass 汲取日本当代高密度信息门户的版式纪律：以紧凑的 1px 细线矩形模块（6px 间距）紧贴铺满冷灰画布，让生理日（04:00 起算）的时间真相、阶段计划子任务工时与犀利导师批注在同一视口内严丝合缝地对账。界面把每一像素都留给高信噪比的客观记录与就地一步闭环，而不是装饰性的空白。\n\n本系统明确拒绝两类常见陈词滥调：一是松散膨胀、大圆角阴影卡片套卡片、首屏被空洞留白占据的通用效率 SaaS 模板；二是充满压抑审讯感的企业监控后台与幼稚游戏化打卡勋章。夜间模式下系统整体切换为低眩光纯黑炭灰网格（`#111111` 底配 `#181818` 模块面），服务于睡前 3 分钟的安静复盘。",
+    "keyCharacteristics": [
+      "1px 细线矩形马赛克：全站采用 2px 直角矩形模块（.mod）与 6px 紧凑格栅间距，内部以通栏 1px 分隔线组织行项，严禁卡片套卡片。",
+      "功能红页签导航锚点：每个功能模块顶栏左侧以实心功能红角标（.mod-tag）与模块标题同行并置，一眼锁定区域职责，绝不使用堆叠在标题上方的眉标。",
+      "真实时长体量映射：时间轴行高与比例进度条直接随片段真实时长分级伸缩，配合生理日 04:00–次日 04:00 坐标轴，消除跨零点失真。",
+      "全色阶 WCAG AA 硬核对比度：从主墨色到最浅辅助说明字均保证 ≥ 4.5:1 对比度，分类标签一律采用「实心色块 + 高对比中性字」而非低对比浅底彩字。"
+    ],
+    "rules": [
+      {
+        "name": "The Utility Red Discipline Rule",
+        "body": "功能红（#c80010）只服务于三件事：模块身份角标、首要提交动作、以及偏离阶段戒律的警示信号；绝不用作大面积装饰背景或普通分类色。",
+        "section": "colors"
+      },
+      {
+        "name": "The Swatch-Plus-Ink Rule",
+        "body": "12 类时间活动色彩仅以 8×8px 实心直角方标（.swatch）或图表柱块出现，紧邻的分类文字一律使用高对比中性墨色，彻底杜绝浅彩底配浅彩字的低对比陷阱。",
+        "section": "colors"
+      },
+      {
+        "name": "The Zero Nested-Box Rule",
+        "body": "模块（.mod）是唯一允许拥有四周边框的容器层级；模块内部的子任务、时间轴片段、核心对账格与隐私规则一律采用通栏 1px 分隔线（border-bottom / 网格内线）切分，禁止在边框容器内再套带边框的子卡片。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do 始终以本地 04:00 作为生理日切分边界渲染节律条、时间轴与趋势作息纵轴，并在趋势均值中排除尚未结束的当日。",
+      "Do 使用「.mod-tag 实心红角标 + 同行 .mod-title」标识模块，保持 6px 模块间距与通栏 1px 内部分隔线。",
+      "Do 确保亮/暗模式下所有正文、占位符与图表刻度的对比度 ≥ 4.5:1，且最小字号不低于 12px。",
+      "Do 在移动端（≤ 768px）将所有按钮、选择器、规则操作与图表列保持 ≥ 44×44px 可触控尺寸，并用 v-show 保留抽屉/页签状态。",
+      "Do 为所有表单 <input> / <select> 显式绑定 <label for>，并为一键写入或删除提供行内确认或 6 秒撤销。"
+    ],
+    "donts": [
+      "Don't 在任何标题上方放置全大写小号眉标（kicker / eyebrow）。",
+      "Don't 在 .mod 模块内部再嵌套四周边框卡片（nested cards），或给圆角盒添加单侧粗色条（border-left: 4px）。",
+      "Don't 使用 Emoji 或 Unicode 装饰字符充当界面图标；一律使用 1.5px–1.8px 统一线宽的内联 SVG。",
+      "Don't 在离线空白行同时堆砌超过 4 个并列快捷分类按钮，或重复渲染与智能建议同分类的按钮。",
+      "Don't 在图表或节律条上编写仅依赖鼠标 :hover 的交互；必须同时绑定点击/触控选中与键盘焦点。"
+    ]
+  }
+}

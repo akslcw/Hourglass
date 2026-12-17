@@ -1,6 +1,6 @@
 /**
  * Pure-Node PNG icon generator (zero extra deps) producing icon-192.png & icon-512.png
- * in public/ matching the warm Hourglass mark.
+ * in public/ matching the Japanese High-Density (#FFFFFF / #111111 / #C80010) Hourglass mark.
  */
 import { deflateSync } from 'node:zlib'
 import { writeFileSync, mkdirSync } from 'node:fs'
@@ -33,8 +33,8 @@ function encodePng(size, rgba) {
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(size, 0)
   ihdr.writeUInt32BE(size, 4)
-  ihdr[8] = 8 // bit depth
-  ihdr[9] = 6 // RGBA
+  ihdr[8] = 8
+  ihdr[9] = 6
   const raw = Buffer.alloc(size * (size * 4 + 1))
   for (let y = 0; y < size; y++) {
     const rowOff = y * (size * 4 + 1)
@@ -51,11 +51,10 @@ function encodePng(size, rgba) {
 
 function renderIcon(size) {
   const buf = Buffer.alloc(size * size * 4)
-  const bg = [246, 241, 233, 255]
-  const wood = [139, 90, 43, 255]
-  const glass = [253, 250, 245, 255]
-  const sandTop = [223, 142, 85, 255]
-  const sandBot = [201, 119, 63, 255]
+  const bg = [255, 255, 255, 255]
+  const ink = [17, 17, 17, 255]
+  const glass = [243, 245, 248, 255]
+  const red = [200, 0, 16, 255]
 
   const set = (x, y, c) => {
     const i = (y * size + x) * 4
@@ -66,35 +65,34 @@ function renderIcon(size) {
   }
 
   for (let y = 0; y < size; y++) {
-    const ny = (y + 0.5) / size // [0, 1]
+    const ny = (y + 0.5) / size
     for (let x = 0; x < size; x++) {
       const nx = (x + 0.5) / size
       let col = bg
 
-      // Top and bottom bars
-      if (nx >= 0.25 && nx <= 0.75 && ((ny >= 0.16 && ny <= 0.23) || (ny >= 0.77 && ny <= 0.84))) {
-        col = wood
-      } else if (ny > 0.23 && ny < 0.77) {
-        const dy = Math.abs(ny - 0.5) / 0.27 // 0 at center, 1 at bars
+      // Crisp outer frame
+      if (nx < 0.045 || nx > 0.955 || ny < 0.045 || ny > 0.955) {
+        col = ink
+      } else if (nx >= 0.24 && nx <= 0.76 && ((ny >= 0.15 && ny <= 0.22) || (ny >= 0.78 && ny <= 0.85))) {
+        col = ink
+      } else if (ny > 0.22 && ny < 0.78) {
+        const dy = Math.abs(ny - 0.5) / 0.28
         const halfW = 0.03 + 0.19 * Math.pow(dy, 0.72)
         const dx = Math.abs(nx - 0.5)
         if (dx <= halfW + 0.032) {
           if (dx >= halfW - 0.008) {
-            col = wood
+            col = ink
           } else {
             col = glass
-            // Upper sand
-            if (ny < 0.5 && ny >= 0.34 && dx <= halfW - 0.025) {
-              col = sandTop
+            if (ny < 0.5 && ny >= 0.34 && dx <= halfW - 0.024) {
+              col = red
             }
-            // Lower sand mound
             if (ny > 0.58 && dx <= halfW - 0.02) {
               const mound = 0.58 + Math.pow(dx / Math.max(halfW, 0.01), 1.6) * 0.14
-              if (ny >= mound) col = sandBot
+              if (ny >= mound) col = red
             }
-            // Falling sand grain
             if (ny >= 0.51 && ny <= 0.57 && dx <= 0.016) {
-              col = sandTop
+              col = red
             }
           }
         }

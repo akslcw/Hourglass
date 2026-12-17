@@ -306,6 +306,21 @@ func (t *Tracker) OpenSpan() *model.Span {
 	return &cp
 }
 
+// SetSpanTaskID updates the in-memory open span's TaskID if its ID is in ids.
+func (t *Tracker) SetSpanTaskID(ids []string, taskID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.open == nil {
+		return
+	}
+	for _, id := range ids {
+		if t.open.ID == id {
+			t.open.TaskID = taskID
+			return
+		}
+	}
+}
+
 // checkSuspendLocked compares wall-clock elapsed vs monotonic elapsed since the
 // last observation/checkpoint. If the wall clock jumped significantly ahead of
 // monotonic time, the machine was suspended: close the open span at its last

@@ -1,9 +1,10 @@
-// Package timeline builds the daily timeline view and multi-day trend summaries.
+// Package timeline builds the daily timeline view, stage plan progress, and multi-day trend summaries.
 package timeline
 
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/akslcw/hourglass/internal/model"
@@ -11,12 +12,20 @@ import (
 )
 
 const (
-	// MergeGapMs is the maximum gap between two consecutive same-label activity
-	// spans that will be merged into a single timeline segment (< 2 min).
+	// DayRolloverHour is the local clock hour (04:00) when a physiological day rolls over.
+	DayRolloverHour = model.DayRolloverHour
+
+	// MergeGapMs is the maximum gap between two consecutive same-label, same-task
+	// activity spans that will be merged into a single timeline segment (< 2 min).
 	MergeGapMs int64 = 2 * 60 * 1000
 
 	DefaultOfflineGapMinutes = 25
 )
+
+// PhysiologicalDate returns the YYYY-MM-DD physiological date for t in local time.
+func PhysiologicalDate(t time.Time) string {
+	return model.PhysiologicalDate(t)
+}
 
 // Suggestion is an optional life-entry hint attached to an offline segment.
 type Suggestion struct {
@@ -40,6 +49,9 @@ type Segment struct {
 	Site           string      `json:"site"`
 	DevicePlatform string      `json:"devicePlatform"`
 	Fragments      int         `json:"fragments"`
+	TaskID         string      `json:"taskId"`
+	TaskCode       string      `json:"taskCode"`
+	TaskTitle      string      `json:"taskTitle"`
 	Suggestion     *Suggestion `json:"suggestion"`
 	Note           string      `json:"note,omitempty"`
 }
@@ -60,18 +72,23 @@ type TopItem struct {
 // DayView matches GET /api/timeline?date=YYYY-MM-DD.
 type DayView struct {
 	Date          string          `json:"date"`
+	DayStartAt    int64           `json:"dayStartAt"`
+	DayEndAt      int64           `json:"dayEndAt"`
 	Segments      []Segment       `json:"segments"`
 	Totals        []CategoryTotal `json:"totals"`
 	TopItems      []TopItem       `json:"topItems"`
 	FirstActiveAt *int64          `json:"firstActiveAt"`
 	LastActiveAt  *int64          `json:"lastActiveAt"`
 	ActiveMs      int64           `json:"activeMs"`
+	LifeMs        int64           `json:"lifeMs"`
 	OfflineMs     int64           `json:"offlineMs"`
 }
 
 // TrendDay matches one element of GET /api/trends.
 type TrendDay struct {
 	Date          string          `json:"date"`
+	DayStartAt    int64           `json:"dayStartAt"`
+	IsToday       bool            `json:"isToday"`
 	Totals        []CategoryTotal `json:"totals"`
 	FirstActiveAt *int64          `json:"firstActiveAt"`
 	LastActiveAt  *int64          `json:"lastActiveAt"`
@@ -83,7 +100,33 @@ type Trends struct {
 	Days []TrendDay `json:"days"`
 }
 
-// DayBounds parses YYYY-MM-DD in loc and returns [start, end) of that calendar day.
+// PlanTaskView enriches a PlanTask with today and 7-day execution metrics.
+type PlanTaskView struct {
+	ID             string `json:"id"`
+	PlanID         string `json:"planId"`
+	Code           string `json:"code"`
+	Title          string `json:"title"`
+	TargetDailyMin int    `json:"targetDailyMin"`
+	MatchPattern   string `json:"matchPattern"`
+	Status         string `json:"status"`
+	SortOrder      int    `json:"sortOrder"`
+	TodayMs        int64  `json:"todayMs"`
+	WeekMs         int64  `json:"weekMs"`
+	SegmentsToday  int    `json:"segmentsToday"`
+}
+
+// PlanView matches GET /api/plan?date=YYYY-MM-DD.
+type PlanView struct {
+	Date            string           `json:"date"`
+	Plan            *model.StagePlan `json:"plan"`
+	Tasks           []PlanTaskView   `json:"tasks"`
+	TodayPlannedMs  int64            `json:"todayPlannedMs"`
+	TodayInvestedMs int64            `json:"todayInvestedMs"`
+	TodayDriftMs    int64            `json:"todayDriftMs"`
+}
+
+// DayBounds parses YYYY-MM-DD in loc and returns [date 04:00:00, date+1 04:00:00)
+// representing that physiological day.
 func DayBounds(dateStr string, loc *time.Location) (time.Time, time.Time, error) {
 	if loc == nil {
 		loc = time.Local
@@ -92,17 +135,36 @@ func DayBounds(dateStr string, loc *time.Location) (time.Time, time.Time, error)
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("invalid date %q: %w", dateStr, err)
 	}
-	return t, t.AddDate(0, 0, 1), nil
+	start := time.Date(t.Year(), t.Month(), t.Day(), DayRolloverHour, 0, 0, 0, loc)
+	return start, start.AddDate(0, 0, 1), nil
 }
 
-// LoadDay loads spans and life entries from s and builds a DayView for dateStr.
+// LoadDay loads spans, life entries, and active plan tasks from s and builds a DayView for dateStr.
 func LoadDay(s *store.Store, dateStr string, now time.Time, openSpan *model.Span, offlineGapMinutes int) (DayView, error) {
+	_, tasks, err := s.ListActivePlanTasks()
+	if err != nil {
+		return DayView{}, err
+	}
+	platforms := s.DevicePlatforms()
+	return loadDayWithContext(s, dateStr, now, openSpan, offlineGapMinutes, tasks, platforms)
+}
+
+func loadDayWithContext(
+	s *store.Store,
+	dateStr string,
+	now time.Time,
+	openSpan *model.Span,
+	offlineGapMinutes int,
+	tasks []model.PlanTask,
+	platforms map[string]string,
+) (DayView, error) {
 	dayStart, dayEnd, err := DayBounds(dateStr, time.Local)
 	if err != nil {
 		return DayView{}, err
 	}
 	startMs := dayStart.UnixMilli()
 	endMs := dayEnd.UnixMilli()
+	nowMs := now.UnixMilli()
 
 	spans, err := s.SpansInRange(startMs, endMs)
 	if err != nil {
@@ -113,17 +175,18 @@ func LoadDay(s *store.Store, dateStr string, now time.Time, openSpan *model.Span
 		return DayView{}, err
 	}
 
-	// Merge or append today's live open span with endedAt = now.
+	// Merge or append the live open span clamped to min(endMs, nowMs).
 	if openSpan != nil {
-		nowMs := now.UnixMilli()
-		if openSpan.StartedAt < endMs && nowMs > startMs {
+		cappedEnd := minInt64(endMs, nowMs)
+		if openSpan.StartedAt < cappedEnd && cappedEnd > startMs {
 			live := *openSpan
-			if nowMs > live.EndedAt {
-				live.EndedAt = nowMs
-			}
+			live.EndedAt = cappedEnd
 			replaced := false
 			for i := range spans {
 				if spans[i].ID == live.ID {
+					if live.TaskID == "" && spans[i].TaskID != "" {
+						live.TaskID = spans[i].TaskID
+					}
 					spans[i] = live
 					replaced = true
 					break
@@ -135,12 +198,11 @@ func LoadDay(s *store.Store, dateStr string, now time.Time, openSpan *model.Span
 		}
 	}
 
-	platforms := s.DevicePlatforms()
-	return BuildDay(dateStr, dayStart, dayEnd, now.UnixMilli(), spans, life, platforms, offlineGapMinutes), nil
+	return BuildDayWithTasks(dateStr, dayStart, dayEnd, nowMs, spans, life, tasks, platforms, offlineGapMinutes), nil
 }
 
-// LoadTrends computes TrendDay entries for the last `days` calendar days ending
-// on `now` (oldest first).
+// LoadTrends computes TrendDay entries for the last `days` physiological days ending
+// on PhysiologicalDate(now) (oldest first).
 func LoadTrends(s *store.Store, days int, now time.Time, openSpan *model.Span, offlineGapMinutes int) (Trends, error) {
 	if days <= 0 {
 		days = 7
@@ -148,21 +210,29 @@ func LoadTrends(s *store.Store, days int, now time.Time, openSpan *model.Span, o
 	if days > 90 {
 		days = 90
 	}
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	todayStr := PhysiologicalDate(now)
+	todayStart, _, err := DayBounds(todayStr, time.Local)
+	if err != nil {
+		return Trends{}, err
+	}
+	_, tasks, err := s.ListActivePlanTasks()
+	if err != nil {
+		return Trends{}, err
+	}
+	platforms := s.DevicePlatforms()
+
 	out := make([]TrendDay, 0, days)
 	for i := days - 1; i >= 0; i-- {
-		d := today.AddDate(0, 0, -i)
+		d := todayStart.AddDate(0, 0, -i)
 		dateStr := d.Format("2006-01-02")
-		var open *model.Span
-		if i == 0 {
-			open = openSpan
-		}
-		dv, err := LoadDay(s, dateStr, now, open, offlineGapMinutes)
+		dv, err := loadDayWithContext(s, dateStr, now, openSpan, offlineGapMinutes, tasks, platforms)
 		if err != nil {
 			return Trends{}, err
 		}
 		out = append(out, TrendDay{
 			Date:          dv.Date,
+			DayStartAt:    dv.DayStartAt,
+			IsToday:       dateStr == todayStr,
 			Totals:        dv.Totals,
 			FirstActiveAt: dv.FirstActiveAt,
 			LastActiveAt:  dv.LastActiveAt,
@@ -172,7 +242,105 @@ func LoadTrends(s *store.Store, days int, now time.Time, openSpan *model.Span, o
 	return Trends{Days: out}, nil
 }
 
-// BuildDay is a pure builder for DayView given spans and life entries for one day.
+// LoadPlan computes the active StagePlan, subtask progress (todayMs, weekMs, segmentsToday),
+// todayPlannedMs, todayInvestedMs, and todayDriftMs for dateStr.
+func LoadPlan(s *store.Store, dateStr string, now time.Time, openSpan *model.Span, offlineGapMinutes int) (PlanView, error) {
+	if strings.TrimSpace(dateStr) == "" {
+		dateStr = PhysiologicalDate(now)
+	}
+	targetStart, _, err := DayBounds(dateStr, time.Local)
+	if err != nil {
+		return PlanView{}, err
+	}
+	plan, tasks, err := s.ListActivePlanTasks()
+	if err != nil {
+		return PlanView{}, err
+	}
+	platforms := s.DevicePlatforms()
+
+	todayMsByTask := make(map[string]int64, len(tasks))
+	weekMsByTask := make(map[string]int64, len(tasks))
+	segsTodayByTask := make(map[string]int, len(tasks))
+	var todayInvestedMs, todayDriftMs int64
+
+	for i := 6; i >= 0; i-- {
+		dStr := targetStart.AddDate(0, 0, -i).Format("2006-01-02")
+		dv, err := loadDayWithContext(s, dStr, now, openSpan, offlineGapMinutes, tasks, platforms)
+		if err != nil {
+			return PlanView{}, err
+		}
+		for _, seg := range dv.Segments {
+			if seg.Kind == "offline" {
+				continue
+			}
+			if seg.TaskID != "" {
+				weekMsByTask[seg.TaskID] += seg.DurationMs
+				if i == 0 {
+					todayMsByTask[seg.TaskID] += seg.DurationMs
+					segsTodayByTask[seg.TaskID]++
+					todayInvestedMs += seg.DurationMs
+				}
+			} else if i == 0 && (seg.Category == model.CatLeisure || seg.Category == model.CatSocial) {
+				todayDriftMs += seg.DurationMs
+			}
+		}
+	}
+
+	taskViews := make([]PlanTaskView, 0, len(tasks))
+	var todayPlannedMs int64
+	for _, t := range tasks {
+		if t.Status == model.TaskStatusActive {
+			todayPlannedMs += int64(t.TargetDailyMin) * 60_000
+		}
+		taskViews = append(taskViews, PlanTaskView{
+			ID:             t.ID,
+			PlanID:         t.PlanID,
+			Code:           t.Code,
+			Title:          t.Title,
+			TargetDailyMin: t.TargetDailyMin,
+			MatchPattern:   t.MatchPattern,
+			Status:         t.Status,
+			SortOrder:      t.SortOrder,
+			TodayMs:        todayMsByTask[t.ID],
+			WeekMs:         weekMsByTask[t.ID],
+			SegmentsToday:  segsTodayByTask[t.ID],
+		})
+	}
+
+	return PlanView{
+		Date:            dateStr,
+		Plan:            plan,
+		Tasks:           taskViews,
+		TodayPlannedMs:  todayPlannedMs,
+		TodayInvestedMs: todayInvestedMs,
+		TodayDriftMs:    todayDriftMs,
+	}, nil
+}
+
+// LoadPlanTaskView returns a single PlanTask enriched with todayMs, weekMs, and segmentsToday.
+func LoadPlanTaskView(s *store.Store, task model.PlanTask, now time.Time, openSpan *model.Span, offlineGapMinutes int) (PlanTaskView, error) {
+	pv, err := LoadPlan(s, PhysiologicalDate(now), now, openSpan, offlineGapMinutes)
+	if err != nil {
+		return PlanTaskView{}, err
+	}
+	for _, tv := range pv.Tasks {
+		if tv.ID == task.ID {
+			return tv, nil
+		}
+	}
+	return PlanTaskView{
+		ID:             task.ID,
+		PlanID:         task.PlanID,
+		Code:           task.Code,
+		Title:          task.Title,
+		TargetDailyMin: task.TargetDailyMin,
+		MatchPattern:   task.MatchPattern,
+		Status:         task.Status,
+		SortOrder:      task.SortOrder,
+	}, nil
+}
+
+// BuildDay is a pure builder for DayView without plan tasks.
 func BuildDay(
 	dateStr string,
 	dayStart, dayEnd time.Time,
@@ -182,11 +350,67 @@ func BuildDay(
 	devicePlatforms map[string]string,
 	offlineGapMinutes int,
 ) DayView {
+	return BuildDayWithTasks(dateStr, dayStart, dayEnd, nowMs, spans, life, nil, devicePlatforms, offlineGapMinutes)
+}
+
+// BuildDayWithTasks is a pure builder for DayView given spans, life entries, and plan tasks.
+func BuildDayWithTasks(
+	dateStr string,
+	dayStart, dayEnd time.Time,
+	nowMs int64,
+	spans []model.Span,
+	life []model.LifeEntry,
+	tasks []model.PlanTask,
+	devicePlatforms map[string]string,
+	offlineGapMinutes int,
+) DayView {
 	if offlineGapMinutes <= 0 {
 		offlineGapMinutes = DefaultOfflineGapMinutes
 	}
 	startMs := dayStart.UnixMilli()
 	endMs := dayEnd.UnixMilli()
+
+	// Prepare task resolution structures.
+	taskByID := make(map[string]model.PlanTask, len(tasks))
+	var autoTasks []model.PlanTask
+	for _, t := range tasks {
+		if t.Deleted {
+			continue
+		}
+		taskByID[t.ID] = t
+		if (t.Status == "" || t.Status == model.TaskStatusActive) && strings.TrimSpace(t.MatchPattern) != "" {
+			autoTasks = append(autoTasks, t)
+		}
+	}
+	sort.SliceStable(autoTasks, func(i, j int) bool {
+		if autoTasks[i].SortOrder != autoTasks[j].SortOrder {
+			return autoTasks[i].SortOrder < autoTasks[j].SortOrder
+		}
+		if autoTasks[i].Code != autoTasks[j].Code {
+			return autoTasks[i].Code < autoTasks[j].Code
+		}
+		return autoTasks[i].ID < autoTasks[j].ID
+	})
+
+	resolveTask := func(explicitID, app, title, project, site, label string) (string, string, string) {
+		if explicitID != "" {
+			if t, ok := taskByID[explicitID]; ok {
+				return t.ID, t.Code, t.Title
+			}
+		}
+		for _, t := range autoTasks {
+			pat := strings.ToLower(strings.TrimSpace(t.MatchPattern))
+			if pat == "" {
+				continue
+			}
+			if containsFold(app, pat) || containsFold(title, pat) ||
+				containsFold(project, pat) || containsFold(site, pat) ||
+				containsFold(label, pat) {
+				return t.ID, t.Code, t.Title
+			}
+		}
+		return "", "", ""
+	}
 
 	// 1. Clip & sort activity spans.
 	type clippedSpan struct {
@@ -203,6 +427,9 @@ func BuildDay(
 		}
 		st := maxInt64(sp.StartedAt, startMs)
 		en := minInt64(sp.EndedAt, endMs)
+		if sp.Open && nowMs < en {
+			en = nowMs
+		}
 		if en <= st {
 			continue
 		}
@@ -219,7 +446,7 @@ func BuildDay(
 		return clipped[i].end < clipped[j].end
 	})
 
-	// 2. Merge consecutive same-label activity spans with gaps < 2 min.
+	// 2. Merge consecutive same-label, same-task activity spans with gaps < 2 min.
 	var actSegs []Segment
 	var actBestDur []int64
 	for _, c := range clipped {
@@ -231,10 +458,12 @@ func BuildDay(
 		if lbl == "" {
 			lbl = model.CategoryName(cat)
 		}
+		tID, tCode, tTitle := resolveTask(c.sp.TaskID, c.sp.App, c.sp.Title, c.sp.Project, c.sp.Site, lbl)
+
 		if n := len(actSegs); n > 0 {
 			prev := &actSegs[n-1]
 			gap := c.start - prev.EndedAt
-			if prev.Label == lbl && prev.Category == cat && gap < MergeGapMs {
+			if prev.Label == lbl && prev.Category == cat && prev.TaskID == tID && gap < MergeGapMs {
 				if c.end > prev.EndedAt {
 					prev.EndedAt = c.end
 				}
@@ -268,6 +497,9 @@ func BuildDay(
 			Site:           c.sp.Site,
 			DevicePlatform: c.plat,
 			Fragments:      1,
+			TaskID:         tID,
+			TaskCode:       tCode,
+			TaskTitle:      tTitle,
 			Suggestion:     nil,
 		})
 		actBestDur = append(actBestDur, c.bestDur)
@@ -292,6 +524,7 @@ func BuildDay(
 		if lbl == "" {
 			lbl = model.CategoryName(cat)
 		}
+		tID, tCode, tTitle := resolveTask(e.TaskID, "", e.Title, "", "", lbl)
 		lifeSegs = append(lifeSegs, Segment{
 			ID:         e.ID,
 			Kind:       "life",
@@ -303,6 +536,9 @@ func BuildDay(
 			Title:      e.Title,
 			Note:       e.Note,
 			Fragments:  1,
+			TaskID:     tID,
+			TaskCode:   tCode,
+			TaskTitle:  tTitle,
 			Suggestion: nil,
 		})
 	}
@@ -374,18 +610,24 @@ func BuildDay(
 		return allSegs[i].EndedAt < allSegs[j].EndedAt
 	})
 
-	// 6. Totals (excl. offline), topItems (max 8), activeMs, first/lastActiveAt.
+	// 6. Totals (activity + non-offline life), topItems (max 8), activeMs, lifeMs,
+	// and first/lastActiveAt (from non-sleep activity and non-sleep life segments).
 	catTotals := map[string]int64{}
 	type itemKey struct{ cat, label string }
 	itemTotals := map[itemKey]int64{}
-	var activeMs int64
+	var activeMs, lifeMs int64
 	var firstActive, lastActive *int64
 
 	for _, seg := range covered {
 		catTotals[seg.Category] += seg.DurationMs
 		itemTotals[itemKey{seg.Category, seg.Label}] += seg.DurationMs
-		if seg.Kind == "activity" {
+		switch seg.Kind {
+		case "activity":
 			activeMs += seg.DurationMs
+		case "life":
+			lifeMs += seg.DurationMs
+		}
+		if seg.Category != model.CatSleep {
 			if firstActive == nil || seg.StartedAt < *firstActive {
 				v := seg.StartedAt
 				firstActive = &v
@@ -424,50 +666,56 @@ func BuildDay(
 
 	return DayView{
 		Date:          dateStr,
+		DayStartAt:    startMs,
+		DayEndAt:      endMs,
 		Segments:      allSegs,
 		Totals:        totals,
 		TopItems:      topItems,
 		FirstActiveAt: firstActive,
 		LastActiveAt:  lastActive,
 		ActiveMs:      activeMs,
+		LifeMs:        lifeMs,
 		OfflineMs:     offlineMs,
 	}
 }
 
 func suggestForGap(dayStart time.Time, gStart, gEnd int64) *Suggestion {
 	dur := time.Duration(gEnd-gStart) * time.Millisecond
-	at := func(h, m int) int64 {
-		return dayStart.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute).UnixMilli()
+	loc := dayStart.Location()
+	y, m, d := dayStart.Year(), dayStart.Month(), dayStart.Day()
+	clockAt := func(dayOffset, hour, minute int) int64 {
+		return time.Date(y, m, d+dayOffset, hour, minute, 0, 0, loc).UnixMilli()
 	}
 	overlaps := func(a1, a2, b1, b2 int64) bool {
 		return a1 < b2 && b1 < a2
 	}
 
-	// Gap overlapping 00:00–07:00 and >= 3h -> sleep
-	if dur >= 3*time.Hour && overlaps(gStart, gEnd, at(0, 0), at(7, 0)) {
+	// Gap overlapping 23:00–08:00 (either morning tail [prev 23:00, 08:00) or night [23:00, next 08:00)) and >= 3h -> sleep
+	if dur >= 3*time.Hour && (overlaps(gStart, gEnd, clockAt(-1, 23, 0), clockAt(0, 8, 0)) ||
+		overlaps(gStart, gEnd, clockAt(0, 23, 0), clockAt(1, 8, 0))) {
 		return &Suggestion{
 			Category: model.CatSleep,
 			Label:    "睡眠",
 			Reason:   "夜间长时间离开屏幕",
 		}
 	}
-	// Gap >= 40min around 11:30–13:30 -> lunch
-	if dur >= 40*time.Minute && overlaps(gStart, gEnd, at(11, 30), at(13, 30)) {
+	// Gap >= 35m overlapping 11:30–13:45 or 17:30–20:00 -> meal
+	if dur >= 35*time.Minute && (overlaps(gStart, gEnd, clockAt(0, 11, 30), clockAt(0, 13, 45)) ||
+		overlaps(gStart, gEnd, clockAt(0, 17, 30), clockAt(0, 20, 0))) {
 		return &Suggestion{
 			Category: model.CatMeal,
-			Label:    "午饭",
-			Reason:   "午间离开屏幕",
-		}
-	}
-	// Gap >= 40min around 17:30–19:30 -> dinner
-	if dur >= 40*time.Minute && overlaps(gStart, gEnd, at(17, 30), at(19, 30)) {
-		return &Suggestion{
-			Category: model.CatMeal,
-			Label:    "晚饭",
-			Reason:   "傍晚离开屏幕",
+			Label:    "吃饭",
+			Reason:   "用餐时段离开屏幕",
 		}
 	}
 	return nil
+}
+
+func containsFold(s, lowerSubstr string) bool {
+	if s == "" || lowerSubstr == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), lowerSubstr)
 }
 
 func minInt64(a, b int64) int64 {

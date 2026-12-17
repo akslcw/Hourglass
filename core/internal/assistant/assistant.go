@@ -1,5 +1,5 @@
-// Package assistant implements daily reviews, contextual chat, and natural-language
-// life note parsing via an OpenAI-compatible API, with warm Chinese fallbacks.
+// Package assistant implements mentor-grade daily reviews, contextual chat,
+// natural-language life note parsing, and AI connection diagnostics.
 package assistant
 
 import (
@@ -98,6 +98,21 @@ type NoteResult struct {
 	Parsed bool            `json:"parsed"`
 }
 
+// TestOverride carries optional unsaved form inputs for POST /api/assistant/test.
+type TestOverride struct {
+	BaseURL *string `json:"baseUrl"`
+	Model   *string `json:"model"`
+	APIKey  *string `json:"apiKey"`
+}
+
+// TestResult matches POST /api/assistant/test.
+type TestResult struct {
+	OK        bool   `json:"ok"`
+	Model     string `json:"model"`
+	LatencyMs int64  `json:"latencyMs"`
+	Reply     string `json:"reply"`
+}
+
 // Service orchestrates assistant endpoints.
 type Service struct {
 	store      *store.Store
@@ -134,39 +149,44 @@ func (svc *Service) GetReview(date string) (ReviewResult, error) {
 	}, nil
 }
 
-// GenerateReview generates (via AI or deterministic template) and persists a daily review.
+const mentorReviewSystemPrompt = `你是「沙漏（Hourglass）」的精准人生生活导师。
+人设与原则：
+1. 清醒、锐利、有据可依、建设性强：所有结论必须紧扣客观时间数据与用户的阶段计划。
+2. 零职场黑话（严禁“赋能、抓手、闭环、对齐、颗粒度”等词），零空洞鸡汤，零廉价吹捧。
+3. 直面真相：重点审视各子任务（T1/T2…）今日推进时长 vs 每日目标与近 7 日累计；诚实点破“舒适区漂移”（未绑定主线任务的娱乐/社交时长）以及 23:30 之后的深夜熬夜越界行为（严格对照底线护栏）。
+4. 输出结构紧凑的中文 Markdown（含「节律与精力账本」「主线推进与漂移审计」「下一步校准」三节，220–420 字），在最后给出 1–2 条具体、明日立刻可执行的调整动作。`
+
+// GenerateReview generates (via AI or deterministic mentor template) and persists a daily review.
 func (svc *Service) GenerateReview(ctx context.Context, date string) (ReviewResult, error) {
 	cfg := LoadConfig(svc.store)
 	now := time.Now()
-	if date == "" {
-		date = now.Format("2006-01-02")
+	if strings.TrimSpace(date) == "" {
+		date = model.PhysiologicalDate(now)
 	}
-	var open *model.Span
-	if date == now.Format("2006-01-02") {
-		open = svc.openSpan()
-	}
+	open := svc.openSpan()
 	day, err := timeline.LoadDay(svc.store, date, now, open, cfg.OfflineGapMinutes)
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	planView, err := timeline.LoadPlan(svc.store, date, now, open, cfg.OfflineGapMinutes)
 	if err != nil {
 		return ReviewResult{}, err
 	}
 
 	var content, usedModel string
 	if cfg.Configured() {
-		prompt := buildReviewPrompt(day, cfg.SendRawTitles)
+		prompt := buildReviewPrompt(day, planView, cfg.SendRawTitles)
 		reply, err := svc.callChat(ctx, cfg, []ChatMessage{
-			{
-				Role: "system",
-				Content: "你是「沙漏（Hourglass）」时间助手。请用温暖、克制、真诚的中文，根据用户这一天的时间分布写一份简明每日复盘（Markdown 格式，包含「今日节奏」「亮点与观察」「一点小建议」三个短节，200-350字）。不评判、不说教，像一位懂节奏的朋友。",
-			},
+			{Role: "system", Content: mentorReviewSystemPrompt},
 			{Role: "user", Content: prompt},
-		})
+		}, 0)
 		if err != nil {
 			return ReviewResult{}, err
 		}
 		content = reply
 		usedModel = cfg.Model
 	} else {
-		content = renderTemplateReview(day)
+		content = renderTemplateReview(day, planView)
 		usedModel = "template"
 	}
 
@@ -187,31 +207,33 @@ func (svc *Service) GenerateReview(ctx context.Context, date string) (ReviewResu
 	}, nil
 }
 
-// Chat answers user questions with 7-day aggregated stats injected in the system prompt.
+// Chat answers user questions with 7-day physiological stats and stage plan progress injected.
 func (svc *Service) Chat(ctx context.Context, messages []ChatMessage) (ChatResult, error) {
 	cfg := LoadConfig(svc.store)
 	now := time.Now()
-	todayStr := now.Format("2006-01-02")
+	todayStr := model.PhysiologicalDate(now)
+	open := svc.openSpan()
+
+	todayDay, err := timeline.LoadDay(svc.store, todayStr, now, open, cfg.OfflineGapMinutes)
+	if err != nil {
+		return ChatResult{}, err
+	}
+	planView, err := timeline.LoadPlan(svc.store, todayStr, now, open, cfg.OfflineGapMinutes)
+	if err != nil {
+		return ChatResult{}, err
+	}
 
 	if !cfg.Configured() {
-		day, err := timeline.LoadDay(svc.store, todayStr, now, svc.openSpan(), cfg.OfflineGapMinutes)
-		if err != nil {
-			return ChatResult{}, err
-		}
-		reply := renderTemplateChatReply(day)
+		reply := renderTemplateChatReply(todayDay, planView)
 		return ChatResult{Reply: reply, Model: "template"}, nil
 	}
 
-	trends, err := timeline.LoadTrends(svc.store, 7, now, svc.openSpan(), cfg.OfflineGapMinutes)
-	if err != nil {
-		return ChatResult{}, err
-	}
-	todayDay, err := timeline.LoadDay(svc.store, todayStr, now, svc.openSpan(), cfg.OfflineGapMinutes)
+	trends, err := timeline.LoadTrends(svc.store, 7, now, open, cfg.OfflineGapMinutes)
 	if err != nil {
 		return ChatResult{}, err
 	}
 
-	sysPrompt := buildChatSystemPrompt(trends, todayDay, cfg.SendRawTitles)
+	sysPrompt := buildChatSystemPrompt(trends, todayDay, planView, cfg.SendRawTitles)
 	full := make([]ChatMessage, 0, len(messages)+1)
 	full = append(full, ChatMessage{Role: "system", Content: sysPrompt})
 	for _, m := range messages {
@@ -220,15 +242,59 @@ func (svc *Service) Chat(ctx context.Context, messages []ChatMessage) (ChatResul
 		}
 		full = append(full, m)
 	}
-	reply, err := svc.callChat(ctx, cfg, full)
+	reply, err := svc.callChat(ctx, cfg, full, 0)
 	if err != nil {
 		return ChatResult{}, err
 	}
 	return ChatResult{Reply: reply, Model: cfg.Model}, nil
 }
 
-// ParseAndCreateNote turns a short natural-language note into a stored LifeEntry.
-func (svc *Service) ParseAndCreateNote(ctx context.Context, text string, atMs int64) (NoteResult, error) {
+// TestConnection tests an AI endpoint using optional unsaved overrides falling back to stored settings.
+// Returns (result, httpStatus, err).
+func (svc *Service) TestConnection(ctx context.Context, override TestOverride) (TestResult, int, error) {
+	cfg := LoadConfig(svc.store)
+	if override.BaseURL != nil && strings.TrimSpace(*override.BaseURL) != "" {
+		cfg.BaseURL = strings.TrimSpace(*override.BaseURL)
+	}
+	if override.Model != nil && strings.TrimSpace(*override.Model) != "" {
+		cfg.Model = strings.TrimSpace(*override.Model)
+	}
+	if override.APIKey != nil && strings.TrimSpace(*override.APIKey) != "" {
+		cfg.APIKey = strings.TrimSpace(*override.APIKey)
+	}
+
+	if cfg.BaseURL == "" || (!strings.HasPrefix(cfg.BaseURL, "http://") && !strings.HasPrefix(cfg.BaseURL, "https://")) {
+		return TestResult{}, http.StatusBadRequest, errors.New("接口地址无效：必须以 http:// 或 https:// 开头")
+	}
+	if cfg.Model == "" {
+		return TestResult{}, http.StatusBadRequest, errors.New("模型名称不能为空")
+	}
+	if cfg.APIKey == "" {
+		return TestResult{}, http.StatusBadRequest, errors.New("未填写 API Key：请先输入密钥或保存后再测试")
+	}
+
+	pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	reply, err := svc.callChat(pingCtx, cfg, []ChatMessage{
+		{Role: "user", Content: "Reply with OK"},
+	}, 16)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return TestResult{}, http.StatusBadGateway, err
+	}
+	return TestResult{
+		OK:        true,
+		Model:     cfg.Model,
+		LatencyMs: latency,
+		Reply:     reply,
+	}, http.StatusOK, nil
+}
+
+// ParseAndCreateNote turns a short natural-language note into a stored LifeEntry,
+// binding it to explicitTaskID or auto-detecting #T1 / T1 / task title in text.
+func (svc *Service) ParseAndCreateNote(ctx context.Context, text string, atMs int64, explicitTaskID ...string) (NoteResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return NoteResult{}, errors.New("note text cannot be empty")
@@ -236,6 +302,16 @@ func (svc *Service) ParseAndCreateNote(ctx context.Context, text string, atMs in
 	now := time.Now()
 	if atMs <= 0 {
 		atMs = now.UnixMilli()
+	}
+
+	taskID := ""
+	if len(explicitTaskID) > 0 {
+		taskID = strings.TrimSpace(explicitTaskID[0])
+	}
+	if taskID == "" {
+		if _, tasks, err := svc.store.ListActivePlanTasks(); err == nil && len(tasks) > 0 {
+			taskID = detectTaskIDInNote(text, tasks)
+		}
 	}
 
 	cfg := LoadConfig(svc.store)
@@ -252,12 +328,76 @@ func (svc *Service) ParseAndCreateNote(ctx context.Context, text string, atMs in
 		entry = parseNoteHeuristic(text, atMs)
 	}
 	entry.Source = model.SourceAssistant
+	entry.TaskID = taskID
 
 	saved, err := svc.store.CreateLifeEntry(entry)
 	if err != nil {
 		return NoteResult{}, err
 	}
 	return NoteResult{Entry: saved, Parsed: parsed}, nil
+}
+
+// detectTaskIDInNote matches #T1, T1 (with ASCII alphanumeric boundaries so T1 does not match T10),
+// or exact task title substring in text.
+func detectTaskIDInNote(text string, tasks []model.PlanTask) string {
+	// 1. Explicit #<code> tag
+	for _, t := range tasks {
+		code := strings.TrimSpace(t.Code)
+		if code != "" && containsCodeToken(text, "#"+code, true) {
+			return t.ID
+		}
+	}
+	// 2. Bare <code> token (e.g. "T1 完成了...", "推进T2进度")
+	for _, t := range tasks {
+		code := strings.TrimSpace(t.Code)
+		if code != "" && containsCodeToken(text, code, false) {
+			return t.ID
+		}
+	}
+	// 3. Exact task title substring (prefer longest matching title to disambiguate)
+	lowText := strings.ToLower(text)
+	bestID := ""
+	bestLen := 0
+	for _, t := range tasks {
+		title := strings.TrimSpace(t.Title)
+		if title == "" {
+			continue
+		}
+		if strings.Contains(lowText, strings.ToLower(title)) {
+			if l := len([]rune(title)); l > bestLen {
+				bestLen = l
+				bestID = t.ID
+			}
+		}
+	}
+	return bestID
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func containsCodeToken(text, token string, hasHashPrefix bool) bool {
+	lowText := strings.ToLower(text)
+	lowTok := strings.ToLower(token)
+	if lowTok == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lowText[offset:], lowTok)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(lowTok)
+		prevOK := hasHashPrefix || pos == 0 || !isASCIIAlphaNum(lowText[pos-1])
+		nextOK := end == len(lowText) || !isASCIIAlphaNum(lowText[end])
+		if prevOK && nextOK {
+			return true
+		}
+		offset = pos + 1
+	}
 }
 
 func (svc *Service) parseNoteWithAI(ctx context.Context, cfg Config, text string, atMs int64) (model.LifeEntry, bool) {
@@ -271,7 +411,7 @@ func (svc *Service) parseNoteWithAI(ctx context.Context, cfg Config, text string
 	reply, err := svc.callChat(ctx, cfg, []ChatMessage{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: text},
-	})
+	}, 0)
 	if err != nil {
 		return model.LifeEntry{}, false
 	}
@@ -313,7 +453,6 @@ func (svc *Service) parseNoteWithAI(ctx context.Context, cfg Config, text string
 	}, true
 }
 
-// ParseNoteHeuristic maps a Chinese note to a 30-minute LifeEntry ending at atMs.
 func parseNoteHeuristic(text string, atMs int64) model.LifeEntry {
 	cat := classifyNoteKeyword(text)
 	return model.LifeEntry{
@@ -348,35 +487,44 @@ func classifyNoteKeyword(text string) string {
 	return model.CatOther
 }
 
-func (svc *Service) callChat(ctx context.Context, cfg Config, messages []ChatMessage) (string, error) {
+func (svc *Service) callChat(ctx context.Context, cfg Config, messages []ChatMessage, maxTokens int) (string, error) {
 	endpoint := strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions"
-	reqBody, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model":       cfg.Model,
 		"messages":    messages,
-		"temperature": 0.6,
-	})
+		"temperature": 0.5,
+	}
+	if maxTokens > 0 {
+		payload["max_tokens"] = maxTokens
+		payload["temperature"] = 0
+	}
+	reqBody, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("构建请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 
 	resp, err := svc.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("ai request failed: %w", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", errors.New("连接模型超时（15s），请检查接口地址或网络连通性")
+		}
+		return "", fmt.Errorf("请求模型接口失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return "", fmt.Errorf("read ai response: %w", err)
+		return "", fmt.Errorf("读取模型响应失败: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("ai api returned status %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(body)), 200))
+		detail := extractAPIErrorDetail(body)
+		return "", fmt.Errorf("模型接口返回 HTTP %d: %s", resp.StatusCode, detail)
 	}
 
 	var parsed struct {
@@ -387,21 +535,110 @@ func (svc *Service) callChat(ctx context.Context, cfg Config, messages []ChatMes
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", fmt.Errorf("decode ai response: %w", err)
+		return "", fmt.Errorf("解析模型 JSON 响应失败: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return "", errors.New("ai response contained no choices")
+		return "", errors.New("模型响应为空（无 choices）")
 	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
 
-func buildReviewPrompt(day timeline.DayView, sendRawTitles bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "日期：%s\n", day.Date)
-	fmt.Fprintf(&b, "屏幕活跃总计：%s，离开屏幕：%s\n", fmtDur(day.ActiveMs), fmtDur(day.OfflineMs))
-	if day.FirstActiveAt != nil && day.LastActiveAt != nil {
-		fmt.Fprintf(&b, "首末活跃：%s – %s\n", fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt))
+func extractAPIErrorDetail(body []byte) string {
+	var errEnvelope struct {
+		Error any `json:"error"`
 	}
+	if json.Unmarshal(body, &errEnvelope) == nil && errEnvelope.Error != nil {
+		switch e := errEnvelope.Error.(type) {
+		case string:
+			if strings.TrimSpace(e) != "" {
+				return truncateRunes(strings.TrimSpace(e), 200)
+			}
+		case map[string]any:
+			if msg, ok := e["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				return truncateRunes(strings.TrimSpace(msg), 200)
+			}
+		}
+	}
+	s := strings.TrimSpace(string(body))
+	if s == "" {
+		return "无详细错误信息"
+	}
+	return truncateRunes(s, 200)
+}
+
+// computeLateNightActivity returns total non-sleep activity/life duration after 23:30
+// within the physiological day [dayStartAt, dayEndAt), along with the latest active timestamp.
+func computeLateNightActivity(day timeline.DayView) (lateMs int64, latestAt int64) {
+	if day.DayStartAt <= 0 {
+		return 0, 0
+	}
+	ds := time.UnixMilli(day.DayStartAt).In(time.Local)
+	cutoff := time.Date(ds.Year(), ds.Month(), ds.Day(), 23, 30, 0, 0, ds.Location()).UnixMilli()
+	for _, seg := range day.Segments {
+		if seg.Kind == "offline" || seg.Category == model.CatSleep {
+			continue
+		}
+		if seg.EndedAt > cutoff {
+			st := seg.StartedAt
+			if st < cutoff {
+				st = cutoff
+			}
+			if seg.EndedAt > st {
+				lateMs += seg.EndedAt - st
+				if seg.EndedAt > latestAt {
+					latestAt = seg.EndedAt
+				}
+			}
+		}
+	}
+	return lateMs, latestAt
+}
+
+func writePlanContext(b *strings.Builder, pv timeline.PlanView) {
+	b.WriteString("阶段计划与主线执行：\n")
+	if pv.Plan != nil {
+		title := pv.Plan.Title
+		if title == "" {
+			title = "当前阶段计划"
+		}
+		fmt.Fprintf(b, "- 阶段目标：%s\n", title)
+		if strings.TrimSpace(pv.Plan.Guardrail) != "" {
+			fmt.Fprintf(b, "- 底线护栏：%s\n", pv.Plan.Guardrail)
+		}
+	} else {
+		b.WriteString("- 阶段目标：尚未设定阶段计划\n")
+	}
+	fmt.Fprintf(b, "- 今日主线投入：%s / 计划目标 %s\n", fmtDur(pv.TodayInvestedMs), fmtDur(pv.TodayPlannedMs))
+	fmt.Fprintf(b, "- 今日舒适区漂移（未绑定主线的娱乐+社交）：%s\n", fmtDur(pv.TodayDriftMs))
+	if len(pv.Tasks) > 0 {
+		b.WriteString("- 子任务明细：\n")
+		for _, t := range pv.Tasks {
+			stLabel := "进行中"
+			if t.Status == model.TaskStatusDone {
+				stLabel = "已完成"
+			}
+			fmt.Fprintf(b, "  - [%s] %s（%s）：今日 %s / 目标 %d 分钟，近7日累计 %s（今日 %d 段）\n",
+				t.Code, t.Title, stLabel, fmtDur(t.TodayMs), t.TargetDailyMin, fmtDur(t.WeekMs), t.SegmentsToday)
+		}
+	}
+}
+
+func buildReviewPrompt(day timeline.DayView, pv timeline.PlanView, sendRawTitles bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "生理日：%s（04:00 起算至次日 04:00）\n", day.Date)
+	fmt.Fprintf(&b, "屏幕活跃：%s，生活记录：%s，离开屏幕：%s\n",
+		fmtDur(day.ActiveMs), fmtDur(day.LifeMs), fmtDur(day.OfflineMs))
+	if day.FirstActiveAt != nil && day.LastActiveAt != nil {
+		fmt.Fprintf(&b, "清醒活跃跨度：%s – %s\n", fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt))
+	}
+	if lateMs, latestAt := computeLateNightActivity(day); lateMs > 0 {
+		fmt.Fprintf(&b, "23:30 后深夜非睡眠活跃：%s（最晚至 %s）\n", fmtDur(lateMs), fmtClock(latestAt))
+	} else {
+		b.WriteString("23:30 后深夜非睡眠活跃：无\n")
+	}
+
+	writePlanContext(&b, pv)
+
 	b.WriteString("分类汇总：\n")
 	for _, t := range day.Totals {
 		fmt.Fprintf(&b, "- %s（%s）：%s\n", model.CategoryName(t.Category), t.Category, fmtDur(t.DurationMs))
@@ -423,10 +660,16 @@ func buildReviewPrompt(day timeline.DayView, sendRawTitles bool) string {
 	return b.String()
 }
 
-func buildChatSystemPrompt(trends timeline.Trends, today timeline.DayView, sendRawTitles bool) string {
+func buildChatSystemPrompt(trends timeline.Trends, today timeline.DayView, pv timeline.PlanView, sendRawTitles bool) string {
 	var b strings.Builder
-	b.WriteString("你是「沙漏（Hourglass）」个人时间助手，请用温暖简洁的中文回答用户关于时间与节奏的问题。\n")
-	b.WriteString("以下是用户最近 7 天的汇总统计：\n")
+	b.WriteString("你是「沙漏（Hourglass）」的精准人生生活导师。请用清醒、直接、有数据支撑的中文回答用户问题：拒绝职场黑话与空洞鸡汤，结合阶段目标、子任务进度、舒适区漂移和作息护栏给出具体可落地的判断与动作。\n\n")
+
+	writePlanContext(&b, pv)
+	if lateMs, latestAt := computeLateNightActivity(today); lateMs > 0 {
+		fmt.Fprintf(&b, "- 今日 23:30 后深夜活跃：%s（至 %s）\n", fmtDur(lateMs), fmtClock(latestAt))
+	}
+
+	b.WriteString("\n最近 7 个生理日（04:00 切日）汇总：\n")
 	for _, d := range trends.Days {
 		fmt.Fprintf(&b, "- %s：屏幕活跃 %s", d.Date, fmtDur(d.ActiveMs))
 		if d.FirstActiveAt != nil && d.LastActiveAt != nil {
@@ -463,67 +706,163 @@ func buildChatSystemPrompt(trends timeline.Trends, today timeline.DayView, sendR
 	return b.String()
 }
 
-func renderTemplateReview(day timeline.DayView) string {
+func renderTemplateReview(day timeline.DayView, pv timeline.PlanView) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## %s 每日复盘\n\n", day.Date)
-	if day.ActiveMs == 0 && len(day.Totals) == 0 {
-		b.WriteString("这一天还没有记录到屏幕活动或生活片段，好好享受离线时光吧。\n\n")
-		b.WriteString("> 提示：在「设置」中配置 OpenAI 兼容模型密钥后，可以生成更贴合你节奏的个性化复盘。")
+	fmt.Fprintf(&b, "## %s 人生导师复盘\n\n", day.Date)
+	if day.ActiveMs == 0 && day.LifeMs == 0 && len(day.Totals) == 0 {
+		b.WriteString("今日账本空白：尚未记录到屏幕活动或生活片段。\n")
+		if pv.Plan != nil && pv.Plan.Title != "" {
+			fmt.Fprintf(&b, "- 当前阶段主线：**%s**（今日计划投入 **%s**，实投 **0 分钟**）。\n", pv.Plan.Title, fmtDur(pv.TodayPlannedMs))
+			if strings.TrimSpace(pv.Plan.Guardrail) != "" {
+				fmt.Fprintf(&b, "- 底线护栏：**%s**\n", pv.Plan.Guardrail)
+			}
+		}
+		b.WriteString("\n> 本地导师模板生成。在「设置」连接模型并测试通过后，可启用深度导师复盘。")
 		return b.String()
 	}
 
-	b.WriteString("### 今日节奏\n")
+	b.WriteString("### 节律与精力账本\n")
 	if day.FirstActiveAt != nil && day.LastActiveAt != nil {
-		fmt.Fprintf(&b, "- 屏幕活跃共 **%s**，从 **%s** 持续到 **%s**。\n",
-			fmtDur(day.ActiveMs), fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt))
+		fmt.Fprintf(&b, "- 清醒活跃区间：**%s – %s**；屏幕活跃 **%s**",
+			fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt), fmtDur(day.ActiveMs))
 	} else {
-		fmt.Fprintf(&b, "- 屏幕活跃共 **%s**。\n", fmtDur(day.ActiveMs))
+		fmt.Fprintf(&b, "- 屏幕活跃：**%s**", fmtDur(day.ActiveMs))
+	}
+	if day.LifeMs > 0 {
+		fmt.Fprintf(&b, "，生活记录 **%s**", fmtDur(day.LifeMs))
 	}
 	if day.OfflineMs > 0 {
-		fmt.Fprintf(&b, "- 离线与离开屏幕共 **%s**。\n", fmtDur(day.OfflineMs))
+		fmt.Fprintf(&b, "，离线留白 **%s**", fmtDur(day.OfflineMs))
 	}
+	b.WriteString("。\n")
 
 	if len(day.Totals) > 0 {
-		b.WriteString("\n### 时间去向\n")
+		var parts []string
 		for i, t := range day.Totals {
-			if i >= 4 {
+			if i >= 5 {
 				break
 			}
-			fmt.Fprintf(&b, "- **%s**：%s\n", model.CategoryName(t.Category), fmtDur(t.DurationMs))
+			parts = append(parts, fmt.Sprintf("**%s** %s", model.CategoryName(t.Category), fmtDur(t.DurationMs)))
+		}
+		fmt.Fprintf(&b, "- 时间结构：%s。\n", strings.Join(parts, " · "))
+	}
+
+	lateMs, latestAt := computeLateNightActivity(day)
+	if lateMs > 0 {
+		if pv.Plan != nil && strings.TrimSpace(pv.Plan.Guardrail) != "" {
+			fmt.Fprintf(&b, "- 作息越界：**23:30 后仍有 %s 活跃（持续至 %s）**，已触碰底线护栏「%s」。\n",
+				fmtDur(lateMs), fmtClock(latestAt), pv.Plan.Guardrail)
+		} else {
+			fmt.Fprintf(&b, "- 作息警示：**23:30 后仍有 %s 活跃（持续至 %s）**，深夜用屏正在透支次日专注力。\n",
+				fmtDur(lateMs), fmtClock(latestAt))
 		}
 	}
 
-	if len(day.TopItems) > 0 {
-		b.WriteString("\n### 最专注的片段\n")
-		for i, it := range day.TopItems {
-			if i >= 3 {
-				break
-			}
-			fmt.Fprintf(&b, "- %s（%s，%s）\n", it.Label, model.CategoryName(it.Category), fmtDur(it.DurationMs))
+	b.WriteString("\n### 主线推进与漂移审计\n")
+	if pv.Plan != nil {
+		title := pv.Plan.Title
+		if title == "" {
+			title = "当前阶段计划"
 		}
+		fmt.Fprintf(&b, "- 阶段主线：**%s**", title)
+		if strings.TrimSpace(pv.Plan.Guardrail) != "" {
+			fmt.Fprintf(&b, "（护栏：%s）", pv.Plan.Guardrail)
+		}
+		b.WriteByte('\n')
+		fmt.Fprintf(&b, "- 主线投入：**%s** / 今日目标 **%s**；舒适区漂移：**%s**。\n",
+			fmtDur(pv.TodayInvestedMs), fmtDur(pv.TodayPlannedMs), fmtDur(pv.TodayDriftMs))
+	} else {
+		fmt.Fprintf(&b, "- 尚未设定阶段主线；今日未绑定任务的娱乐/社交漂移共 **%s**。\n", fmtDur(pv.TodayDriftMs))
 	}
 
-	b.WriteString("\n> 当前为本地模板复盘。在「设置」里填写模型 API Key 后，即可启用 AI 深度复盘。")
+	var laggingTask *timeline.PlanTaskView
+	for i := range pv.Tasks {
+		t := &pv.Tasks[i]
+		targetMs := int64(t.TargetDailyMin) * 60_000
+		verdict := "已达标"
+		if t.Status == model.TaskStatusDone {
+			verdict = "已结项"
+		} else if t.TodayMs == 0 {
+			verdict = "今日零推进"
+			if laggingTask == nil {
+				laggingTask = t
+			}
+		} else if targetMs > 0 && t.TodayMs < targetMs {
+			verdict = fmt.Sprintf("完成 %d%%", int(t.TodayMs*100/targetMs))
+			if laggingTask == nil {
+				laggingTask = t
+			}
+		}
+		fmt.Fprintf(&b, "- **[%s] %s**：今日 **%s** / 目标 %d 分钟（%s），近 7 日累计 **%s**。\n",
+			t.Code, t.Title, fmtDur(t.TodayMs), t.TargetDailyMin, verdict, fmtDur(t.WeekMs))
+	}
+
+	if pv.TodayDriftMs >= 30*60_000 {
+		fmt.Fprintf(&b, "- 漂移直指：未绑定主线的娱乐/社交消耗了 **%s**，注意力存在明显碎片化逃逸。\n", fmtDur(pv.TodayDriftMs))
+	}
+
+	b.WriteString("\n### 下一步校准\n")
+	stepNum := 1
+	if laggingTask != nil {
+		gapMin := laggingTask.TargetDailyMin - int(laggingTask.TodayMs/60_000)
+		if gapMin < 30 {
+			gapMin = 30
+		}
+		if gapMin > 90 {
+			gapMin = 90
+		}
+		fmt.Fprintf(&b, "%d. **先锁主线**：明日开工首块完整时间直接分配给 **[%s] %s**，至少连续推进 **%d 分钟**，不看消息流。\n",
+			stepNum, laggingTask.Code, laggingTask.Title, gapMin)
+		stepNum++
+	} else if pv.Plan == nil {
+		fmt.Fprintf(&b, "%d. **立下主线**：在「计划」页写清当前阶段唯一核心目标与 1–3 个子任务，告别无锚点忙乱。\n", stepNum)
+		stepNum++
+	}
+
+	if lateMs > 0 {
+		fmt.Fprintf(&b, "%d. **守住护栏**：今晚 **23:30** 准时切断屏幕输入，把熬夜尾巴换成次日清晨的高质量启动。\n", stepNum)
+		stepNum++
+	} else if pv.TodayDriftMs >= 30*60_000 {
+		cutMin := int(pv.TodayDriftMs / 60_000 / 2)
+		if cutMin < 20 {
+			cutMin = 20
+		}
+		fmt.Fprintf(&b, "%d. **压缩漂移**：将未绑定主线的娱乐/社交时长砍半（至少收回 **%d 分钟**），设置单次浏览上限。\n", stepNum, cutMin)
+		stepNum++
+	} else if stepNum == 1 {
+		b.WriteString("1. **保持节奏**：今日主线与作息边界清晰，明日延续首段深度块并在时间轴随手绑定新产出。\n")
+	}
+
+	b.WriteString("\n> 本地导师模板生成。在「设置」填写模型密钥并点击测试连接后，即可启用 AI 深度剖析。")
 	return b.String()
 }
 
-func renderTemplateChatReply(day timeline.DayView) string {
+func renderTemplateChatReply(day timeline.DayView, pv timeline.PlanView) string {
 	var b strings.Builder
-	b.WriteString("当前还没有配置 AI 模型，可以在「设置」页面填写 OpenAI 兼容接口地址和 API Key。\n\n")
-	if day.ActiveMs == 0 && len(day.Totals) == 0 {
-		b.WriteString("今天的速览：目前还没有记录到活动数据。")
+	b.WriteString("当前尚未配置 AI 模型，可在「设置」页面填写 OpenAI 兼容接口与 API Key（支持一键测试连接）。\n\n")
+	if day.ActiveMs == 0 && day.LifeMs == 0 && len(day.Totals) == 0 {
+		b.WriteString("今日导师速览：目前还没有记录到活动或生活数据。")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "今天的速览：屏幕活跃 **%s**", fmtDur(day.ActiveMs))
+	fmt.Fprintf(&b, "今日导师速览：屏幕活跃 **%s**", fmtDur(day.ActiveMs))
 	if len(day.Totals) > 0 {
 		top := day.Totals[0]
-		fmt.Fprintf(&b, "，占比最多的是 **%s**（%s）", model.CategoryName(top.Category), fmtDur(top.DurationMs))
+		fmt.Fprintf(&b, "，最高占比 **%s**（%s）", model.CategoryName(top.Category), fmtDur(top.DurationMs))
+	}
+	if pv.Plan != nil {
+		fmt.Fprintf(&b, "；主线「%s」投入 **%s** / 计划 **%s**", pv.Plan.Title, fmtDur(pv.TodayInvestedMs), fmtDur(pv.TodayPlannedMs))
+	}
+	if pv.TodayDriftMs > 0 {
+		fmt.Fprintf(&b, "，舒适区漂移 **%s**", fmtDur(pv.TodayDriftMs))
 	}
 	b.WriteString("。")
 	return b.String()
 }
 
 func fmtDur(ms int64) string {
+	if ms <= 0 {
+		return "0 分钟"
+	}
 	if ms < 60_000 {
 		return "不足 1 分钟"
 	}

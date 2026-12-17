@@ -16,12 +16,12 @@ type SyncChange struct {
 var syncTableCols = map[string][]string{
 	"activity_spans": {
 		"id", "device_id", "started_at", "ended_at", "app", "title",
-		"category", "label", "project", "site", "platform", "open",
+		"category", "label", "project", "site", "platform", "task_id", "open",
 		"updated_at", "deleted", "tz_offset_min",
 	},
 	"life_entries": {
 		"id", "device_id", "started_at", "ended_at", "category", "title",
-		"note", "source", "updated_at", "deleted", "tz_offset_min",
+		"note", "source", "task_id", "updated_at", "deleted", "tz_offset_min",
 	},
 	"rules": {
 		"id", "device_id", "rule_type", "match_field", "pattern",
@@ -30,6 +30,15 @@ var syncTableCols = map[string][]string{
 	"assistant_notes": {
 		"id", "device_id", "date", "kind", "content", "model",
 		"created_at", "updated_at", "deleted", "tz_offset_min",
+	},
+	"stage_plans": {
+		"id", "device_id", "title", "guardrail", "active",
+		"tz_offset_min", "updated_at", "deleted",
+	},
+	"plan_tasks": {
+		"id", "plan_id", "device_id", "code", "title", "target_daily_min",
+		"match_pattern", "status", "sort_order", "tz_offset_min",
+		"updated_at", "deleted",
 	},
 }
 
@@ -99,8 +108,8 @@ func (s *Store) ApplySyncChange(originDevice string, ch SyncChange) (bool, error
 		_, err = tx.Exec(`
 INSERT INTO activity_spans(
   id, device_id, started_at, ended_at, app, title, category, label,
-  project, site, platform, open, updated_at, deleted, tz_offset_min
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  project, site, platform, task_id, open, updated_at, deleted, tz_offset_min
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   device_id=excluded.device_id,
   started_at=excluded.started_at,
@@ -112,6 +121,7 @@ ON CONFLICT(id) DO UPDATE SET
   project=excluded.project,
   site=excluded.site,
   platform=excluded.platform,
+  task_id=excluded.task_id,
   open=excluded.open,
   updated_at=excluded.updated_at,
   deleted=excluded.deleted,
@@ -127,6 +137,7 @@ ON CONFLICT(id) DO UPDATE SET
 			asString(ch.Row["project"]),
 			asString(ch.Row["site"]),
 			asString(ch.Row["platform"]),
+			asString(ch.Row["task_id"]),
 			asInt64(ch.Row["open"]),
 			incomingUpdatedAt,
 			asInt64(ch.Row["deleted"]),
@@ -135,9 +146,9 @@ ON CONFLICT(id) DO UPDATE SET
 	case "life_entries":
 		_, err = tx.Exec(`
 INSERT INTO life_entries(
-  id, device_id, started_at, ended_at, category, title, note, source,
+  id, device_id, started_at, ended_at, category, title, note, source, task_id,
   updated_at, deleted, tz_offset_min
-) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   device_id=excluded.device_id,
   started_at=excluded.started_at,
@@ -146,6 +157,7 @@ ON CONFLICT(id) DO UPDATE SET
   title=excluded.title,
   note=excluded.note,
   source=excluded.source,
+  task_id=excluded.task_id,
   updated_at=excluded.updated_at,
   deleted=excluded.deleted,
   tz_offset_min=excluded.tz_offset_min`,
@@ -157,6 +169,7 @@ ON CONFLICT(id) DO UPDATE SET
 			asString(ch.Row["title"]),
 			asString(ch.Row["note"]),
 			asString(ch.Row["source"]),
+			asString(ch.Row["task_id"]),
 			incomingUpdatedAt,
 			asInt64(ch.Row["deleted"]),
 			asInt64(ch.Row["tz_offset_min"]),
@@ -214,6 +227,71 @@ ON CONFLICT(id) DO UPDATE SET
 			incomingUpdatedAt,
 			asInt64(ch.Row["deleted"]),
 			asInt64(ch.Row["tz_offset_min"]),
+		)
+	case "stage_plans":
+		activeVal := int64(1)
+		if v, ok := ch.Row["active"]; ok {
+			activeVal = asInt64(v)
+		}
+		_, err = tx.Exec(`
+INSERT INTO stage_plans(
+  id, device_id, title, guardrail, active, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  device_id=excluded.device_id,
+  title=excluded.title,
+  guardrail=excluded.guardrail,
+  active=excluded.active,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["device_id"]),
+			asString(ch.Row["title"]),
+			asString(ch.Row["guardrail"]),
+			activeVal,
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
+		)
+	case "plan_tasks":
+		targetMin := int64(60)
+		if v, ok := ch.Row["target_daily_min"]; ok {
+			targetMin = asInt64(v)
+		}
+		statusVal := asString(ch.Row["status"])
+		if statusVal == "" {
+			statusVal = "active"
+		}
+		_, err = tx.Exec(`
+INSERT INTO plan_tasks(
+  id, plan_id, device_id, code, title, target_daily_min, match_pattern,
+  status, sort_order, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  plan_id=excluded.plan_id,
+  device_id=excluded.device_id,
+  code=excluded.code,
+  title=excluded.title,
+  target_daily_min=excluded.target_daily_min,
+  match_pattern=excluded.match_pattern,
+  status=excluded.status,
+  sort_order=excluded.sort_order,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["plan_id"]),
+			asString(ch.Row["device_id"]),
+			asString(ch.Row["code"]),
+			asString(ch.Row["title"]),
+			targetMin,
+			asString(ch.Row["match_pattern"]),
+			statusVal,
+			asInt64(ch.Row["sort_order"]),
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
 		)
 	default:
 		_ = cols

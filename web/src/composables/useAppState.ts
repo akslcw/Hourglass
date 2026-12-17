@@ -1,28 +1,101 @@
 import { reactive, ref } from 'vue'
 import { api, errorMessage, isUnreachable } from '../api'
-import type { Status } from '../api'
+import type { ChatMessage, Status } from '../api'
 import { shiftDate, todayKey } from '../lib/date'
 
 export interface ToastItem {
   id: number
   text: string
   tone: 'info' | 'ok' | 'error'
+  undoLabel?: string
+  onUndo?: () => void | Promise<void>
 }
 
-const selectedDate = ref<string>(todayKey())
+export interface PersistedChatBubble extends ChatMessage {
+  model?: string
+}
+
+function initialDateFromUrl(): string {
+  if (typeof window !== 'undefined') {
+    const q = new URLSearchParams(window.location.search).get('date')
+    if (q && /^\d{4}-\d{2}-\d{2}$/.test(q)) {
+      return q
+    }
+  }
+  return todayKey()
+}
+
+function syncDateToUrl(date: string) {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (date === todayKey()) {
+    url.searchParams.delete('date')
+  } else {
+    url.searchParams.set('date', date)
+  }
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+}
+
+const selectedDate = ref<string>(initialDateFromUrl())
 const status = ref<Status | null>(null)
 const unreachable = ref(false)
 const statusBusy = ref(false)
 const toasts = reactive<ToastItem[]>([])
+/** Persists mentor chat messages across mobile drawer collapse & route switches */
+const chatHistory = ref<PersistedChatBubble[]>([])
+/** Dismissed offline gap IDs (session + localStorage backed, undoable) */
+const dismissedOfflineIds = reactive<Set<string>>(new Set())
+
 let toastSeq = 1
 
-export function showToast(text: string, tone: ToastItem['tone'] = 'info', durationMs = 2800) {
+export function showToast(
+  text: string,
+  tone: ToastItem['tone'] = 'info',
+  durationMs?: number,
+  undo?: { label?: string; action: () => void | Promise<void> },
+) {
   const id = toastSeq++
-  toasts.push({ id, text, tone })
+  const ms = durationMs ?? (undo ? 6000 : 3000)
+  toasts.push({
+    id,
+    text,
+    tone,
+    undoLabel: undo ? (undo.label ?? '撤销') : undefined,
+    onUndo: undo?.action,
+  })
   window.setTimeout(() => {
     const idx = toasts.findIndex((t) => t.id === id)
     if (idx >= 0) toasts.splice(idx, 1)
-  }, durationMs)
+  }, ms)
+}
+
+export async function triggerToastUndo(id: number) {
+  const idx = toasts.findIndex((t) => t.id === id)
+  if (idx < 0) return
+  const item = toasts[idx]
+  toasts.splice(idx, 1)
+  if (item.onUndo) {
+    try {
+      await item.onUndo()
+    } catch (e) {
+      showToast(errorMessage(e), 'error')
+    }
+  }
+}
+
+export function dismissToast(id: number) {
+  const idx = toasts.findIndex((t) => t.id === id)
+  if (idx >= 0) toasts.splice(idx, 1)
+}
+
+export function ignoreOfflineGap(id: string) {
+  dismissedOfflineIds.add(id)
+  showToast('已忽略该段离线空白', 'info', 6000, {
+    label: '撤销',
+    action: () => {
+      dismissedOfflineIds.delete(id)
+    },
+  })
 }
 
 export function markUnreachable(err: unknown) {
@@ -79,15 +152,16 @@ export async function resumeCollector() {
 export function setSelectedDate(date: string) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     selectedDate.value = date
+    syncDateToUrl(date)
   }
 }
 
 export function stepSelectedDate(delta: number) {
-  selectedDate.value = shiftDate(selectedDate.value, delta)
+  setSelectedDate(shiftDate(selectedDate.value, delta))
 }
 
 export function resetToToday() {
-  selectedDate.value = todayKey()
+  setSelectedDate(todayKey())
 }
 
 export function useAppState() {
@@ -97,7 +171,12 @@ export function useAppState() {
     unreachable,
     statusBusy,
     toasts,
+    chatHistory,
+    dismissedOfflineIds,
     showToast,
+    triggerToastUndo,
+    dismissToast,
+    ignoreOfflineGap,
     refreshStatus,
     pauseCollector,
     resumeCollector,

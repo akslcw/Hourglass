@@ -42,8 +42,10 @@ export interface Segment {
   site: string
   devicePlatform: string
   fragments: number
+  taskId?: string
+  taskCode?: string
+  taskTitle?: string
   suggestion: Suggestion | null
-  /** life segments may carry the entry note (optional, not guaranteed by contract) */
   note?: string
 }
 
@@ -60,12 +62,15 @@ export interface TopItem {
 
 export interface Timeline {
   date: string
+  dayStartAt?: number
+  dayEndAt?: number
   segments: Segment[]
   totals: CategoryTotal[]
   topItems: TopItem[]
   firstActiveAt: number | null
   lastActiveAt: number | null
   activeMs: number
+  lifeMs?: number
   offlineMs: number
 }
 
@@ -79,6 +84,7 @@ export interface LifeEntry {
   title: string
   note: string
   source: LifeSource
+  taskId?: string
 }
 
 export interface LifeEntryInput {
@@ -87,6 +93,63 @@ export interface LifeEntryInput {
   category: string
   title: string
   note: string
+  taskId?: string
+}
+
+export interface StagePlan {
+  id: string
+  title: string
+  guardrail: string
+}
+
+export type PlanTaskStatus = 'active' | 'done'
+
+export interface PlanTaskView {
+  id: string
+  planId: string
+  code: string
+  title: string
+  targetDailyMin: number
+  matchPattern: string
+  status: PlanTaskStatus
+  sortOrder: number
+  todayMs: number
+  weekMs: number
+  segmentsToday: number
+}
+
+export interface PlanResponse {
+  date: string
+  plan: StagePlan | null
+  tasks: PlanTaskView[]
+  todayPlannedMs: number
+  todayInvestedMs: number
+  todayDriftMs: number
+}
+
+export interface PlanTaskInput {
+  title: string
+  code?: string
+  targetDailyMin?: number
+  matchPattern?: string
+}
+
+export interface PlanTaskPatch {
+  title?: string
+  code?: string
+  targetDailyMin?: number
+  matchPattern?: string
+  status?: PlanTaskStatus
+  sortOrder?: number
+}
+
+export interface BindTimelineInput {
+  kind: 'activity' | 'life'
+  id?: string
+  startedAt?: number
+  endedAt?: number
+  app?: string
+  taskId: string
 }
 
 export type RuleType = 'privacy_skip' | 'privacy_app_only' | 'category'
@@ -141,8 +204,23 @@ export interface NoteResult {
   parsed: boolean
 }
 
+export interface AssistantTestInput {
+  baseUrl?: string
+  model?: string
+  apiKey?: string
+}
+
+export interface AssistantTestResult {
+  ok: boolean
+  model: string
+  latencyMs: number
+  reply: string
+}
+
 export interface TrendDay {
   date: string
+  dayStartAt?: number
+  isToday?: boolean
   totals: CategoryTotal[]
   firstActiveAt: number | null
   lastActiveAt: number | null
@@ -156,6 +234,12 @@ export interface Trends {
 export interface Api {
   status(): Promise<Status>
   timeline(date: string): Promise<Timeline>
+  bindTimeline(input: BindTimelineInput): Promise<{ ok: boolean; updated: number }>
+  plan(date: string): Promise<PlanResponse>
+  savePlan(input: { title: string; guardrail: string }, date?: string): Promise<PlanResponse>
+  createPlanTask(input: PlanTaskInput): Promise<PlanTaskView>
+  updatePlanTask(id: string, patch: PlanTaskPatch): Promise<PlanTaskView>
+  deletePlanTask(id: string): Promise<void>
   createLifeEntry(input: LifeEntryInput): Promise<LifeEntry>
   updateLifeEntry(id: string, patch: Partial<LifeEntryInput>): Promise<LifeEntry>
   deleteLifeEntry(id: string): Promise<void>
@@ -170,6 +254,7 @@ export interface Api {
   review(date: string): Promise<Review | null>
   generateReview(date: string): Promise<Review>
   chat(messages: ChatMessage[]): Promise<ChatReply>
-  note(text: string, at?: number): Promise<NoteResult>
+  note(text: string, at?: number, taskId?: string): Promise<NoteResult>
+  testAssistant(input?: AssistantTestInput): Promise<AssistantTestResult>
   trends(days: number): Promise<Trends>
 }

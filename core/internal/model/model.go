@@ -12,6 +12,19 @@ import (
 // Version is the engine version reported by /api/status.
 const Version = "0.1.0"
 
+// DayRolloverHour is the local clock hour (04:00) at which a physiological day begins.
+const DayRolloverHour = 4
+
+// PhysiologicalDate returns the YYYY-MM-DD physiological date for t in local time.
+// Timestamps before 04:00 local belong to the previous calendar date.
+func PhysiologicalDate(t time.Time) string {
+	lt := t.Local()
+	if lt.Hour() < DayRolloverHour {
+		lt = lt.AddDate(0, 0, -1)
+	}
+	return lt.Format("2006-01-02")
+}
+
 // Category keys (see docs/api.md).
 const (
 	CatWork     = "work"
@@ -97,6 +110,7 @@ type Span struct {
 	Project     string
 	Site        string
 	Platform    string
+	TaskID      string
 	Open        bool
 	UpdatedAt   int64
 	Deleted     bool
@@ -119,10 +133,50 @@ type LifeEntry struct {
 	Title       string `json:"title"`
 	Note        string `json:"note"`
 	Source      string `json:"source"`
+	TaskID      string `json:"taskId"`
 	DeviceID    string `json:"-"`
 	UpdatedAt   int64  `json:"-"`
 	Deleted     bool   `json:"-"`
 	TZOffsetMin int    `json:"-"`
+}
+
+// Plan task statuses.
+const (
+	TaskStatusActive = "active"
+	TaskStatusDone   = "done"
+)
+
+// ValidTaskStatus reports whether st is a valid plan task status.
+func ValidTaskStatus(st string) bool {
+	return st == TaskStatusActive || st == TaskStatusDone
+}
+
+// StagePlan represents a user's current stage focus and guardrail.
+type StagePlan struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Guardrail   string `json:"guardrail"`
+	Active      bool   `json:"-"`
+	DeviceID    string `json:"-"`
+	TZOffsetMin int    `json:"-"`
+	UpdatedAt   int64  `json:"-"`
+	Deleted     bool   `json:"-"`
+}
+
+// PlanTask is an executable subtask under a StagePlan.
+type PlanTask struct {
+	ID             string `json:"id"`
+	PlanID         string `json:"planId"`
+	Code           string `json:"code"`
+	Title          string `json:"title"`
+	TargetDailyMin int    `json:"targetDailyMin"`
+	MatchPattern   string `json:"matchPattern"`
+	Status         string `json:"status"`
+	SortOrder      int    `json:"sortOrder"`
+	DeviceID       string `json:"-"`
+	TZOffsetMin    int    `json:"-"`
+	UpdatedAt      int64  `json:"-"`
+	Deleted        bool   `json:"-"`
 }
 
 // AssistantNote stores generated assistant content (e.g. daily reviews).

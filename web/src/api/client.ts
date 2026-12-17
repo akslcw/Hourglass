@@ -61,7 +61,6 @@ export async function request<T>(
       parsed && data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `请求失败（HTTP ${res.status}）`
-    // A 5xx without a JSON body almost always comes from a proxy whose upstream is down.
     const unreachable = !parsed && (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 500)
     throw new ApiError(res.status, msg, unreachable)
   }
@@ -76,6 +75,14 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
   return {
     status: () => r('GET', '/api/status'),
     timeline: (date) => r('GET', `/api/timeline?date=${q(date)}`),
+    bindTimeline: (input) => r('POST', '/api/timeline/bind', input),
+    plan: (date) => r('GET', `/api/plan?date=${q(date)}`),
+    savePlan: (input, date) => r('PUT', date ? `/api/plan?date=${q(date)}` : '/api/plan', input),
+    createPlanTask: (input) => r('POST', '/api/plan/tasks', input),
+    updatePlanTask: (id, patch) => r('PATCH', `/api/plan/tasks/${q(id)}`, patch),
+    deletePlanTask: async (id) => {
+      await r('DELETE', `/api/plan/tasks/${q(id)}`)
+    },
     createLifeEntry: (input) => r('POST', '/api/life-entries', input),
     updateLifeEntry: (id, patch) => r('PATCH', `/api/life-entries/${q(id)}`, patch),
     deleteLifeEntry: async (id) => {
@@ -100,7 +107,13 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     },
     generateReview: (date) => r('POST', '/api/assistant/review', { date }),
     chat: (messages) => r('POST', '/api/assistant/chat', { messages }),
-    note: (text, at) => r('POST', '/api/assistant/note', at === undefined ? { text } : { text, at }),
+    note: (text, at, taskId) => {
+      const payload: Record<string, unknown> = { text }
+      if (at !== undefined) payload.at = at
+      if (taskId) payload.taskId = taskId
+      return r('POST', '/api/assistant/note', payload)
+    },
+    testAssistant: (input) => r('POST', '/api/assistant/test', input ?? {}),
     trends: (days) => r('GET', `/api/trends?days=${days}`),
   }
 }

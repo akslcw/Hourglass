@@ -16,25 +16,25 @@ export type CategoryKey =
 export interface CategoryInfo {
   key: CategoryKey
   name: string
-  /** main colour (works on light and dark backgrounds) */
+  /** Crisp data-series colour optimized for Japanese high-density grid clarity */
   color: string
   /** true for categories that describe off-screen life */
   life: boolean
 }
 
 export const CATEGORIES: CategoryInfo[] = [
-  { key: 'work', name: '工作', color: '#4f7cac', life: false },
-  { key: 'study', name: '学习', color: '#5b9a8b', life: false },
-  { key: 'leisure', name: '娱乐', color: '#e07a5f', life: false },
-  { key: 'social', name: '社交', color: '#c38fc9', life: false },
-  { key: 'tools', name: '工具', color: '#8d99ae', life: false },
-  { key: 'sleep', name: '睡眠', color: '#5c6bc0', life: true },
-  { key: 'meal', name: '吃饭', color: '#e9b44c', life: true },
-  { key: 'exercise', name: '运动', color: '#6aa84f', life: true },
-  { key: 'commute', name: '通勤/外出', color: '#a1887f', life: true },
-  { key: 'reading', name: '阅读', color: '#b5838d', life: true },
-  { key: 'rest', name: '休息', color: '#81b29a', life: true },
-  { key: 'other', name: '其他', color: '#a8a29e', life: false },
+  { key: 'work', name: '工作', color: '#1d4ed8', life: false },
+  { key: 'study', name: '学习', color: '#0f766e', life: false },
+  { key: 'leisure', name: '娱乐', color: '#c80010', life: false },
+  { key: 'social', name: '社交', color: '#7e22ce', life: false },
+  { key: 'tools', name: '工具', color: '#475569', life: false },
+  { key: 'sleep', name: '睡眠', color: '#3730a3', life: true },
+  { key: 'meal', name: '吃饭', color: '#b45309', life: true },
+  { key: 'exercise', name: '运动', color: '#15803d', life: true },
+  { key: 'commute', name: '通勤/外出', color: '#6d4c41', life: true },
+  { key: 'reading', name: '阅读', color: '#0369a1', life: true },
+  { key: 'rest', name: '休息', color: '#4d7c0f', life: true },
+  { key: 'other', name: '其他', color: '#64748b', life: false },
 ]
 
 const byKey = new Map<string, CategoryInfo>(CATEGORIES.map((c) => [c.key, c]))
@@ -46,13 +46,40 @@ export function category(key: string | null | undefined): CategoryInfo {
 export const categoryName = (key: string | null | undefined) => category(key).name
 export const categoryColor = (key: string | null | undefined) => category(key).color
 
-/** Quick tags offered on offline cards. */
+/** Full quick-tag catalog for offline cards. */
 export const QUICK_TAGS: { label: string; category: CategoryKey }[] = [
   { label: '吃饭', category: 'meal' },
-  { label: '运动', category: 'exercise' },
   { label: '午休', category: 'rest' },
+  { label: '运动', category: 'exercise' },
   { label: '通勤', category: 'commute' },
   { label: '阅读', category: 'reading' },
   { label: '睡眠', category: 'sleep' },
   { label: '其他', category: 'other' },
 ]
+
+/**
+ * Returns <= 4 contextual top quick tags based on time of day so offline cards
+ * never overwhelm working memory with an 8-button wall.
+ */
+export function contextualQuickTags(startedAt: number): {
+  primary: { label: string; category: CategoryKey }[]
+  more: { label: string; category: CategoryKey }[]
+} {
+  const h = new Date(startedAt).getHours()
+  let preferred: CategoryKey[]
+  if (h >= 23 || h < 8) {
+    preferred = ['sleep', 'rest', 'reading', 'other']
+  } else if (h >= 11 && h <= 14) {
+    preferred = ['meal', 'rest', 'commute', 'exercise']
+  } else if (h >= 17 && h <= 20) {
+    preferred = ['meal', 'commute', 'exercise', 'rest']
+  } else {
+    preferred = ['commute', 'exercise', 'reading', 'rest']
+  }
+  const primary = preferred
+    .map((cat) => QUICK_TAGS.find((t) => t.category === cat)!)
+    .filter(Boolean)
+  const used = new Set(primary.map((t) => t.category))
+  const more = QUICK_TAGS.filter((t) => !used.has(t.category))
+  return { primary, more }
+}

@@ -115,6 +115,35 @@ CREATE TABLE change_log (
 );
 CREATE UNIQUE INDEX change_log_row ON change_log(tbl, row_id);
 `,
+	// v2: stage_plans, plan_tasks (idempotent), plus task_id columns added in ensureColumns
+	`
+CREATE TABLE IF NOT EXISTS stage_plans (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  guardrail TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS plan_tasks (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  target_daily_min INTEGER NOT NULL DEFAULT 60,
+  match_pattern TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS plan_tasks_plan ON plan_tasks(plan_id, sort_order);
+`,
 }
 
 // DefaultDataDir returns $XDG_DATA_HOME/hourglass or ~/.local/share/hourglass.
@@ -188,7 +217,46 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
+	// Idempotent schema guard for existing DBs and partial upgrades.
+	if _, err := s.db.Exec(migrations[1]); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("activity_spans", "task_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("life_entries", "task_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef))
+	return err
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }

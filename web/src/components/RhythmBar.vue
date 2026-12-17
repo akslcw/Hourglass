@@ -2,18 +2,31 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { Segment, Timeline } from '../api/types'
 import { categoryColor, categoryName } from '../categories'
-import { dayBounds, todayKey } from '../lib/date'
-import { formatClock, formatDuration, formatRange } from '../lib/format'
+import { formatDateLabel, physiologicalDayBounds, todayKey } from '../lib/date'
+import { formatDurationShort, formatRange } from '../lib/format'
 import { hourTicks, nowPosition, segmentsToBlocks } from '../lib/rhythm'
 
 const props = defineProps<{
   timeline: Timeline
+  activeCategory?: string | null
+  highlightedSegmentId?: string | null
+}>()
+
+const emit = defineEmits<{
+  selectSegment: [segmentId: string]
+  selectCategory: [category: string | null]
 }>()
 
 const nowMs = ref(Date.now())
+const isNarrow = ref(typeof window !== 'undefined' ? window.innerWidth <= 520 : false)
 let ticker: number | null = null
 
+function onResize() {
+  isNarrow.value = window.innerWidth <= 520
+}
+
 onMounted(() => {
+  window.addEventListener('resize', onResize)
   ticker = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
       nowMs.value = Date.now()
@@ -22,14 +35,25 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', onResize)
   if (ticker !== null) window.clearInterval(ticker)
 })
 
-const bounds = computed(() => dayBounds(props.timeline.date))
+const bounds = computed<[number, number]>(() => {
+  if (props.timeline.dayStartAt && props.timeline.dayEndAt) {
+    return [props.timeline.dayStartAt, props.timeline.dayEndAt]
+  }
+  return physiologicalDayBounds(props.timeline.date)
+})
+
 const blocks = computed(() => segmentsToBlocks(props.timeline.segments, bounds.value[0], bounds.value[1]))
-const ticks = computed(() => hourTicks(bounds.value[0], bounds.value[1], 3))
+const ticks = computed(() => hourTicks(bounds.value[0], bounds.value[1], isNarrow.value ? 6 : 4))
 const isToday = computed(() => props.timeline.date === todayKey())
 const nowPct = computed(() => (isToday.value ? nowPosition(nowMs.value, bounds.value[0], bounds.value[1]) : null))
+
+const titleLabel = computed(() =>
+  isToday.value ? '今日生理节律' : `${formatDateLabel(props.timeline.date)} 节律`,
+)
 
 const segById = computed(() => {
   const m = new Map<string, Segment>()
@@ -37,139 +61,140 @@ const segById = computed(() => {
   return m
 })
 
-const hoveredId = ref<string | null>(null)
-const hoveredSeg = computed(() => (hoveredId.value ? segById.value.get(hoveredId.value) ?? null : null))
+const focusedId = ref<string | null>(null)
+const activeSeg = computed(() => {
+  const id = focusedId.value ?? props.highlightedSegmentId ?? null
+  return id ? (segById.value.get(id) ?? null) : null
+})
 
-const topCategories = computed(() => props.timeline.totals.slice(0, 5))
+function onPickBlock(id: string) {
+  focusedId.value = id
+  emit('selectSegment', id)
+}
 </script>
 
 <template>
-  <section class="rhythm-card card" aria-label="24 小时节奏条">
-    <div class="rhythm-head">
-      <div class="rhythm-title">今日节律</div>
-      <div v-if="hoveredSeg" class="rhythm-hover tabular">
+  <section class="mod rhythm-mod" aria-label="24 小时生理节律条">
+    <div class="mod-head">
+      <div class="mod-head-left">
+        <span class="mod-tag">节律</span>
+        <h2 class="mod-title">{{ titleLabel }}</h2>
+      </div>
+
+      <div v-if="activeSeg" class="rhythm-inspect tabular">
         <span
-          class="dot"
-          :style="{ background: hoveredSeg.kind === 'offline' ? 'var(--ink-faint)' : categoryColor(hoveredSeg.category) }"
+          class="swatch"
+          :style="{ background: activeSeg.kind === 'offline' ? 'var(--border-strong)' : categoryColor(activeSeg.category) }"
         ></span>
-        <span class="hover-label">{{ hoveredSeg.kind === 'offline' ? '离开屏幕' : hoveredSeg.label }}</span>
-        <span class="muted">{{ formatRange(hoveredSeg.startedAt, hoveredSeg.endedAt) }}</span>
-        <span class="muted">· {{ formatDuration(hoveredSeg.durationMs) }}</span>
+        <strong>{{ activeSeg.kind === 'offline' ? '离开屏幕' : activeSeg.label }}</strong>
+        <span class="muted">{{ formatRange(activeSeg.startedAt, activeSeg.endedAt) }}</span>
+        <span>({{ formatDurationShort(activeSeg.durationMs) }})</span>
       </div>
-      <div v-else class="rhythm-sub tabular muted">
-        <span>00:00 – 24:00</span>
-      </div>
+      <div v-else class="rhythm-hint muted tabular">点选色块跳转对应记录 · 04:00–次日04:00</div>
     </div>
 
-    <div class="bar-wrap">
-      <svg class="bar-svg" viewBox="0 0 1000 36" preserveAspectRatio="none" role="img" aria-label="24小时时间分布条">
-        <defs>
-          <pattern id="offline-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="8" height="8" fill="var(--surface-subtle)" />
-            <line x1="0" y1="0" x2="0" y2="8" stroke="var(--border-strong)" stroke-width="2" opacity="0.65" />
-          </pattern>
-        </defs>
+    <div class="rhythm-body">
+      <div class="bar-wrap">
+        <svg class="bar-svg" viewBox="0 0 1000 28" preserveAspectRatio="none" role="group" aria-label="生理日时间分布色带">
+          <defs>
+            <pattern id="offline-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="8" height="8" fill="var(--surface-subtle)" />
+              <line x1="0" y1="0" x2="0" y2="8" stroke="var(--border)" stroke-width="2" />
+            </pattern>
+          </defs>
 
-        <rect x="0" y="4" width="1000" height="28" rx="7" fill="var(--surface-subtle)" />
+          <rect x="0" y="2" width="1000" height="24" fill="var(--surface-subtle)" stroke="var(--border)" stroke-width="1" />
 
-        <g>
-          <rect
-            v-for="b in blocks"
-            :key="b.id"
-            :x="b.left * 10"
-            y="4"
-            :width="Math.max(b.width * 10, 1.5)"
-            height="28"
-            :fill="b.kind === 'offline' ? 'url(#offline-hatch)' : categoryColor(b.category)"
-            :opacity="hoveredId && hoveredId !== b.id ? 0.45 : b.kind === 'life' ? 0.88 : 1"
-            class="bar-seg"
-            @mouseenter="hoveredId = b.id"
-            @mouseleave="hoveredId = null"
-          />
-        </g>
+          <g>
+            <rect
+              v-for="b in blocks"
+              :key="b.id"
+              :x="b.left * 10"
+              y="2"
+              :width="Math.max(b.width * 10, 2)"
+              height="24"
+              :fill="b.kind === 'offline' ? 'url(#offline-hatch)' : categoryColor(b.category)"
+              :opacity="
+                activeCategory && b.category !== activeCategory
+                  ? 0.22
+                  : focusedId && focusedId !== b.id
+                    ? 0.55
+                    : 1
+              "
+              class="bar-seg"
+              tabindex="0"
+              role="button"
+              :aria-label="`定位到时间段 ${b.category}`"
+              @mouseenter="focusedId = b.id"
+              @mouseleave="focusedId = null"
+              @focus="focusedId = b.id"
+              @blur="focusedId = null"
+              @click="onPickBlock(b.id)"
+              @keydown.enter.prevent="onPickBlock(b.id)"
+              @keydown.space.prevent="onPickBlock(b.id)"
+            />
+          </g>
 
-        <g v-if="nowPct !== null" class="now-marker">
-          <line :x1="nowPct * 10" y1="0" :x2="nowPct * 10" y2="36" stroke="var(--accent)" stroke-width="2.5" />
-          <circle :cx="nowPct * 10" cy="3" r="3" fill="var(--accent)" />
-        </g>
-      </svg>
+          <g v-if="nowPct !== null" class="now-marker">
+            <line :x1="nowPct * 10" y1="0" :x2="nowPct * 10" y2="28" stroke="var(--accent)" stroke-width="3" />
+          </g>
+        </svg>
 
-      <div class="ticks tabular" aria-hidden="true">
-        <span
-          v-for="t in ticks"
-          :key="t.hour"
-          class="tick"
-          :class="{ 'tick-first': t.hour === 0, 'tick-last': t.hour === 24 }"
-          :style="{ left: `${t.left}%` }"
+        <div class="ticks tabular" aria-hidden="true">
+          <span
+            v-for="t in ticks"
+            :key="t.hour"
+            class="tick"
+            :class="{ 'tick-first': t.hour === 0, 'tick-last': t.hour === 24 }"
+            :style="{ left: `${t.left}%` }"
+          >
+            {{ t.label }}:00
+          </span>
+        </div>
+      </div>
+
+      <!-- Clickable category filter bar (includes both screen activity and life durations) -->
+      <div v-if="timeline.totals.length" class="cat-filter-strip tabular" role="toolbar" aria-label="按分类筛选时间轴">
+        <button
+          type="button"
+          class="cat-btn"
+          :class="{ active: !activeCategory }"
+          @click="emit('selectCategory', null)"
         >
-          {{ String(t.hour).padStart(2, '0') }}
-        </span>
+          全部
+        </button>
+        <button
+          v-for="t in timeline.totals"
+          :key="t.category"
+          type="button"
+          class="cat-btn"
+          :class="{ active: activeCategory === t.category }"
+          @click="emit('selectCategory', activeCategory === t.category ? null : t.category)"
+        >
+          <span class="swatch" :style="{ background: categoryColor(t.category) }"></span>
+          <span>{{ categoryName(t.category) }}</span>
+          <strong class="cat-dur">{{ formatDurationShort(t.durationMs) }}</strong>
+        </button>
       </div>
-    </div>
-
-    <div class="summary-chips tabular">
-      <div class="chip">
-        <span class="chip-k">活跃时长</span>
-        <strong class="chip-v">{{ formatDuration(timeline.activeMs) }}</strong>
-      </div>
-      <div class="chip">
-        <span class="chip-k">离线时长</span>
-        <strong class="chip-v">{{ formatDuration(timeline.offlineMs) }}</strong>
-      </div>
-      <div class="chip">
-        <span class="chip-k">首次 / 最后活跃</span>
-        <strong class="chip-v">
-          {{ formatClock(timeline.firstActiveAt && timeline.firstActiveAt > 0 ? timeline.firstActiveAt : null) }}
-          –
-          {{ formatClock(timeline.lastActiveAt && timeline.lastActiveAt > 0 ? timeline.lastActiveAt : null) }}
-        </strong>
-      </div>
-    </div>
-
-    <div v-if="topCategories.length" class="cat-chips tabular">
-      <span v-for="t in topCategories" :key="t.category" class="cat-pill">
-        <span class="dot" :style="{ background: categoryColor(t.category) }"></span>
-        <span>{{ categoryName(t.category) }}</span>
-        <span class="muted">{{ formatDuration(t.durationMs) }}</span>
-      </span>
     </div>
   </section>
 </template>
 
 <style scoped>
-.rhythm-card {
-  padding: 16px 18px 15px;
+.rhythm-body {
+  padding: 8px 10px;
 }
 
-.rhythm-head {
-  display: flex;
+.rhythm-inspect {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 22px;
-  margin-bottom: 10px;
+  gap: 5px;
+  font-size: 12px;
+  min-width: 0;
   flex-wrap: wrap;
 }
 
-.rhythm-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.rhythm-hover {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-}
-
-.hover-label {
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.rhythm-sub {
+.rhythm-hint {
   font-size: 12px;
 }
 
@@ -180,22 +205,26 @@ const topCategories = computed(() => props.timeline.totals.slice(0, 5))
 .bar-svg {
   display: block;
   width: 100%;
-  height: 36px;
-  border-radius: 7px;
-  overflow: visible;
+  height: 28px;
 }
 
 .bar-seg {
-  transition: opacity 0.14s ease;
   cursor: pointer;
+  outline: none;
+}
+
+.bar-seg:focus-visible {
+  stroke: var(--ink);
+  stroke-width: 2px;
 }
 
 .ticks {
   position: relative;
-  height: 18px;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--ink-faint);
+  height: 16px;
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 
 .tick {
@@ -211,49 +240,53 @@ const topCategories = computed(() => props.timeline.totals.slice(0, 5))
   transform: translateX(-100%);
 }
 
-.summary-chips {
+.cat-filter-strip {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  gap: 4px;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  font-size: 12.5px;
-}
-
-.chip-k {
-  color: var(--ink-muted);
-}
-
-.chip-v {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.cat-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 10px;
-}
-
-.cat-pill {
+.cat-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
   border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
   background: var(--surface);
   font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.cat-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.cat-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.cat-dur {
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .rhythm-hint {
+    display: none;
+  }
+
+  .cat-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 6px 12px;
+  }
 }
 </style>

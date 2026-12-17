@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import { MOCK } from '../api'
 import { useAppState } from '../composables/useAppState'
-import { formatDateLabel, relativeDayName, todayKey } from '../lib/date'
+import { formatDateLabel, formatShortDate, relativeDayName, todayKey } from '../lib/date'
 import StatusPill from './StatusPill.vue'
 
 const route = useRoute()
@@ -19,47 +19,55 @@ const {
   resumeCollector,
 } = useAppState()
 
+const dateInputEl = ref<HTMLInputElement | null>(null)
+const showDateInline = ref(false)
+
 const isTodayRoute = computed(() => route.path === '/')
 const isToday = computed(() => selectedDate.value === todayKey())
 const isFutureOrToday = computed(() => selectedDate.value >= todayKey())
+
 const datePretty = computed(() => {
   const rel = relativeDayName(selectedDate.value)
   const label = formatDateLabel(selectedDate.value)
   return rel ? `${rel} · ${label}` : label
 })
 
+const dateCompact = computed(() => {
+  const rel = relativeDayName(selectedDate.value)
+  const short = formatShortDate(selectedDate.value)
+  return rel ? `${rel} ${short}` : short
+})
+
+function openDatePicker() {
+  const el = dateInputEl.value
+  if (el && typeof el.showPicker === 'function') {
+    try {
+      el.showPicker()
+      return
+    } catch {
+      /* fallback to inline date input */
+    }
+  }
+  showDateInline.value = !showDateInline.value
+}
+
 function onDateInput(e: Event) {
   const val = (e.target as HTMLInputElement).value
-  if (val) setSelectedDate(val)
+  if (val) {
+    setSelectedDate(val)
+    showDateInline.value = false
+  }
 }
 </script>
 
 <template>
   <header class="app-header">
-    <div class="header-inner">
+    <div class="header-bar">
       <div class="header-left">
         <RouterLink to="/" class="brand">
-          <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-            <rect x="17" y="10" width="30" height="4.5" rx="2.25" fill="currentColor" />
-            <rect x="17" y="49.5" width="30" height="4.5" rx="2.25" fill="currentColor" />
-            <path
-              d="M21 14.5h22v4.5c0 6.2-5.5 10.4-11 13-5.5-2.6-11-6.8-11-13v-4.5Z"
-              stroke="currentColor"
-              stroke-width="3"
-              stroke-linejoin="round"
-            />
-            <path
-              d="M21 49.5h22V45c0-6.2-5.5-10.4-11-13-5.5 2.6-11 6.8-11 13v4.5Z"
-              stroke="currentColor"
-              stroke-width="3"
-              stroke-linejoin="round"
-            />
-            <path d="M25.5 21.5h13c-.8 3.2-3.5 5.6-6.5 7.2-3-1.6-5.7-4-6.5-7.2Z" fill="var(--accent)" />
-            <path d="M24.5 46.5h15c-.8-3.8-3.9-6.8-7.5-8.5-3.6 1.7-6.7 4.7-7.5 8.5Z" fill="var(--accent)" />
-          </svg>
-          <span class="brand-name">沙漏</span>
-          <span class="brand-sub">Hourglass</span>
-          <span v-if="MOCK" class="mock-badge">演示</span>
+          <span class="brand-badge">沙漏</span>
+          <span class="brand-en">HOURGLASS</span>
+          <span v-if="MOCK" class="mock-tag">演示</span>
         </RouterLink>
 
         <nav class="main-nav" aria-label="主导航">
@@ -70,39 +78,53 @@ function onDateInput(e: Event) {
       </div>
 
       <div class="header-right">
-        <div v-if="isTodayRoute" class="date-switcher" aria-label="切换日期">
-          <button type="button" class="icon-btn" title="前一天" aria-label="前一天" @click="stepSelectedDate(-1)">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+        <div v-if="isTodayRoute" class="date-switcher desktop-dates" aria-label="切换生理日">
+          <button type="button" class="step-btn" title="前一天 ([)" aria-label="前一天" @click="stepSelectedDate(-1)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M10 3.5 5.5 8 10 12.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
 
-          <label class="date-picker-label">
-            <span class="date-display tabular">{{ datePretty }}</span>
-            <input
-              type="date"
-              class="date-native"
-              :value="selectedDate"
-              :max="todayKey()"
-              aria-label="选择日期"
-              @change="onDateInput"
-            />
-          </label>
+          <button
+            type="button"
+            class="date-trigger tabular"
+            title="选择日期（生理日 04:00 起算）"
+            @click="openDatePicker"
+          >
+            <svg class="cal-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="11" height="10" rx="1" />
+              <path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" stroke-linecap="round" />
+            </svg>
+            <span>{{ datePretty }}</span>
+          </button>
+
+          <input
+            ref="dateInputEl"
+            type="date"
+            :class="showDateInline ? 'date-inline-input tabular' : 'sr-only'"
+            :tabindex="showDateInline ? 0 : -1"
+            :value="selectedDate"
+            :max="todayKey()"
+            aria-label="指定日期"
+            @change="onDateInput"
+          />
 
           <button
             type="button"
-            class="icon-btn"
-            title="后一天"
+            class="step-btn"
+            title="后一天 (])"
             aria-label="后一天"
             :disabled="isFutureOrToday"
             @click="stepSelectedDate(1)"
           >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M6 3.5 10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
 
-          <button v-if="!isToday" type="button" class="today-btn" @click="resetToToday">今天</button>
+          <button v-if="!isToday" type="button" class="today-btn" title="回到今天 (T)" @click="resetToToday">
+            回今天
+          </button>
         </div>
 
         <StatusPill
@@ -114,6 +136,24 @@ function onDateInput(e: Event) {
         />
       </div>
     </div>
+
+    <!-- Mobile-only compact date strip ONLY on Today route (never dangles on /trends or /settings) -->
+    <div v-if="isTodayRoute" class="mobile-date-strip">
+      <button type="button" class="m-step-btn" aria-label="前一天" @click="stepSelectedDate(-1)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M10 3.5 5.5 8 10 12.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button type="button" class="m-date-btn tabular" @click="openDatePicker">
+        {{ dateCompact }} · 生理日 04:00起
+      </button>
+      <button type="button" class="m-step-btn" aria-label="后一天" :disabled="isFutureOrToday" @click="stepSelectedDate(1)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M6 3.5 10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button v-if="!isToday" type="button" class="m-today-btn" @click="resetToToday">今天</button>
+    </div>
   </header>
 </template>
 
@@ -121,185 +161,250 @@ function onDateInput(e: Event) {
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 30;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
+  z-index: 40;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-strong);
 }
 
-.header-inner {
-  max-width: 1200px;
+.header-bar {
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 10px 20px;
+  min-height: 44px;
+  padding: 0 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .header-left,
 .header-right {
   display: flex;
   align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  padding: 4px 2px;
+}
+
+.brand-badge {
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  letter-spacing: 0.04em;
+}
+
+.brand-en {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
   color: var(--ink);
-  margin-right: 4px;
 }
 
-.brand-mark {
-  width: 24px;
-  height: 24px;
-  color: var(--ink);
-}
-
-.brand-name {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.brand-sub {
-  font-size: 12px;
-  color: var(--ink-muted);
-  font-weight: 500;
-}
-
-.mock-badge {
+.mock-tag {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+  font-weight: 700;
+  padding: 1px 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
 }
 
 .main-nav {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
+  border-left: 1px solid var(--border);
+  padding-left: 6px;
   gap: 2px;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
 }
 
 .nav-link {
-  padding: 5px 12px;
-  border-radius: 9px;
-  font-size: 13.5px;
-  font-weight: 500;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 700;
   color: var(--ink-secondary);
-  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .nav-link:hover {
   color: var(--ink);
+  background: var(--surface-subtle);
 }
 
 .nav-link.active {
-  background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-sm);
+}
+
+.nav-link.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
 }
 
 .date-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
 }
 
-.icon-btn {
+.step-btn {
   width: 28px;
   height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 7px;
   background: transparent;
-  color: var(--ink-secondary);
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.icon-btn:hover:not(:disabled) {
-  background: var(--surface-subtle);
   color: var(--ink);
 }
 
-.icon-btn svg {
-  width: 15px;
-  height: 15px;
+.step-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 
-.date-picker-label {
-  position: relative;
+.step-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.date-trigger {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
 }
 
-.date-picker-label:hover {
-  background: var(--surface-subtle);
+.date-trigger:hover {
+  background: var(--surface-hover);
 }
 
-.date-display {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
+.cal-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--ink-muted);
 }
 
-.date-native {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-  width: 100%;
-  height: 100%;
+.date-inline-input {
+  height: 28px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  padding: 0 6px;
+  background: var(--surface);
+  font-size: 12px;
 }
 
 .today-btn {
-  padding: 4px 9px;
+  height: 28px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 7px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 600;
-  margin-right: 2px;
+  border-left: 1px solid var(--border);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .today-btn:hover {
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-hover);
 }
 
-@media (max-width: 720px) {
-  .header-inner {
-    padding: 9px 14px;
-    gap: 10px;
+.mobile-date-strip {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .header-bar {
+    min-height: 48px;
+    padding: 0 6px;
+    gap: 6px;
   }
 
-  .brand-sub {
+  .brand-en {
     display: none;
   }
 
-  .header-right {
-    width: 100%;
-    justify-content: space-between;
+  .main-nav {
+    padding-left: 2px;
+    gap: 0;
+  }
+
+  .nav-link {
+    min-height: 48px;
+    padding: 0 10px;
+    font-size: 13.5px;
+  }
+
+  .desktop-dates {
+    display: none;
+  }
+
+  .mobile-date-strip {
+    display: flex;
+    align-items: center;
+    border-top: 1px solid var(--border);
+    background: var(--surface-subtle);
+  }
+
+  .m-step-btn {
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink);
+  }
+
+  .m-step-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .m-date-btn {
+    flex: 1;
+    min-height: 44px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .m-today-btn {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 700;
   }
 }
 </style>

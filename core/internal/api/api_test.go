@@ -54,7 +54,7 @@ func doReq(t *testing.T, h http.Handler, method, path string, body any) *httptes
 func TestAPIEndpointsEndToEnd(t *testing.T) {
 	srv, tr := newTestServer(t)
 	now := time.Now()
-	today := now.Format("2006-01-02")
+	today := model.PhysiologicalDate(now)
 
 	// Observe a live window
 	tr.Observe(tracker.Observation{
@@ -241,5 +241,112 @@ func TestAPIEndpointsEndToEnd(t *testing.T) {
 	rec = doReq(t, srv, http.MethodGet, "/api/does-not-exist", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown api path, got %d", rec.Code)
+	}
+}
+
+func TestStagePlanBindingAndAssistantTestEndpoints(t *testing.T) {
+	srv, tr := newTestServer(t)
+	now := time.Now()
+	today := model.PhysiologicalDate(now)
+
+	// 1. PUT /api/plan & POST /api/plan/tasks
+	rec := doReq(t, srv, http.MethodPut, "/api/plan", map[string]any{
+		"title":     "双系统冲刺周",
+		"guardrail": "午后禁止刷短视频；23:30 合盖",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put plan = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doReq(t, srv, http.MethodPost, "/api/plan/tasks", map[string]any{
+		"title":          "Go 核心引擎",
+		"targetDailyMin": 180,
+		"matchPattern":   "hourglass",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create task = %d: %s", rec.Code, rec.Body.String())
+	}
+	var task1 struct {
+		ID   string `json:"id"`
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &task1)
+	if task1.ID == "" || task1.Code != "T1" {
+		t.Fatalf("unexpected task1: %+v", task1)
+	}
+
+	rec = doReq(t, srv, http.MethodPost, "/api/plan/tasks", map[string]any{
+		"title":          "5km 有氧跑",
+		"targetDailyMin": 40,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create task2 = %d: %s", rec.Code, rec.Body.String())
+	}
+	var task2 struct {
+		ID   string `json:"id"`
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &task2)
+	if task2.Code != "T2" {
+		t.Fatalf("expected T2, got %+v", task2)
+	}
+
+	// 2. Assistant note with #T2 auto-binds to task2
+	rec = doReq(t, srv, http.MethodPost, "/api/assistant/note", map[string]any{
+		"text": "刚跑完 5 公里很痛快 #T2",
+		"at":   now.UnixMilli(),
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("note = %d: %s", rec.Code, rec.Body.String())
+	}
+	var noteResp struct {
+		Entry model.LifeEntry `json:"entry"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &noteResp)
+	if noteResp.Entry.TaskID != task2.ID {
+		t.Fatalf("expected auto-bind to %s, got %s", task2.ID, noteResp.Entry.TaskID)
+	}
+
+	// 3. Observe an open activity span (recent, no suspend jump) and bind it via POST /api/timeline/bind
+	startAt := now.Add(-30 * time.Second)
+	tr.Observe(tracker.Observation{App: "zathura", Title: "raft.pdf", At: startAt})
+
+	rec = doReq(t, srv, http.MethodPost, "/api/timeline/bind", map[string]any{
+		"kind":      "activity",
+		"startedAt": startAt.UnixMilli(),
+		"endedAt":   now.Add(time.Second).UnixMilli(),
+		"app":       "zathura",
+		"taskId":    task1.ID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bind = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doReq(t, srv, http.MethodGet, "/api/plan?date="+today, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get plan = %d: %s", rec.Code, rec.Body.String())
+	}
+	var planView struct {
+		TodayInvestedMs int64 `json:"todayInvestedMs"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &planView)
+	if planView.TodayInvestedMs < 30*60_000+25_000 {
+		t.Fatalf("expected invested >= 30m25s (30m note + ~30s open span), got %d", planView.TodayInvestedMs)
+	}
+
+	// 4. POST /api/assistant/test against mock OpenAI endpoint
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
+	}))
+	defer mockLLM.Close()
+
+	rec = doReq(t, srv, http.MethodPost, "/api/assistant/test", map[string]any{
+		"baseUrl": mockLLM.URL,
+		"model":   "test-mentor",
+		"apiKey":  "sk-test",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assistant test = %d: %s", rec.Code, rec.Body.String())
 	}
 }

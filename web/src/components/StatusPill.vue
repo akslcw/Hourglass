@@ -21,14 +21,14 @@ type PillTone = 'ok' | 'paused' | 'idle' | 'warn'
 
 const stateInfo = computed<{ label: string; tone: PillTone; detail: string }>(() => {
   if (props.unreachable || !props.status) {
-    return { label: '采集不可用', tone: 'warn', detail: '未连接到本地引擎' }
+    return { label: '采集不可用', tone: 'warn', detail: '未连接到本地引擎（执行 hourglass run 启动）' }
   }
   const s = props.status
   if (s.collector.state === 'unavailable') {
     return {
       label: '采集不可用',
       tone: 'warn',
-      detail: s.collector.detail || '当前环境无法读取窗口状态',
+      detail: s.collector.detail || '当前桌面环境未启用窗口事件源',
     }
   }
   if (s.collector.state === 'paused') {
@@ -41,16 +41,17 @@ const stateInfo = computed<{ label: string; tone: PillTone; detail: string }>(()
     return { label: '已暂停', tone: 'paused', detail: until }
   }
   if (s.presence === 'idle') {
-    return { label: '闲置', tone: 'idle', detail: '当前未检测到屏幕活动' }
+    return { label: '闲置', tone: 'idle', detail: '当前未检测到输入与窗口切换' }
   }
   return {
     label: '采集中',
     tone: 'ok',
-    detail: s.current ? `正在使用：${s.current.label || s.current.app}` : '正常运行中',
+    detail: s.current ? `焦点：${s.current.label || s.current.app}` : '事件监听运行中',
   }
 })
 
 const isPaused = computed(() => props.status?.collector.state === 'paused')
+const actionsDisabled = computed(() => Boolean(props.unreachable || !props.status))
 
 function toggle() {
   open.value = !open.value
@@ -99,9 +100,9 @@ onUnmounted(() => {
       :disabled="busy"
       @click="toggle"
     >
-      <span class="status-dot" :class="{ pulse: stateInfo.tone === 'ok' }" aria-hidden="true"></span>
+      <span class="status-dot" aria-hidden="true"></span>
       <span class="status-text">{{ stateInfo.label }}</span>
-      <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="M3 4.5 6 7.5 9 4.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
     </button>
@@ -112,21 +113,31 @@ onUnmounted(() => {
         <div v-if="status" class="menu-sub">
           {{ status.device.name }} · {{ status.collector.name }}
         </div>
+        <div class="privacy-pledge">
+          本地优先：不截屏、不录键击，自动跳过无痕与密码窗口。
+        </div>
       </div>
 
       <div class="menu-divider"></div>
 
-      <button v-if="isPaused" type="button" class="menu-item menu-item-primary" role="menuitem" @click="chooseResume">
+      <button
+        v-if="isPaused"
+        type="button"
+        class="menu-item menu-item-primary"
+        role="menuitem"
+        :disabled="actionsDisabled"
+        @click="chooseResume"
+      >
         恢复采集
       </button>
 
-      <button type="button" class="menu-item" role="menuitem" @click="choosePause(30)">
+      <button type="button" class="menu-item" role="menuitem" :disabled="actionsDisabled" @click="choosePause(30)">
         暂停 30 分钟
       </button>
-      <button type="button" class="menu-item" role="menuitem" @click="choosePause(60)">
+      <button type="button" class="menu-item" role="menuitem" :disabled="actionsDisabled" @click="choosePause(60)">
         暂停 1 小时
       </button>
-      <button type="button" class="menu-item" role="menuitem" @click="choosePause(0)">
+      <button type="button" class="menu-item" role="menuitem" :disabled="actionsDisabled" @click="choosePause(0)">
         暂停直到恢复
       </button>
     </div>
@@ -141,26 +152,26 @@ onUnmounted(() => {
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
   background: var(--surface);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--ink);
-  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.status-pill:hover {
+.status-pill:hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: var(--border-strong);
+  border-color: var(--ink);
 }
 
 .status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
   flex-shrink: 0;
 }
 
@@ -168,20 +179,16 @@ onUnmounted(() => {
   background: var(--ok);
 }
 
-.tone-ok .status-dot.pulse {
-  box-shadow: 0 0 0 3px var(--ok-soft);
-}
-
 .tone-paused .status-dot {
   background: var(--warn);
 }
 
 .tone-idle .status-dot {
-  background: var(--ink-faint);
+  background: var(--ink-muted);
 }
 
 .tone-warn .status-dot {
-  background: var(--danger);
+  background: var(--accent);
 }
 
 .chevron {
@@ -193,24 +200,24 @@ onUnmounted(() => {
 .status-menu {
   position: absolute;
   right: 0;
-  top: calc(100% + 6px);
-  width: 210px;
-  padding: 6px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
+  top: calc(100% + 4px);
+  width: 240px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ink);
   background: var(--surface-elevated);
-  box-shadow: var(--shadow-md);
-  z-index: 40;
+  box-shadow: var(--shadow-menu);
+  z-index: 50;
 }
 
 .menu-meta {
-  padding: 6px 8px 8px;
+  padding: 8px 10px;
+  background: var(--surface-subtle);
 }
 
 .menu-detail {
   font-size: 12.5px;
+  font-weight: 700;
   color: var(--ink);
-  line-height: 1.4;
 }
 
 .menu-sub {
@@ -219,30 +226,54 @@ onUnmounted(() => {
   color: var(--ink-muted);
 }
 
+.privacy-pledge {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
 .menu-divider {
   height: 1px;
   background: var(--border);
-  margin: 4px 0;
 }
 
 .menu-item {
   width: 100%;
   text-align: left;
-  padding: 7px 9px;
+  min-height: 32px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 7px;
+  border-bottom: 1px solid var(--border-subtle);
   background: transparent;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--ink);
-  transition: background-color 0.12s ease;
 }
 
-.menu-item:hover {
-  background: var(--surface-subtle);
+.menu-item:last-child {
+  border-bottom: 0;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 
 .menu-item-primary {
-  color: var(--ok);
-  font-weight: 600;
+  color: var(--ok-text);
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .status-pill {
+    min-height: 44px;
+    padding: 4px 10px;
+  }
+
+  .menu-item {
+    min-height: 44px;
+  }
 }
 </style>
