@@ -8,25 +8,12 @@ const { toasts, triggerToastUndo, dismissToast } = useAppState()
   <div class="toast-stack" aria-live="polite" aria-atomic="true">
     <TransitionGroup name="toast">
       <div v-for="t in toasts" :key="t.id" class="toast" :class="`toast-${t.tone}`">
-        <div class="toast-lead">
-          <span class="toast-dot" aria-hidden="true"></span>
-          <span class="toast-text">{{ t.text }}</span>
-        </div>
+        <span class="toast-text">{{ t.text }}</span>
         <div class="toast-actions">
-          <button
-            v-if="t.undoLabel"
-            type="button"
-            class="toast-undo-btn"
-            @click="triggerToastUndo(t.id)"
-          >
+          <button v-if="t.undoLabel" type="button" class="toast-undo-btn" @click="triggerToastUndo(t.id)">
             {{ t.undoLabel }}
           </button>
-          <button
-            type="button"
-            class="toast-close-btn"
-            aria-label="关闭通知"
-            @click="dismissToast(t.id)"
-          >
+          <button type="button" class="toast-close-btn" aria-label="关闭通知" @click="dismissToast(t.id)">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke-linecap="round" />
             </svg>
@@ -40,12 +27,14 @@ const { toasts, triggerToastUndo, dismissToast } = useAppState()
 <style scoped>
 .toast-stack {
   position: fixed;
-  right: 12px;
-  bottom: 12px;
-  z-index: 70;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 24px;
+  z-index: 80;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   pointer-events: none;
 }
 
@@ -53,80 +42,55 @@ const { toasts, triggerToastUndo, dismissToast } = useAppState()
   pointer-events: auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid #3f4752;
-  font-size: 12.5px;
-  font-weight: 600;
-  background: #111111;
+  gap: 12px;
+  padding: 10px 14px 10px 18px;
+  border-radius: var(--radius-pill);
+  font-size: 13.5px;
+  font-weight: 500;
+  background: #171b24;
   color: #ffffff;
-  box-shadow: var(--shadow-menu);
-  max-width: 380px;
-}
-
-.toast-lead {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.toast-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 1px;
-  background: #9ca3af;
-  flex-shrink: 0;
-}
-
-.toast-ok .toast-dot {
-  background: #22c55e;
+  box-shadow: var(--shadow-float);
+  max-width: 92vw;
 }
 
 .toast-error {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.toast-error .toast-dot {
-  background: #ffffff;
-}
-
-.toast-text {
-  line-height: 1.4;
+  background: var(--danger);
 }
 
 .toast-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .toast-undo-btn {
-  padding: 3px 8px;
-  border: 1px solid #ffffff;
-  border-radius: var(--radius-xs);
-  background: #ffffff;
-  color: #111111;
-  font-size: 12px;
-  font-weight: 700;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .toast-undo-btn:hover {
-  background: #e5e7eb;
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .toast-close-btn {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: 0;
+  border-radius: 50%;
   background: transparent;
-  color: #ffffff;
+  color: rgba(255, 255, 255, 0.72);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.toast-close-btn:hover {
+  color: #ffffff;
 }
 
 .toast-close-btn svg {
@@ -136,31 +100,12 @@ const { toasts, triggerToastUndo, dismissToast } = useAppState()
 
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 180ms ease, transform 180ms ease;
 }
 
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(6px);
-}
-
-@media (max-width: 768px) {
-  .toast-stack {
-    left: 8px;
-    right: 8px;
-    bottom: 8px;
-  }
-
-  .toast {
-    max-width: none;
-  }
-
-  .toast-undo-btn,
-  .toast-close-btn {
-    min-height: 44px;
-    min-width: 44px;
-    padding: 6px 12px;
-  }
+  transform: translateY(10px);
 }
 </style>

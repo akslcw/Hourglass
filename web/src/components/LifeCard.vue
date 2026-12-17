@@ -14,12 +14,10 @@ const props = defineProps<{
   highlighted?: boolean
 }>()
 
-const emit = defineEmits<{
-  changed: []
-}>()
+const emit = defineEmits<{ changed: [] }>()
 
+const open = ref(false)
 const editing = ref(false)
-const confirmingDelete = ref(false)
 const busy = ref(false)
 
 const formCategory = ref(props.segment.category)
@@ -31,18 +29,6 @@ const formTaskId = ref(props.segment.taskId ?? '')
 
 const accent = computed(() => categoryColor(props.segment.category))
 
-const sizeTier = computed(() => {
-  const m = props.segment.durationMs / 60_000
-  if (m >= 180) return 'tier-sleep'
-  if (m >= 60) return 'tier-lg'
-  return 'tier-md'
-})
-
-const barWidthPct = computed(() => {
-  const m = props.segment.durationMs / 60_000
-  return Math.min(100, Math.max(8, Math.round((m / 120) * 100)))
-})
-
 function startEdit() {
   formCategory.value = props.segment.category
   formTitle.value = props.segment.title || props.segment.label
@@ -50,8 +36,8 @@ function startEdit() {
   formStart.value = formatClock(props.segment.startedAt)
   formEnd.value = formatClock(props.segment.endedAt)
   formTaskId.value = props.segment.taskId ?? ''
-  confirmingDelete.value = false
   editing.value = true
+  open.value = true
 }
 
 async function saveEdit() {
@@ -63,7 +49,7 @@ async function saveEdit() {
     return
   }
   if (endedAt <= startedAt) {
-    showToast('结束时间必须晚于开始时间', 'error')
+    showToast('结束时间需要晚于开始时间', 'error')
     return
   }
   busy.value = true
@@ -78,7 +64,8 @@ async function saveEdit() {
     })
     markReachable()
     editing.value = false
-    showToast('已更新生活记录', 'ok')
+    open.value = false
+    showToast('已更新', 'ok')
     emit('changed')
   } catch (e) {
     markUnreachable(e)
@@ -101,7 +88,6 @@ async function doDelete() {
   try {
     await api.deleteLifeEntry(props.segment.id)
     markReachable()
-    confirmingDelete.value = false
     showToast(`已删除「${snapshot.title}」`, 'info', 6000, {
       label: '撤销',
       action: async () => {
@@ -120,268 +106,209 @@ async function doDelete() {
 </script>
 
 <template>
-  <article
-    :id="`seg-${segment.id}`"
-    class="tl-row life-row"
-    :class="[sizeTier, { 'is-highlighted': highlighted }]"
-  >
+  <article :id="`seg-${segment.id}`" class="life-item" :class="{ 'is-highlighted': highlighted }">
     <template v-if="!editing">
-      <div class="row-grid">
-        <div class="col-time tabular">
-          <span>{{ formatRange(segment.startedAt, segment.endedAt) }}</span>
-        </div>
-
-        <div class="col-dur tabular">
-          <strong class="dur-txt">{{ formatDurationShort(segment.durationMs) }}</strong>
-          <span class="dur-bar" aria-hidden="true">
-            <i :style="{ width: `${barWidthPct}%`, background: accent }"></i>
-          </span>
-        </div>
-
-        <div class="col-main">
-          <div class="main-line">
-            <span class="swatch" :style="{ background: accent }" aria-hidden="true"></span>
-            <strong class="seg-label">{{ segment.label || categoryName(segment.category) }}</strong>
-            <span v-if="segment.taskCode" class="task-pill">{{ segment.taskCode }} · {{ segment.taskTitle }}</span>
-            <span class="tag-chip">生活 · {{ categoryName(segment.category) }}</span>
+      <button type="button" class="life-summary" :aria-expanded="open" @click="open = !open">
+        <div class="life-left">
+          <span class="cat-dot" :style="{ background: accent }" aria-hidden="true"></span>
+          <div class="life-copy">
+            <div class="life-title-line">
+              <strong class="life-title">{{ segment.label || categoryName(segment.category) }}</strong>
+              <span v-if="segment.taskCode" class="task-badge">{{ segment.taskCode }}</span>
+            </div>
+            <div class="life-sub muted">
+              <span>{{ categoryName(segment.category) }}</span>
+              <template v-if="segment.note && segment.note !== segment.label">
+                <span>·</span>
+                <span>{{ segment.note }}</span>
+              </template>
+            </div>
           </div>
-          <p v-if="segment.note && segment.note !== segment.label" class="life-note">{{ segment.note }}</p>
         </div>
 
-        <div class="col-ops">
-          <template v-if="!confirmingDelete">
-            <button type="button" class="row-btn" :disabled="busy" @click="startEdit">编辑</button>
-            <button type="button" class="row-btn" :disabled="busy" @click="confirmingDelete = true">删除</button>
-          </template>
-          <template v-else>
-            <button type="button" class="row-btn btn-danger" :disabled="busy" @click="doDelete">确认删</button>
-            <button type="button" class="row-btn" :disabled="busy" @click="confirmingDelete = false">取消</button>
-          </template>
+        <div class="life-right tabular">
+          <strong class="life-dur">{{ formatDurationShort(segment.durationMs) }}</strong>
+          <span class="life-range muted">{{ formatRange(segment.startedAt, segment.endedAt) }}</span>
         </div>
+      </button>
+
+      <div v-if="open" class="life-actions">
+        <button type="button" class="btn btn-soft btn-sm" :disabled="busy" @click="startEdit">编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="doDelete">删除</button>
       </div>
     </template>
 
     <form v-else class="edit-form" @submit.prevent="saveEdit" @keydown.esc="editing = false">
       <div class="edit-grid">
         <label class="field">
-          <span class="field-label">分类</span>
+          <span>分类</span>
           <select v-model="formCategory" class="select">
             <option v-for="c in CATEGORIES" :key="c.key" :value="c.key">{{ c.name }}</option>
           </select>
         </label>
-
         <label class="field">
-          <span class="field-label">事项名称</span>
+          <span>名称</span>
           <input v-model="formTitle" type="text" class="input" placeholder="如：午饭、慢跑" />
         </label>
-
         <label class="field">
-          <span class="field-label">开始</span>
+          <span>开始</span>
           <input v-model="formStart" type="time" class="input tabular" />
         </label>
-
         <label class="field">
-          <span class="field-label">结束</span>
+          <span>结束</span>
           <input v-model="formEnd" type="time" class="input tabular" />
         </label>
       </div>
 
       <div class="edit-grid-two">
         <label class="field">
-          <span class="field-label">备注（可选）</span>
-          <input v-model="formNote" type="text" class="input" placeholder="补充细节…" />
+          <span>备注</span>
+          <input v-model="formNote" type="text" class="input" placeholder="可选" />
         </label>
-
         <label v-if="tasks && tasks.length" class="field">
-          <span class="field-label">关联阶段子任务</span>
+          <span>关联计划</span>
           <select v-model="formTaskId" class="select">
             <option value="">不关联</option>
-            <option v-for="t in tasks" :key="t.id" :value="t.id">[{{ t.code }}] {{ t.title }}</option>
+            <option v-for="t in tasks" :key="t.id" :value="t.id">{{ t.code }} · {{ t.title }}</option>
           </select>
         </label>
       </div>
 
-      <div class="edit-actions">
-        <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="editing = false">取消</button>
-        <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">
-          {{ busy ? '保存中…' : '保存' }}
-        </button>
+      <div class="edit-footer">
+        <button type="button" class="btn btn-ghost btn-sm" @click="editing = false">取消</button>
+        <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">保存</button>
       </div>
     </form>
   </article>
 </template>
 
 <style scoped>
-.life-row {
-  border-bottom: 1px solid var(--border-subtle);
+.life-item {
   background: var(--surface-life);
-  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
 }
 
-.life-row:last-child {
-  border-bottom: 0;
+.life-item.is-highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.tier-lg {
-  padding-top: 13px;
-  padding-bottom: 13px;
-}
-
-.tier-sleep {
-  padding-top: 16px;
-  padding-bottom: 16px;
-}
-
-.is-highlighted {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.row-grid {
-  display: grid;
-  grid-template-columns: 96px 66px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-}
-
-.col-time {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.col-dur {
+.life-summary {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 14px 16px;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  text-align: left;
 }
 
-.dur-txt {
-  font-size: 13px;
-  font-weight: 800;
-}
-
-.dur-bar {
-  display: block;
-  height: 4px;
-  background: var(--surface-hover);
-  overflow: hidden;
-}
-
-.dur-bar i {
-  display: block;
-  height: 100%;
-}
-
-.col-main {
+.life-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
-.main-line {
+.cat-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.life-title-line {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.life-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.task-badge {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.life-sub {
+  margin-top: 2px;
+  font-size: 12.5px;
+  display: flex;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
-.seg-label {
-  font-size: 13.5px;
+.life-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.life-dur {
+  font-size: 15px;
   font-weight: 700;
-  color: var(--ink);
 }
 
-.task-pill {
-  padding: 1px 6px;
-  background: var(--ink);
-  color: var(--surface);
+.life-range {
   font-size: 12px;
-  font-weight: 700;
-  border-radius: var(--radius-xs);
 }
 
-.life-note {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-
-.col-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.row-btn {
-  min-height: 24px;
-  padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.row-btn:hover:not(:disabled) {
-  border-color: var(--ink);
-  color: var(--ink);
+.life-actions {
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .edit-form {
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .edit-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .edit-grid-two {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 8px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 
-.field-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-secondary);
-}
-
-.edit-actions {
+.edit-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
 }
 
-@media (max-width: 768px) {
-  .row-grid {
-    grid-template-columns: 1fr auto;
-    gap: 6px;
-  }
-
-  .col-main,
-  .col-ops {
-    grid-column: 1 / -1;
-  }
-
-  .row-btn {
-    min-height: 44px;
-    padding: 6px 12px;
-  }
-
+@media (max-width: 640px) {
   .edit-grid,
   .edit-grid-two {
     grid-template-columns: 1fr 1fr;

@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '../api'
 import type { ChatMessage, PlanResponse, Review, Timeline } from '../api/types'
-import { formatDateLabel, todayKey } from '../lib/date'
+import { todayKey } from '../lib/date'
 import { formatClock, formatDurationShort } from '../lib/format'
 import { markReachable, markUnreachable, showToast, useAppState } from '../composables/useAppState'
 import SafeMarkdown from './SafeMarkdown.vue'
@@ -14,19 +14,17 @@ const props = defineProps<{
   timeline?: Timeline | null
 }>()
 
-const { chatHistory } = useAppState()
+const emit = defineEmits<{ close: [] }>()
 
+const { chatHistory } = useAppState()
 const activeTab = ref<'review' | 'chat'>('review')
 
-// Review state
 const review = ref<Review | null>(null)
 const reviewLoading = ref(false)
 const reviewGenerating = ref(false)
 const reviewError = ref<string | null>(null)
 
 const isToday = computed(() => props.date === todayKey())
-const reviewTabTitle = computed(() => (isToday.value ? '今日导师复盘' : '当日复盘'))
-const dateHeading = computed(() => (isToday.value ? '今日实时对账' : `${formatDateLabel(props.date)} 对账`))
 
 async function loadReview(date: string) {
   reviewLoading.value = true
@@ -48,7 +46,7 @@ async function generateReview() {
   try {
     review.value = await api.generateReview(props.date)
     markReachable()
-    showToast('导师复盘已更新', 'ok')
+    showToast('已生成复盘', 'ok')
   } catch (e) {
     markUnreachable(e)
     reviewError.value = errorMessage(e)
@@ -60,36 +58,31 @@ async function generateReview() {
 
 watch(
   () => props.date,
-  (d) => {
-    void loadReview(d)
-  },
+  (d) => void loadReview(d),
   { immediate: true },
 )
 
-// Chat state persisted in useAppState().chatHistory across mobile drawer collapse & route changes
 const chatInput = ref('')
 const chatSending = ref(false)
-const lastFailedPrompt = ref<string | null>(null)
+const lastFailed = ref<string | null>(null)
 const chatListEl = ref<HTMLElement | null>(null)
 
 const STARTER_PROMPTS = [
-  '对照阶段计划，我今天哪里在逃避？',
-  '近 7 天我的生理作息有变晚吗？',
-  '给我接下来 2 小时的具体收敛指令',
+  '对照阶段计划，我今天哪里偏航了？',
+  '最近一周我的作息有变晚吗？',
+  '给我接下来 2 小时的行动建议',
 ]
 
 async function scrollChatBottom() {
   await nextTick()
-  if (chatListEl.value) {
-    chatListEl.value.scrollTop = chatListEl.value.scrollHeight
-  }
+  if (chatListEl.value) chatListEl.value.scrollTop = chatListEl.value.scrollHeight
 }
 
 async function sendChat(text?: string) {
   const content = (text ?? chatInput.value).trim()
   if (!content || chatSending.value) return
   chatInput.value = ''
-  lastFailedPrompt.value = null
+  lastFailed.value = null
   chatHistory.value.push({ role: 'user', content })
   await scrollChatBottom()
 
@@ -102,399 +95,314 @@ async function sendChat(text?: string) {
     await scrollChatBottom()
   } catch (e) {
     markUnreachable(e)
-    // Remove the unresponded user bubble & restore text so nothing is lost!
     chatHistory.value.pop()
     chatInput.value = content
-    lastFailedPrompt.value = errorMessage(e)
+    lastFailed.value = errorMessage(e)
     showToast(errorMessage(e), 'error')
   } finally {
     chatSending.value = false
   }
 }
 
-function clearChat() {
-  chatHistory.value = []
-  lastFailedPrompt.value = null
-}
-
 function modelLabel(model?: string): string {
-  if (!model || model === 'template') return '规则模板'
-  return model
+  return !model || model === 'template' ? '离线模板' : model
 }
-
-const laggingTasks = computed(() =>
-  (props.planData?.tasks ?? []).filter((t) => t.status === 'active' && t.todayMs < t.targetDailyMin * 60_000 * 0.6),
-)
 </script>
 
 <template>
-  <section class="mod assistant-mod" aria-label="导师对账与问答">
-    <div class="mod-head">
-      <div class="mod-head-left">
-        <span class="mod-tag">导师</span>
-        <h2 class="mod-title">阶段对账与问答</h2>
-      </div>
-
-      <div class="tab-switch" role="tablist">
+  <section class="mentor-sheet" aria-label="导师复盘与对话">
+    <header class="sheet-head">
+      <div class="sheet-tabs" role="tablist">
         <button
           type="button"
           role="tab"
-          class="tab-pill"
+          class="sheet-tab"
           :class="{ active: activeTab === 'review' }"
           :aria-selected="activeTab === 'review'"
           @click="activeTab = 'review'"
         >
-          {{ reviewTabTitle }}
+          {{ isToday ? '今日复盘' : '当日复盘' }}
         </button>
         <button
           type="button"
           role="tab"
-          class="tab-pill"
+          class="sheet-tab"
           :class="{ active: activeTab === 'chat' }"
           :aria-selected="activeTab === 'chat'"
           @click="activeTab = 'chat'"
         >
-          问答
-          <span v-if="chatHistory.length" class="chat-count tabular">{{ chatHistory.length }}</span>
+          聊聊
         </button>
       </div>
-    </div>
 
-    <!-- Tab 1: Review (v-show keeps scroll & DOM state intact) -->
-    <div v-show="activeTab === 'review'" class="review-pane" role="tabpanel">
-      <div v-if="reviewLoading" class="state-box muted">正在读取复盘…</div>
+      <button type="button" class="close-btn" aria-label="收起导师面板" @click="emit('close')">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round" />
+        </svg>
+      </button>
+    </header>
 
-      <div v-else-if="reviewError && !review" class="state-box">
-        <p class="text-accent">{{ reviewError }}</p>
-        <button type="button" class="btn btn-sm" @click="loadReview(date)">重试读取</button>
+    <!-- Tab 1: Review -->
+    <div v-show="activeTab === 'review'" class="sheet-body" role="tabpanel">
+      <div v-if="reviewLoading" class="sheet-empty muted">正在加载…</div>
+
+      <div v-else-if="reviewError && !review" class="sheet-empty">
+        <p class="text-danger">{{ reviewError }}</p>
+        <button type="button" class="btn btn-soft btn-sm" @click="loadReview(date)">重试</button>
       </div>
 
-      <!-- High-signal Live Brief as flush ruled sections (zero nested bordered boxes) -->
-      <div v-else-if="!review" class="live-brief">
-        <div class="brief-section">
-          <div class="brief-head">
-            <strong>{{ dateHeading }} · 待生成正式复盘</strong>
-          </div>
-          <ul class="brief-list tabular">
-            <li>
-              <span>计划推进：</span>
-              <strong>{{ formatDurationShort(planData?.todayInvestedMs ?? 0) }}</strong>
-              <span class="muted"> / 目标 {{ formatDurationShort(planData?.todayPlannedMs ?? 0) }}</span>
-            </li>
-            <li>
-              <span>舒适圈偏航：</span>
-              <strong :class="{ 'text-accent': (planData?.todayDriftMs ?? 0) >= 30 * 60_000 }">
-                {{ formatDurationShort(planData?.todayDriftMs ?? 0) }}
-              </strong>
-              <span class="muted">（未绑定娱乐/社交）</span>
-            </li>
-            <li v-if="laggingTasks.length">
-              <span>待攻坚子任务：</span>
-              <strong>{{ laggingTasks.map((t) => `[${t.code}] ${t.title}`).join('、') }}</strong>
-            </li>
-          </ul>
-
-          <button type="button" class="btn btn-primary full-btn" :disabled="reviewGenerating" @click="generateReview">
-            {{ reviewGenerating ? '正在对账生成…' : '生成导师对账复盘' }}
-          </button>
-        </div>
-
-        <div class="mode-explain">
-          <span>
-            未配置 API Key 时使用<strong>离线规则模板</strong>直出对账；接入模型后由 AI 导师深度点评。
-          </span>
-          <RouterLink to="/settings" class="cfg-link">配置模型 →</RouterLink>
-        </div>
+      <div v-else-if="!review" class="sheet-empty">
+        <div class="empty-title">{{ isToday ? '准备好复盘今天了吗？' : '这一天还没有复盘' }}</div>
+        <p class="muted">
+          结合你的时间流与阶段计划（今日推进 {{ formatDurationShort(planData?.todayInvestedMs ?? 0) }}），生成一份清醒、直指要害的复盘。
+        </p>
+        <button type="button" class="btn btn-primary" :disabled="reviewGenerating" @click="generateReview">
+          {{ reviewGenerating ? '生成中…' : '生成导师复盘' }}
+        </button>
+        <RouterLink to="/settings" class="setup-link" @click="emit('close')">配置 AI 模型 →</RouterLink>
       </div>
 
-      <div v-else class="review-content">
-        <div class="review-toolbar">
-          <div class="review-badges">
-            <span class="tag-chip">{{ modelLabel(review.model) }}</span>
-            <span class="muted tabular" style="font-size: 12px">生成于 {{ formatClock(review.createdAt) }}</span>
-          </div>
-          <button type="button" class="btn btn-sm" :disabled="reviewGenerating" @click="generateReview">
-            {{ reviewGenerating ? '生成中…' : '重新对账' }}
+      <div v-else class="review-wrap">
+        <div class="review-meta">
+          <span class="meta-pill">{{ modelLabel(review.model) }} · {{ formatClock(review.createdAt) }}</span>
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="reviewGenerating" @click="generateReview">
+            {{ reviewGenerating ? '生成中…' : '重新生成' }}
           </button>
         </div>
-
-        <div class="review-md">
-          <SafeMarkdown :content="review.content" />
-        </div>
+        <SafeMarkdown :content="review.content" />
       </div>
     </div>
 
-    <!-- Tab 2: Persistent Mentor Q&A -->
-    <div v-show="activeTab === 'chat'" class="panel-body chat-body" role="tabpanel">
-      <div ref="chatListEl" class="chat-messages">
-        <div v-if="!chatHistory.length" class="chat-empty">
-          <p class="muted">基于近 7 天生理日统计与阶段计划子任务进度向导师提问：</p>
-          <div class="starter-list">
-            <button
-              v-for="p in STARTER_PROMPTS"
-              :key="p"
-              type="button"
-              class="starter-btn"
-              @click="sendChat(p)"
-            >
+    <!-- Tab 2: Chat -->
+    <div v-show="activeTab === 'chat'" class="sheet-body chat-pane" role="tabpanel">
+      <div ref="chatListEl" class="chat-scroll">
+        <div v-if="!chatHistory.length" class="chat-welcome">
+          <p class="muted">随时问我你的时间分布、作息变化，或让我在偏航时拉你一把。</p>
+          <div class="starters">
+            <button v-for="p in STARTER_PROMPTS" :key="p" type="button" class="starter-pill" @click="sendChat(p)">
               {{ p }}
             </button>
           </div>
         </div>
 
-        <div v-for="(m, idx) in chatHistory" :key="idx" class="msg-row" :class="`role-${m.role}`">
-          <div class="msg-box">
-            <div class="msg-role">
-              <span>{{ m.role === 'user' ? '你' : '导师' }}</span>
-              <span v-if="m.role === 'assistant' && m.model" class="muted">{{ modelLabel(m.model) }}</span>
-            </div>
+        <div v-for="(m, idx) in chatHistory" :key="idx" class="bubble-row" :class="`role-${m.role}`">
+          <div class="bubble">
             <SafeMarkdown v-if="m.role === 'assistant'" :content="m.content" />
             <div v-else class="user-text">{{ m.content }}</div>
           </div>
         </div>
 
-        <div v-if="chatSending" class="msg-row role-assistant">
-          <div class="msg-box muted">正在核对近 7 天记录与计划进度…</div>
+        <div v-if="chatSending" class="bubble-row role-assistant">
+          <div class="bubble muted">思考中…</div>
         </div>
       </div>
 
-      <div v-if="lastFailedPrompt" class="chat-err">
-        <span>发送失败：{{ lastFailedPrompt }}（输入内容已保留）</span>
-        <button type="button" class="btn btn-sm" @click="sendChat()">重试</button>
+      <div v-if="lastFailed" class="chat-err">
+        <span>{{ lastFailed }}</span>
+        <button type="button" class="btn btn-soft btn-sm" @click="sendChat()">重试</button>
       </div>
 
-      <form class="chat-composer" @submit.prevent="sendChat()">
+      <form class="chat-bar" @submit.prevent="sendChat()">
         <label class="sr-only" for="mentor-chat-input">向导师提问</label>
         <input
           id="mentor-chat-input"
           v-model="chatInput"
           type="text"
-          class="input"
-          placeholder="向导师提问计划执行或作息趋势…"
+          class="input chat-input"
+          placeholder="问问导师…"
           :disabled="chatSending"
         />
         <button type="submit" class="btn btn-primary" :disabled="chatSending || !chatInput.trim()">发送</button>
-        <button
-          v-if="chatHistory.length"
-          type="button"
-          class="btn btn-ghost btn-sm"
-          title="清空当前对话"
-          @click="clearChat"
-        >
-          清空
-        </button>
       </form>
     </div>
   </section>
 </template>
 
 <style scoped>
-.assistant-mod {
+.mentor-sheet {
   display: flex;
   flex-direction: column;
-}
-
-.tab-switch {
-  display: inline-flex;
+  height: 100%;
+  background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
   overflow: hidden;
 }
 
-.tab-pill {
+.sheet-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sheet-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+}
+
+.sheet-tab {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.sheet-tab.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.close-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 22px;
-  padding: 1px 8px;
-  border: 0;
-  background: var(--surface);
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-secondary);
+  justify-content: center;
 }
 
-.tab-pill + .tab-pill {
-  border-left: 1px solid var(--border-strong);
+.close-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
 }
 
-.tab-pill.active {
-  background: var(--ink);
-  color: var(--surface);
+.close-btn svg {
+  width: 15px;
+  height: 15px;
 }
 
-.chat-count {
-  padding: 0 4px;
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 10.5px;
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px;
 }
 
-.review-pane {
-  display: flex;
-  flex-direction: column;
-}
-
-.panel-body,
-.review-content {
-  padding: 10px;
-}
-
-.state-box {
-  padding: 16px 10px;
+.sheet-empty {
+  padding: 28px 10px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 
-.live-brief {
-  display: flex;
-  flex-direction: column;
-}
-
-.brief-section {
-  padding: 10px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.brief-head {
-  font-size: 13px;
+.empty-title {
+  font-size: 16px;
+  font-weight: 700;
   color: var(--ink);
 }
 
-.brief-list {
+.sheet-empty p {
   margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  font-size: 13.5px;
+  max-width: 280px;
+}
+
+.setup-link {
   font-size: 12.5px;
-  color: var(--ink-secondary);
+  font-weight: 600;
+  color: var(--accent-text);
 }
 
-.full-btn {
-  width: 100%;
-  min-height: 32px;
-}
-
-.mode-explain {
-  padding: 8px 10px;
-  background: var(--surface-subtle);
+.review-meta {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.meta-pill {
   font-size: 12px;
-  line-height: 1.45;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
   color: var(--ink-muted);
 }
 
-.cfg-link {
-  color: var(--accent-text);
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.cfg-link:hover {
-  text-decoration: underline;
-}
-
-.review-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 8px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.review-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.review-md {
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.chat-body {
+.chat-pane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+  padding: 14px;
+  overflow: hidden;
 }
 
-.chat-messages {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 210px;
-  max-height: 440px;
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.chat-empty {
+.chat-welcome p {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+}
+
+.starters {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.chat-empty p {
-  margin: 0;
-  font-size: 12.5px;
-}
-
-.starter-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.starter-btn {
+.starter-pill {
   text-align: left;
-  padding: 6px 9px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
   background: var(--surface-subtle);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--ink);
 }
 
-.starter-btn:hover {
-  border-color: var(--ink);
+.starter-pill:hover {
   background: var(--surface-hover);
 }
 
-.msg-box {
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  background: var(--surface-subtle);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.role-user .msg-box {
-  background: var(--surface);
-  border-color: var(--ink);
-}
-
-.msg-role {
+.bubble-row {
   display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 800;
-  margin-bottom: 3px;
-  color: var(--ink-secondary);
+}
+
+.role-user {
+  justify-content: flex-end;
+}
+
+.bubble {
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 13.5px;
+}
+
+.role-user .bubble {
+  background: var(--accent);
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.role-assistant .bubble {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-bottom-left-radius: 4px;
 }
 
 .user-text {
@@ -503,38 +411,24 @@ const laggingTasks = computed(() =>
 }
 
 .chat-err {
-  padding: 6px 8px;
-  border: 1px solid var(--accent);
-  background: var(--surface-drift);
-  font-size: 12px;
-  color: var(--ink);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 12.5px;
 }
 
-.chat-composer {
+.chat-bar {
   display: flex;
-  gap: 5px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 8px;
 }
 
-.chat-composer .input {
+.chat-input {
   flex: 1;
-  min-width: 0;
-}
-
-@media (max-width: 768px) {
-  .tab-pill {
-    min-height: 44px;
-    min-width: 44px;
-    padding: 6px 12px;
-  }
-
-  .starter-btn {
-    min-height: 44px;
-  }
+  border-radius: var(--radius-pill);
 }
 </style>

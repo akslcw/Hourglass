@@ -2,10 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { api, errorMessage } from '../api'
-import type { AssistantTestResult, MatchField, Rule, RuleType, Segment, SettingsUpdate } from '../api/types'
+import type { AssistantTestResult, MatchField, Rule, RuleType, SettingsUpdate } from '../api/types'
 import { CATEGORIES, categoryColor, categoryName } from '../categories'
 import { useAppState } from '../composables/useAppState'
-import { todayKey } from '../lib/date'
 
 const { markReachable, markUnreachable, refreshStatus, showToast } = useAppState()
 
@@ -13,7 +12,6 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 
-// Settings form state + clean baseline snapshot for dirty check
 const baseUrl = ref('https://api.deepseek.com/v1')
 const model = ref('deepseek-chat')
 const hasKey = ref(false)
@@ -24,25 +22,21 @@ const offlineGapMinutes = ref(25)
 const deviceName = ref('')
 const savedSnapshot = ref('')
 
-// AI Provider Presets & Test State
 const AI_PRESETS = [
   { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { name: '通义千问 Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  { name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { name: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
   { name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
 ]
+
 const testingAi = ref(false)
 const testResult = ref<AssistantTestResult | null>(null)
 const testError = ref<string | null>(null)
 
-// Rules & live hit preview state
 const userRules = ref<Rule[]>([])
 const builtinRules = ref<Rule[]>([])
 const showBuiltins = ref(false)
-const todaySegments = ref<Segment[]>([])
 const ruleBusy = ref(false)
-const confirmDeleteRuleId = ref<string | null>(null)
-
 const newRuleType = ref<RuleType>('category')
 const newMatchField = ref<MatchField>('any')
 const newPattern = ref('')
@@ -51,14 +45,8 @@ const newLabel = ref('')
 
 const RULE_TYPE_LABELS: Record<RuleType, string> = {
   privacy_skip: '不记录',
-  privacy_app_only: '仅记应用名',
+  privacy_app_only: '隐藏标题',
   category: '指定分类',
-}
-
-const MATCH_FIELD_LABELS: Record<MatchField, string> = {
-  app: '应用名',
-  title: '窗口标题',
-  any: '应用或标题',
 }
 
 function currentSnapshot(): string {
@@ -74,37 +62,11 @@ function currentSnapshot(): string {
 
 const isDirty = computed(() => !loading.value && !loadError.value && currentSnapshot() !== savedSnapshot.value)
 
-const gapValidationErr = computed(() => {
-  const n = Number(offlineGapMinutes.value)
-  if (!Number.isFinite(n) || n < 5 || n > 240) {
-    return '离线间隔阈值需在 5–240 分钟之间'
-  }
-  return null
-})
-
-/** Live preview: count how many of today's activity segments match the draft pattern */
-const draftHitSegments = computed(() => {
-  const pat = newPattern.value.trim().toLowerCase()
-  if (!pat) return []
-  return todaySegments.value.filter((s) => {
-    if (s.kind !== 'activity') return false
-    const app = (s.app || '').toLowerCase()
-    const title = `${s.title || ''} ${s.label || ''} ${s.site || ''} ${s.project || ''}`.toLowerCase()
-    if (newMatchField.value === 'app') return app.includes(pat)
-    if (newMatchField.value === 'title') return title.includes(pat)
-    return app.includes(pat) || title.includes(pat)
-  })
-})
-
 async function loadAll() {
   loading.value = true
   loadError.value = null
   try {
-    const [s, r, tl] = await Promise.all([
-      api.settings(),
-      api.rules(),
-      api.timeline(todayKey()).catch(() => null),
-    ])
+    const [s, r] = await Promise.all([api.settings(), api.rules()])
     baseUrl.value = s.ai.baseUrl
     model.value = s.ai.model
     hasKey.value = s.ai.hasKey
@@ -114,10 +76,8 @@ async function loadAll() {
     apiKeyInput.value = ''
     confirmClearKey.value = false
     savedSnapshot.value = currentSnapshot()
-
     userRules.value = r.rules
     builtinRules.value = r.builtin
-    todaySegments.value = tl?.segments ?? []
     markReachable()
   } catch (e) {
     markUnreachable(e)
@@ -138,17 +98,8 @@ onMounted(() => {
   window.addEventListener('beforeunload', onBeforeUnload)
   void loadAll()
 })
-
-onBeforeUnmount(() => {
-  window.removeEventListener('beforeunload', onBeforeUnload)
-})
-
-onBeforeRouteLeave(() => {
-  if (isDirty.value) {
-    return window.confirm('设置尚未保存，确定离开此页面吗？')
-  }
-  return true
-})
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload))
+onBeforeRouteLeave(() => (!isDirty.value ? true : window.confirm('设置尚未保存，确定离开吗？')))
 
 function applyPreset(p: (typeof AI_PRESETS)[number]) {
   baseUrl.value = p.baseUrl
@@ -162,13 +113,12 @@ async function runConnectionTest() {
   testResult.value = null
   testError.value = null
   try {
-    const res = await api.testAssistant({
+    testResult.value = await api.testAssistant({
       baseUrl: baseUrl.value.trim(),
       model: model.value.trim(),
       apiKey: apiKeyInput.value.trim() || undefined,
     })
     markReachable()
-    testResult.value = res
   } catch (e) {
     markUnreachable(e)
     testError.value = errorMessage(e)
@@ -177,16 +127,11 @@ async function runConnectionTest() {
   }
 }
 
-async function clearSavedApiKey() {
+async function clearSavedKey() {
   saving.value = true
   try {
     const updated = await api.saveSettings({
-      ai: {
-        baseUrl: baseUrl.value.trim(),
-        model: model.value.trim(),
-        sendRawTitles: sendRawTitles.value,
-        apiKey: '',
-      },
+      ai: { baseUrl: baseUrl.value.trim(), model: model.value.trim(), sendRawTitles: sendRawTitles.value, apiKey: '' },
       offlineGapMinutes: Math.min(240, Math.max(5, Math.round(Number(offlineGapMinutes.value) || 25))),
       deviceName: deviceName.value.trim(),
     })
@@ -194,11 +139,9 @@ async function clearSavedApiKey() {
     apiKeyInput.value = ''
     confirmClearKey.value = false
     savedSnapshot.value = currentSnapshot()
-    testResult.value = null
-    showToast('已清除保存的 API Key', 'info')
+    showToast('已清除密钥', 'info')
     void refreshStatus()
   } catch (e) {
-    markUnreachable(e)
     showToast(errorMessage(e), 'error')
   } finally {
     saving.value = false
@@ -206,39 +149,21 @@ async function clearSavedApiKey() {
 }
 
 async function saveSettings() {
-  if (gapValidationErr.value) {
-    showToast(gapValidationErr.value, 'error')
-    return
-  }
   saving.value = true
   try {
     const payload: SettingsUpdate = {
-      ai: {
-        baseUrl: baseUrl.value.trim(),
-        model: model.value.trim(),
-        sendRawTitles: sendRawTitles.value,
-      },
+      ai: { baseUrl: baseUrl.value.trim(), model: model.value.trim(), sendRawTitles: sendRawTitles.value },
       offlineGapMinutes: Math.min(240, Math.max(5, Math.round(Number(offlineGapMinutes.value) || 25))),
       deviceName: deviceName.value.trim(),
     }
-    if (apiKeyInput.value.trim()) {
-      payload.ai.apiKey = apiKeyInput.value.trim()
-    }
-
+    if (apiKeyInput.value.trim()) payload.ai.apiKey = apiKeyInput.value.trim()
     const updated = await api.saveSettings(payload)
-    baseUrl.value = updated.ai.baseUrl
-    model.value = updated.ai.model
     hasKey.value = updated.ai.hasKey
-    sendRawTitles.value = updated.ai.sendRawTitles
-    offlineGapMinutes.value = updated.offlineGapMinutes
-    deviceName.value = updated.deviceName
     apiKeyInput.value = ''
     savedSnapshot.value = currentSnapshot()
-    markReachable()
     showToast('设置已保存', 'ok')
     void refreshStatus()
   } catch (e) {
-    markUnreachable(e)
     showToast(errorMessage(e), 'error')
   } finally {
     saving.value = false
@@ -247,10 +172,7 @@ async function saveSettings() {
 
 async function addRule() {
   const pattern = newPattern.value.trim()
-  if (!pattern) {
-    showToast('请输入匹配关键词', 'error')
-    return
-  }
+  if (!pattern) return
   ruleBusy.value = true
   try {
     const created = await api.createRule({
@@ -263,10 +185,8 @@ async function addRule() {
     userRules.value = [...userRules.value, created]
     newPattern.value = ''
     newLabel.value = ''
-    markReachable()
     showToast('已添加规则', 'ok')
   } catch (e) {
-    markUnreachable(e)
     showToast(errorMessage(e), 'error')
   } finally {
     ruleBusy.value = false
@@ -278,8 +198,6 @@ async function removeRule(rule: Rule) {
   try {
     await api.deleteRule(rule.id)
     userRules.value = userRules.value.filter((r) => r.id !== rule.id)
-    confirmDeleteRuleId.value = null
-    markReachable()
     showToast(`已删除规则「${rule.pattern}」`, 'info', 6000, {
       label: '撤销',
       action: async () => {
@@ -294,7 +212,6 @@ async function removeRule(rule: Rule) {
       },
     })
   } catch (e) {
-    markUnreachable(e)
     showToast(errorMessage(e), 'error')
   } finally {
     ruleBusy.value = false
@@ -303,290 +220,142 @@ async function removeRule(rule: Rule) {
 </script>
 
 <template>
-  <div class="settings-grid">
-    <div class="page-headline-bar">
-      <h1 class="page-h1">设置与隐私规则</h1>
-      <span class="page-h1-sub">本地优先存储 · OpenAI 兼容模型接入 · 隐私过滤与自动分类</span>
-    </div>
+  <div class="settings-page">
+    <h1 class="page-title">设置</h1>
 
-    <!-- Loading / Error protection (never renders overwritable blank defaults on fetch failure) -->
-    <div v-if="loading" class="mod empty-state">正在读取引擎配置与规则…</div>
-
-    <div v-else-if="loadError" class="mod empty-state">
-      <strong class="text-accent">读取配置失败，已锁定表单防止误覆盖</strong>
-      <p>{{ loadError }}</p>
-      <button type="button" class="btn btn-sm" @click="loadAll">重新读取</button>
+    <div v-if="loading" class="empty-state">正在加载…</div>
+    <div v-else-if="loadError" class="app-card empty-state">
+      <p class="text-danger">{{ loadError }}</p>
+      <button type="button" class="btn btn-soft btn-sm" @click="loadAll">重试</button>
     </div>
 
     <template v-else>
-      <!-- Module 1: AI Mentor & Collector Settings -->
-      <form class="mod" @submit.prevent="saveSettings">
-        <div class="mod-head">
-          <div class="mod-head-left">
-            <span class="mod-tag">配置</span>
-            <h2 class="mod-title">导师模型与本地采集设置</h2>
-          </div>
-
-          <div class="head-badges">
-            <span v-if="isDirty" class="dirty-tag">未保存更改</span>
-            <span class="tag-chip">{{ hasKey ? '密钥已就绪' : '离线规则模板模式' }}</span>
-          </div>
+      <form class="app-card sec-card" @submit.prevent="saveSettings">
+        <div class="sec-top">
+          <h2>AI 导师</h2>
+          <span class="status-chip">{{ hasKey ? '已连接密钥' : '离线模板模式' }}</span>
         </div>
 
-        <div class="section-block">
-          <div class="preset-bar">
-            <span class="preset-lbl">服务商快捷预设：</span>
-            <button
-              v-for="p in AI_PRESETS"
-              :key="p.name"
-              type="button"
-              class="btn btn-sm"
-              @click="applyPreset(p)"
-            >
-              {{ p.name }}
-            </button>
-          </div>
+        <div class="presets">
+          <button v-for="p in AI_PRESETS" :key="p.name" type="button" class="btn btn-soft btn-sm" @click="applyPreset(p)">
+            {{ p.name }}
+          </button>
+        </div>
 
-          <div class="two-col">
-            <label class="field" for="ai-base-url-input">
-              <span class="field-label">接口地址（兼容 OpenAI /v1 协议）</span>
-              <input
-                id="ai-base-url-input"
-                v-model="baseUrl"
-                type="url"
-                class="input"
-                placeholder="https://api.deepseek.com/v1"
-              />
-            </label>
-
-            <label class="field" for="ai-model-input">
-              <span class="field-label">模型标识</span>
-              <input id="ai-model-input" v-model="model" type="text" class="input" placeholder="deepseek-chat" />
-            </label>
-          </div>
-
-          <div class="field">
-            <label class="field-label" for="ai-api-key-input">API Key（仅单向写入本地库，绝不回显）</label>
-            <div class="key-row">
-              <input
-                id="ai-api-key-input"
-                v-model="apiKeyInput"
-                type="password"
-                class="input"
-                autocomplete="off"
-                :placeholder="hasKey ? '已保存密钥（留空保持不变）' : '输入 sk-...（本地 Ollama 填任意值）'"
-              />
-
-              <button type="button" class="btn" :disabled="testingAi" @click="runConnectionTest">
-                {{ testingAi ? '测试中…' : '测试连接' }}
-              </button>
-
-              <template v-if="hasKey">
-                <button
-                  v-if="!confirmClearKey"
-                  type="button"
-                  class="btn btn-danger"
-                  :disabled="saving"
-                  @click="confirmClearKey = true"
-                >
-                  清除密钥
-                </button>
-                <template v-else>
-                  <button type="button" class="btn btn-primary" :disabled="saving" @click="clearSavedApiKey">
-                    确认清除
-                  </button>
-                  <button type="button" class="btn btn-ghost" @click="confirmClearKey = false">取消</button>
-                </template>
-              </template>
-            </div>
-
-            <div v-if="testResult" class="diag-ok tabular">
-              连接成功 · 模型 <strong>{{ testResult.model }}</strong> · 耗时 <strong>{{ testResult.latencyMs }}ms</strong>
-            </div>
-            <div v-if="testError" class="diag-err">
-              连接失败：{{ testError }}
-            </div>
-          </div>
-
-          <label class="check-strip" for="send-raw-titles-input">
-            <input id="send-raw-titles-input" v-model="sendRawTitles" type="checkbox" />
-            <div>
-              <strong>允许向模型发送窗口与网页标题</strong>
-              <p class="muted">
-                默认关闭（仅发送阶段子任务进度与分类汇总时长）。开启后导师可看清具体文档名与视频标题，点评更一针见血；命中「不记录」或「仅记应用名」隐私规则的窗口永远不会外发标题。
-              </p>
-            </div>
+        <div class="two-col">
+          <label class="field" for="ai-base-url-input">
+            <span>接口地址</span>
+            <input id="ai-base-url-input" v-model="baseUrl" type="url" class="input" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <label class="field" for="ai-model-input">
+            <span>模型名称</span>
+            <input id="ai-model-input" v-model="model" type="text" class="input" placeholder="deepseek-chat" />
           </label>
         </div>
 
-        <div class="section-block">
-          <div class="two-col">
-            <label class="field" for="offline-gap-input">
-              <span class="field-label">离线留白识别阈值（5–240 分钟）</span>
-              <input
-                id="offline-gap-input"
-                v-model.number="offlineGapMinutes"
-                type="number"
-                min="5"
-                max="240"
-                class="input tabular"
-              />
-              <span v-if="gapValidationErr" class="inline-err">{{ gapValidationErr }}</span>
-              <span v-else class="field-hint muted">所有设备均无活动超过该时长时，生成可补记的离线空白行。</span>
-            </label>
-
-            <label class="field" for="device-name-input">
-              <span class="field-label">本机设备标识</span>
-              <input id="device-name-input" v-model="deviceName" type="text" class="input" placeholder="omarchy-laptop" />
-              <span class="field-hint muted">用于双系统与手机/平板增量同步时区分数据来源。</span>
-            </label>
+        <div class="field">
+          <label for="ai-api-key-input">API Key（仅保存在本机）</label>
+          <div class="key-row">
+            <input
+              id="ai-api-key-input"
+              v-model="apiKeyInput"
+              type="password"
+              class="input"
+              autocomplete="off"
+              :placeholder="hasKey ? '已保存，留空不变' : '输入密钥'"
+            />
+            <button type="button" class="btn btn-soft" :disabled="testingAi" @click="runConnectionTest">
+              {{ testingAi ? '测试中…' : '测试连接' }}
+            </button>
+            <template v-if="hasKey">
+              <button v-if="!confirmClearKey" type="button" class="btn btn-danger" @click="confirmClearKey = true">
+                清除
+              </button>
+              <button v-else type="button" class="btn btn-primary" @click="clearSavedKey">确认清除</button>
+            </template>
           </div>
+          <div v-if="testResult" class="text-ok" style="font-size: 13px">
+            连接正常 · {{ testResult.model }}（{{ testResult.latencyMs }}ms）
+          </div>
+          <div v-if="testError" class="text-danger" style="font-size: 13px">{{ testError }}</div>
         </div>
 
-        <div class="form-bar">
-          <span class="muted" style="font-size: 12px">数据存储于本机 SQLite（WAL 模式）</span>
-          <button type="submit" class="btn btn-primary" :disabled="saving || Boolean(gapValidationErr)">
-            {{ saving ? '保存中…' : '保存全部设置' }}
-          </button>
+        <label class="switch-row" for="send-raw-titles-input">
+          <input id="send-raw-titles-input" v-model="sendRawTitles" type="checkbox" />
+          <div>
+            <strong>向导师发送窗口标题</strong>
+            <p class="muted">默认关闭，只发分类汇总与计划进度。开启后导师能看到具体文档与视频标题；隐私隐藏项永不发送。</p>
+          </div>
+        </label>
+
+        <div class="divider"></div>
+
+        <h2>通用</h2>
+        <div class="two-col">
+          <label class="field" for="offline-gap-input">
+            <span>离开屏幕提示阈值（分钟）</span>
+            <input id="offline-gap-input" v-model.number="offlineGapMinutes" type="number" min="5" max="240" class="input tabular" />
+          </label>
+          <label class="field" for="device-name-input">
+            <span>本机名称</span>
+            <input id="device-name-input" v-model="deviceName" type="text" class="input" placeholder="omarchy-laptop" />
+          </label>
+        </div>
+
+        <div class="card-foot">
+          <span v-if="isDirty" class="text-accent" style="font-size: 13px">有未保存的更改</span>
+          <span v-else class="muted" style="font-size: 13px">所有数据默认仅保存在本地</span>
+          <button type="submit" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中…' : '保存设置' }}</button>
         </div>
       </form>
 
-      <!-- Module 2: Privacy Shield & Category Rules (Ruled Divider Table, Zero Nested Cards) -->
-      <section class="mod" aria-label="隐私盾与分类规则">
-        <div class="mod-head">
-          <div class="mod-head-left">
-            <span class="mod-tag">隐私盾</span>
-            <h2 class="mod-title">隐私过滤与自动分类规则</h2>
-          </div>
-          <span class="muted" style="font-size: 12px">自定义优先于内置 · 隐私优先于分类</span>
+      <section class="app-card sec-card">
+        <div class="sec-top">
+          <h2>隐私与分类规则</h2>
+          <span class="muted" style="font-size: 12.5px">也可在时间轴点击任意记录直接设置</span>
         </div>
 
-        <form class="rule-composer" @submit.prevent="addRule">
-          <div class="rule-inputs">
-            <label class="field" for="rule-type-select">
-              <span class="field-label">动作类型</span>
-              <select id="rule-type-select" v-model="newRuleType" class="select">
-                <option value="privacy_skip">不记录（完全跳过）</option>
-                <option value="privacy_app_only">仅记应用名（抹除标题）</option>
-                <option value="category">指定分类</option>
-              </select>
-            </label>
-
-            <label class="field" for="rule-field-select">
-              <span class="field-label">检查范围</span>
-              <select id="rule-field-select" v-model="newMatchField" class="select">
-                <option value="app">应用进程名</option>
-                <option value="title">窗口 / 网页标题</option>
-                <option value="any">应用名或标题</option>
-              </select>
-            </label>
-
-            <label class="field" for="rule-pattern-input">
-              <span class="field-label">包含关键词（忽略大小写）</span>
-              <input
-                id="rule-pattern-input"
-                v-model="newPattern"
-                type="text"
-                class="input"
-                placeholder="例：银行、6.824"
-              />
-            </label>
-
-            <template v-if="newRuleType === 'category'">
-              <label class="field" for="rule-cat-select">
-                <span class="field-label">归入分类</span>
-                <select id="rule-cat-select" v-model="newCategory" class="select">
-                  <option v-for="c in CATEGORIES" :key="c.key" :value="c.key">{{ c.name }}</option>
-                </select>
-              </label>
-
-              <label class="field" for="rule-label-input">
-                <span class="field-label">显示名（可选）</span>
-                <input id="rule-label-input" v-model="newLabel" type="text" class="input" placeholder="如：分布式课" />
-              </label>
-            </template>
-          </div>
-
-          <div class="composer-foot">
-            <span v-if="newPattern.trim()" class="preview-hit tabular">
-              今日时间轴试算：命中 <strong>{{ draftHitSegments.length }}</strong> 段记录
-              <template v-if="draftHitSegments.length">
-                （例：{{ draftHitSegments[0].label || draftHitSegments[0].app }}）
-              </template>
-            </span>
-            <span v-else class="muted" style="font-size: 12px">
-              提示：也可在「今日」时间轴任意行右侧点击「规则」一键创建。
-            </span>
-
-            <button type="submit" class="btn btn-primary btn-sm" :disabled="ruleBusy || !newPattern.trim()">
-              {{ ruleBusy ? '添加中…' : '+ 添加规则' }}
-            </button>
+        <form class="rule-form" @submit.prevent="addRule">
+          <div class="rule-grid">
+            <select v-model="newRuleType" class="select" aria-label="规则动作">
+              <option value="privacy_skip">不记录</option>
+              <option value="privacy_app_only">隐藏标题</option>
+              <option value="category">指定分类</option>
+            </select>
+            <input v-model="newPattern" type="text" class="input" placeholder="关键词，如：银行、6.824" aria-label="匹配关键词" />
+            <select v-if="newRuleType === 'category'" v-model="newCategory" class="select" aria-label="归入分类">
+              <option v-for="c in CATEGORIES" :key="c.key" :value="c.key">{{ c.name }}</option>
+            </select>
+            <button type="submit" class="btn btn-primary" :disabled="ruleBusy || !newPattern.trim()">添加</button>
           </div>
         </form>
 
-        <!-- User Rules Divided Rows (zero nested bordered boxes) -->
-        <div class="sub-bar">
-          <strong>我的自定义规则（{{ userRules.length }}）</strong>
-        </div>
-
-        <div v-if="!userRules.length" class="empty-row muted">暂无自定义规则。</div>
-        <div v-else class="divide-list">
-          <div v-for="r in userRules" :key="r.id" class="divide-row">
-            <div class="rule-desc">
-              <span class="rule-badge" :class="`rb-${r.ruleType}`">{{ RULE_TYPE_LABELS[r.ruleType] }}</span>
-              <span class="muted">{{ MATCH_FIELD_LABELS[r.matchField] }} 含</span>
-              <code class="rule-pat">{{ r.pattern }}</code>
-              <span v-if="r.ruleType === 'category' && r.category" class="rule-dest">
-                →
-                <span class="swatch" :style="{ background: categoryColor(r.category) }"></span>
-                <strong>{{ categoryName(r.category) }}</strong>
-                <span v-if="r.label" class="muted">（{{ r.label }}）</span>
+        <div v-if="userRules.length" class="rule-list">
+          <div v-for="r in userRules" :key="r.id" class="rule-item">
+            <div class="rule-info">
+              <span class="rule-tag">{{ RULE_TYPE_LABELS[r.ruleType] }}</span>
+              <strong>{{ r.pattern }}</strong>
+              <span v-if="r.category" class="rule-cat">
+                <span class="dot" :style="{ background: categoryColor(r.category) }"></span>
+                {{ categoryName(r.category) }}
               </span>
             </div>
-
-            <div class="rule-actions">
-              <button
-                v-if="confirmDeleteRuleId !== r.id"
-                type="button"
-                class="btn btn-sm"
-                :disabled="ruleBusy"
-                @click="confirmDeleteRuleId = r.id"
-              >
-                删除
-              </button>
-              <template v-else>
-                <button type="button" class="btn btn-danger btn-sm" :disabled="ruleBusy" @click="removeRule(r)">
-                  确认删除
-                </button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="confirmDeleteRuleId = null">取消</button>
-              </template>
-            </div>
+            <button type="button" class="btn btn-ghost btn-sm text-danger" @click="removeRule(r)">删除</button>
           </div>
         </div>
+        <div v-else class="muted" style="font-size: 13px">暂无自定义规则。</div>
 
-        <!-- Collapsible Builtin Rules (collapsed by default to keep signal-to-noise sharp) -->
-        <button
-          type="button"
-          class="sub-bar sub-bar-btn"
-          :aria-expanded="showBuiltins"
-          @click="showBuiltins = !showBuiltins"
-        >
-          <span>内置默认保护与分类规则（{{ builtinRules.length }} 条，只读）</span>
-          <span>{{ showBuiltins ? '收起' : '展开查看' }}</span>
+        <button type="button" class="builtin-toggle" @click="showBuiltins = !showBuiltins">
+          <span>内置隐私保护与默认规则（{{ builtinRules.length }} 条）</span>
+          <span>{{ showBuiltins ? '收起' : '查看' }}</span>
         </button>
 
-        <div v-if="showBuiltins" class="divide-list builtin-list">
-          <div v-for="r in builtinRules" :key="r.id" class="divide-row">
-            <div class="rule-desc">
-              <span class="rule-badge" :class="`rb-${r.ruleType}`">{{ RULE_TYPE_LABELS[r.ruleType] }}</span>
-              <span class="muted">{{ MATCH_FIELD_LABELS[r.matchField] }} 含</span>
-              <code class="rule-pat">{{ r.pattern }}</code>
-              <span v-if="r.category" class="rule-dest">
-                →
-                <span class="swatch" :style="{ background: categoryColor(r.category) }"></span>
-                <span>{{ categoryName(r.category) }}</span>
-                <span v-if="r.label" class="muted">（{{ r.label }}）</span>
-              </span>
+        <div v-if="showBuiltins" class="rule-list">
+          <div v-for="r in builtinRules" :key="r.id" class="rule-item">
+            <div class="rule-info">
+              <span class="rule-tag">{{ RULE_TYPE_LABELS[r.ruleType] }}</span>
+              <span>{{ r.pattern }}</span>
+              <span v-if="r.category" class="muted">→ {{ categoryName(r.category) }}</span>
             </div>
             <span class="muted" style="font-size: 12px">内置</span>
           </div>
@@ -597,196 +366,125 @@ async function removeRule(rule: Rule) {
 </template>
 
 <style scoped>
-.settings-grid {
-  max-width: 960px;
-  margin: 0 auto;
+.settings-page {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 18px;
 }
 
-.head-badges {
-  display: inline-flex;
+.page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.sec-card {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sec-top {
+  display: flex;
   align-items: center;
-  gap: 6px;
-}
-
-.dirty-tag {
-  padding: 1px 6px;
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.section-block {
-  padding: 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
+  justify-content: space-between;
   gap: 10px;
 }
 
-.preset-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.sec-card h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
 }
 
-.preset-lbl {
+.status-chip {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
   color: var(--ink-secondary);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 12px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.field-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.field-hint {
-  font-size: 12px;
-}
-
-.inline-err {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--danger-text);
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
 }
 
 .key-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .key-row .input {
   flex: 1;
-  min-width: 220px;
+  min-width: 180px;
 }
 
-.diag-ok {
-  font-size: 12px;
-  color: var(--ok-text);
-  font-weight: 600;
-}
-
-.diag-err {
-  font-size: 12px;
-  color: var(--danger-text);
-  font-weight: 600;
-}
-
-.check-strip {
+.switch-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   cursor: pointer;
 }
 
-.check-strip input {
+.switch-row input {
   margin-top: 3px;
   accent-color: var(--accent);
 }
 
-.check-strip p {
+.switch-row p {
   margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 12.5px;
 }
 
-.form-bar {
-  padding: 9px 12px;
-  background: var(--surface-subtle);
+.divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 12px;
 }
 
-/* Rule Composer & Divided List (zero nested cards!) */
-.rule-composer {
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.rule-inputs {
+.rule-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: 120px 1fr auto auto;
   gap: 8px;
 }
 
-.composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.preview-hit {
-  font-size: 12px;
-  color: var(--ink);
-}
-
-.sub-bar {
-  width: 100%;
-  padding: 6px 12px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.sub-bar-btn {
-  border-top: 1px solid var(--border);
-  border-left: 0;
-  border-right: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  text-align: left;
-}
-
-.sub-bar-btn:hover {
-  background: var(--surface-hover);
-}
-
-.empty-row {
-  padding: 12px;
-  font-size: 12.5px;
-}
-
-.divide-list {
+.rule-list {
   display: flex;
   flex-direction: column;
 }
 
-.divide-row {
-  padding: 8px 12px;
+.rule-item {
+  padding: 10px 0;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -794,73 +492,59 @@ async function removeRule(rule: Rule) {
   gap: 10px;
 }
 
-.divide-row:last-child {
+.rule-item:last-child {
   border-bottom: 0;
 }
 
-.builtin-list .divide-row {
-  background: var(--surface-subtle);
-}
-
-.rule-desc {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
+.rule-info {
+  display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
-.rule-badge {
-  padding: 1px 6px;
-  border: 1px solid var(--border-strong);
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink);
-  background: var(--surface);
-}
-
-.rb-privacy_skip {
-  border-color: var(--danger-text);
-  color: var(--danger-text);
-}
-
-.rb-privacy_app_only {
-  border-color: var(--warn-text);
-  color: var(--warn-text);
-}
-
-.rule-pat {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 1px 5px;
+.rule-tag {
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
   background: var(--surface-subtle);
-  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
 }
 
-.rule-dest {
+.rule-cat {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  color: var(--ink-secondary);
 }
 
-.rule-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
+.builtin-toggle {
+  width: 100%;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 
-@media (max-width: 768px) {
-  .two-col,
-  .rule-inputs {
-    grid-template-columns: 1fr;
+.builtin-toggle:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 640px) {
+  .sec-card {
+    padding: 18px 16px;
   }
 
-  .sub-bar-btn {
-    min-height: 44px;
+  .two-col,
+  .rule-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

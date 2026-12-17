@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { api, errorMessage } from '../api'
 import type { Segment } from '../api/types'
 import { categoryColor, contextualQuickTags } from '../categories'
-import { formatDuration, formatDurationShort, formatRange } from '../lib/format'
+import { formatDuration, formatRange } from '../lib/format'
 import { ignoreOfflineGap, markReachable, markUnreachable, showToast } from '../composables/useAppState'
 
 const props = defineProps<{
@@ -11,9 +11,7 @@ const props = defineProps<{
   highlighted?: boolean
 }>()
 
-const emit = defineEmits<{
-  created: []
-}>()
+const emit = defineEmits<{ created: [] }>()
 
 const submitting = ref(false)
 const showMore = ref(false)
@@ -40,7 +38,7 @@ async function tagOffline(category: string, title: string) {
       note: '',
     })
     markReachable()
-    showToast(`已补记为「${title}」`, 'ok', 6000, {
+    showToast(`已记为「${title}」`, 'ok', 6000, {
       label: '撤销',
       action: async () => {
         await api.deleteLifeEntry(created.id)
@@ -63,218 +61,149 @@ function confirmSuggestion() {
 </script>
 
 <template>
-  <article
-    :id="`seg-${segment.id}`"
-    class="offline-row"
-    :class="{ 'is-highlighted': highlighted }"
-  >
-    <div class="row-grid">
-      <div class="col-time tabular">
-        <span>{{ formatRange(segment.startedAt, segment.endedAt) }}</span>
+  <article :id="`seg-${segment.id}`" class="offline-card" :class="{ 'is-highlighted': highlighted }">
+    <div class="offline-top">
+      <div class="offline-title">
+        <span>离开屏幕 {{ formatDuration(segment.durationMs) }}</span>
+        <span v-if="segment.suggestion" class="sug-hint">
+          · 可能是：{{ segment.suggestion.label }}
+          <template v-if="segment.suggestion.reason">（{{ segment.suggestion.reason }}）</template>
+        </span>
       </div>
+      <span class="offline-range tabular muted">{{ formatRange(segment.startedAt, segment.endedAt) }}</span>
+    </div>
 
-      <div class="col-dur tabular">
-        <strong class="dur-txt muted">{{ formatDurationShort(segment.durationMs) }}</strong>
-      </div>
+    <div class="quick-tags" role="group" aria-label="补记这段离开屏幕的时间">
+      <button
+        v-if="segment.suggestion"
+        type="button"
+        class="btn btn-primary btn-sm suggestion-confirm"
+        :disabled="submitting"
+        @click="confirmSuggestion"
+      >
+        确认{{ segment.suggestion.label }}
+      </button>
 
-      <div class="col-main">
-        <div class="offline-head">
-          <svg class="gap-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2.5" />
-          </svg>
-          <strong class="offline-title">离开屏幕 {{ formatDuration(segment.durationMs) }}</strong>
+      <button
+        v-for="tag in tagGroups.primary"
+        :key="tag.category + tag.label"
+        type="button"
+        class="tag-btn"
+        :disabled="submitting"
+        @click="tagOffline(tag.category, tag.label)"
+      >
+        <span class="dot" :style="{ background: categoryColor(tag.category) }"></span>
+        <span>{{ tag.label }}</span>
+      </button>
 
-          <span v-if="segment.suggestion" class="suggestion-inline">
-            可能是：<strong>{{ segment.suggestion.label }}</strong>
-            <span v-if="segment.suggestion.reason" class="muted"> · {{ segment.suggestion.reason }}</span>
-          </span>
-        </div>
+      <template v-if="showMore">
+        <button
+          v-for="tag in tagGroups.more"
+          :key="tag.category + tag.label"
+          type="button"
+          class="tag-btn"
+          :disabled="submitting"
+          @click="tagOffline(tag.category, tag.label)"
+        >
+          <span class="dot" :style="{ background: categoryColor(tag.category) }"></span>
+          <span>{{ tag.label }}</span>
+        </button>
+      </template>
 
-        <div class="quick-tags" role="group" aria-label="快速补记这段离线时间">
-          <button
-            v-if="segment.suggestion"
-            type="button"
-            class="btn btn-primary btn-sm suggestion-confirm"
-            :disabled="submitting"
-            @click="confirmSuggestion"
-          >
-            确认{{ segment.suggestion.label }}
-          </button>
+      <button v-if="tagGroups.more.length" type="button" class="ghost-pill" @click="showMore = !showMore">
+        {{ showMore ? '收起' : '更多' }}
+      </button>
 
-          <button
-            v-for="tag in tagGroups.primary"
-            :key="tag.category + tag.label"
-            type="button"
-            class="tag-btn"
-            :disabled="submitting"
-            @click="tagOffline(tag.category, tag.label)"
-          >
-            <span class="swatch" :style="{ background: categoryColor(tag.category) }"></span>
-            <span>{{ tag.label }}</span>
-          </button>
-
-          <template v-if="showMore">
-            <button
-              v-for="tag in tagGroups.more"
-              :key="tag.category + tag.label"
-              type="button"
-              class="tag-btn"
-              :disabled="submitting"
-              @click="tagOffline(tag.category, tag.label)"
-            >
-              <span class="swatch" :style="{ background: categoryColor(tag.category) }"></span>
-              <span>{{ tag.label }}</span>
-            </button>
-          </template>
-
-          <button
-            v-if="tagGroups.more.length"
-            type="button"
-            class="more-btn"
-            @click="showMore = !showMore"
-          >
-            {{ showMore ? '收起' : '更多' }}
-          </button>
-
-          <button
-            type="button"
-            class="ignore-btn"
-            :disabled="submitting"
-            @click="ignoreOfflineGap(segment.id)"
-          >
-            忽略
-          </button>
-        </div>
-      </div>
+      <button type="button" class="ghost-pill" :disabled="submitting" @click="ignoreOfflineGap(segment.id)">
+        忽略
+      </button>
     </div>
   </article>
 </template>
 
 <style scoped>
-.offline-row {
-  padding: 9px 10px;
-  border-bottom: 1px dashed var(--border-strong);
+.offline-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
   background: var(--surface-offline);
-}
-
-.offline-row:last-child {
-  border-bottom: 0;
-}
-
-.is-highlighted {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.row-grid {
-  display: grid;
-  grid-template-columns: 96px 66px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
-}
-
-.col-time {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-  padding-top: 2px;
-}
-
-.col-dur {
-  font-size: 13px;
-  padding-top: 1px;
-}
-
-.col-main {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
-.offline-head {
+.offline-card.is-highlighted {
+  border-color: var(--accent);
+  border-style: solid;
+}
+
+.offline-top {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.gap-icon {
-  width: 14px;
-  height: 14px;
-  color: var(--ink-muted);
-  flex-shrink: 0;
-}
-
 .offline-title {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink-secondary);
 }
 
-.suggestion-inline {
-  font-size: 12px;
-  color: var(--ink);
-  padding: 1px 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+.sug-hint {
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.offline-range {
+  font-size: 12.5px;
 }
 
 .quick-tags {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 7px;
 }
 
 .tag-btn,
-.more-btn,
-.ignore-btn {
+.ghost-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-strong);
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
   background: var(--surface);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--ink);
-}
-
-.tag-btn:hover:not(:disabled),
-.more-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--ink);
-}
-
-.more-btn,
-.ignore-btn {
-  border-color: var(--border);
-  background: transparent;
   color: var(--ink-secondary);
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.ignore-btn:hover:not(:disabled) {
+.tag-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
   color: var(--ink);
-  border-color: var(--border-strong);
+}
+
+.ghost-pill {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-muted);
+}
+
+.ghost-pill:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--ink);
 }
 
 @media (max-width: 768px) {
-  .row-grid {
-    grid-template-columns: 1fr auto;
-    gap: 4px;
-  }
-
-  .col-main {
-    grid-column: 1 / -1;
-  }
-
   .tag-btn,
-  .more-btn,
-  .ignore-btn {
-    min-height: 44px;
-    padding: 6px 12px;
+  .ghost-pill {
+    min-height: 38px;
   }
 }
 </style>
