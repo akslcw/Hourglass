@@ -1,36 +1,44 @@
 .idea/
 .vscode/
-*.iml
-.project
-.classpath
-.settings/
 .env
 .env.*
-!.env.example
 *.local
 *.log
-!docs/deployment-evidence/phase-c/worklens-runtime.log
 .DS_Store
 Thumbs.db
 
-.m2repo/
-target/
-build/
-dist/
+# Go
+/core/bin/
+/bin/
+*.exe
+*.test
+*.out
+
+# Embedded web build output (kept empty except .gitkeep)
+/core/internal/webui/static/*
+!/core/internal/webui/static/.gitkeep
+
+# Web
 node_modules/
+/web/dist/
 
-worklens_backend/target/
-worklens_backend/.idea/
-worklens_backend/.vscode/
-worklens_backend/codex-test-logs/
+# Local data
+*.db
+*.db-wal
+*.db-shm
 
-worklens_frontend/node_modules/
-worklens_frontend/dist/
-worklens_frontend/.idea/
-worklens_frontend/.vscode/
-
-__pycache__/
-*.sqlite3
-worklens_desktop_client/cache.sqlite3
-worklens_desktop_client/build/
-worklens_desktop_client/dist/
+# Local AI agent & design skills / snapshots
+/.agent/
+/.agents/
+/.claude/
+/.codex/
+/.cursor/
+/.devin/
+/.dsh/
+/.gemini/
+/.hermes/
+/.impeccable/
+/.kiro/
+/.omp/
+/.opencode/
+/.pi/

@@ -1,0 +1,106 @@
+import type { Api } from './types'
+
+export class ApiError extends Error {
+  /** HTTP status, 0 for network failures */
+  readonly status: number
+  /** true when the engine itself looks unreachable (network error / proxy error) */
+  readonly unreachable: boolean
+
+  constructor(status: number, message: string, unreachable = false) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.unreachable = unreachable
+  }
+}
+
+export function isUnreachable(e: unknown): boolean {
+  return e instanceof ApiError && e.unreachable
+}
+
+export function errorMessage(e: unknown): string {
+  if (e instanceof ApiError) return e.message
+  if (e instanceof Error) return e.message
+  return String(e)
+}
+
+type FetchLike = typeof fetch
+
+/** Low-level JSON request with `{error}` parsing. Exported for tests. */
+export async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  fetchImpl: FetchLike = fetch,
+): Promise<T> {
+  let res: Response
+  try {
+    res = await fetchImpl(path, {
+      method,
+      headers: body === undefined ? { Accept: 'application/json' } : { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError(0, '无法连接到 Hourglass 引擎', true)
+  }
+
+  const text = await res.text()
+  let data: unknown = undefined
+  let parsed = false
+  if (text) {
+    try {
+      data = JSON.parse(text)
+      parsed = true
+    } catch {
+      /* not JSON */
+    }
+  }
+
+  if (!res.ok) {
+    const msg =
+      parsed && data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `请求失败（HTTP ${res.status}）`
+    // A 5xx without a JSON body almost always comes from a proxy whose upstream is down.
+    const unreachable = !parsed && (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 500)
+    throw new ApiError(res.status, msg, unreachable)
+  }
+  if (text && !parsed) throw new ApiError(res.status, '引擎返回了无法解析的数据')
+  return data as T
+}
+
+const q = encodeURIComponent
+
+export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api {
+  const r = <T>(m: string, p: string, b?: unknown) => request<T>(m, p, b, fetchImpl)
+  return {
+    status: () => r('GET', '/api/status'),
+    timeline: (date) => r('GET', `/api/timeline?date=${q(date)}`),
+    createLifeEntry: (input) => r('POST', '/api/life-entries', input),
+    updateLifeEntry: (id, patch) => r('PATCH', `/api/life-entries/${q(id)}`, patch),
+    deleteLifeEntry: async (id) => {
+      await r('DELETE', `/api/life-entries/${q(id)}`)
+    },
+    rules: () => r('GET', '/api/rules'),
+    createRule: (input) => r('POST', '/api/rules', input),
+    deleteRule: async (id) => {
+      await r('DELETE', `/api/rules/${q(id)}`)
+    },
+    pause: (minutes) => r('POST', '/api/pause', { minutes }),
+    resume: () => r('POST', '/api/resume'),
+    settings: () => r('GET', '/api/settings'),
+    saveSettings: (s) => r('PUT', '/api/settings', s),
+    review: async (date) => {
+      try {
+        return await r('GET', `/api/assistant/review?date=${q(date)}`)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) return null
+        throw e
+      }
+    },
+    generateReview: (date) => r('POST', '/api/assistant/review', { date }),
+    chat: (messages) => r('POST', '/api/assistant/chat', { messages }),
+    note: (text, at) => r('POST', '/api/assistant/note', at === undefined ? { text } : { text, at }),
+    trends: (days) => r('GET', `/api/trends?days=${days}`),
+  }
+}

@@ -1,0 +1,324 @@
+// Package store persists Hourglass data in SQLite (pure Go, WAL, single writer).
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/akslcw/hourglass/internal/model"
+)
+
+// ErrNotFound is returned when a row does not exist (or is tombstoned).
+var ErrNotFound = errors.New("not found")
+
+// Store wraps the SQLite database.
+type Store struct {
+	db *sql.DB
+	// SelfID is the id of this device (set by EnsureSelfDevice).
+	SelfID string
+}
+
+var migrations = []string{
+	// v1
+	`
+CREATE TABLE devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  token_hash TEXT NOT NULL DEFAULT '',
+  is_self INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  last_seen_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX devices_token ON devices(token_hash);
+
+CREATE TABLE activity_spans (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  app TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  project TEXT NOT NULL DEFAULT '',
+  site TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  open INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX activity_spans_time ON activity_spans(started_at, ended_at);
+
+CREATE TABLE life_entries (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  category TEXT NOT NULL DEFAULT 'other',
+  title TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX life_entries_time ON life_entries(started_at, ended_at);
+
+CREATE TABLE rules (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  rule_type TEXT NOT NULL,
+  match_field TEXT NOT NULL DEFAULT 'any',
+  pattern TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE assistant_notes (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'review',
+  content TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX assistant_notes_date ON assistant_notes(date, kind);
+
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE change_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  tbl TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  origin_device TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX change_log_row ON change_log(tbl, row_id);
+`,
+}
+
+// DefaultDataDir returns $XDG_DATA_HOME/hourglass or ~/.local/share/hourglass.
+func DefaultDataDir() string {
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "hourglass")
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(h, ".local", "share", "hourglass")
+	}
+	return "hourglass-data"
+}
+
+// Open opens (creating if needed) the database in dir and runs migrations.
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return OpenFile(filepath.Join(dir, "hourglass.db"))
+}
+
+// OpenFile opens the database at an explicit path.
+func OpenFile(path string) (*Store, error) {
+	q := url.Values{}
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "foreign_keys(1)")
+	dsn := "file:" + path + "?" + q.Encode()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// Single writer: one connection serialises all access, which is plenty
+	// for a personal tracker and avoids SQLITE_BUSY between our own goroutines.
+	db.SetMaxOpenConns(1)
+	db.SetConnMaxIdleTime(0)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// DB exposes the underlying handle (tests).
+func (s *Store) DB() *sql.DB { return s.db }
+
+func (s *Store) migrate() error {
+	var v int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	for i := v; i < len(migrations); i++ {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nowMs() int64 { return time.Now().UnixMilli() }
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// logChange records that a syncable row changed, keeping one entry per row
+// with a strictly increasing seq allocated by AUTOINCREMENT.
+func logChange(ex execer, tbl, id, origin string) error {
+	if _, err := ex.ExecContext(context.Background(),
+		`DELETE FROM change_log WHERE tbl=? AND row_id=?`, tbl, id); err != nil {
+		return err
+	}
+	_, err := ex.ExecContext(context.Background(),
+		`INSERT INTO change_log(tbl,row_id,origin_device,at) VALUES(?,?,?,?)`,
+		tbl, id, origin, nowMs())
+	return err
+}
+
+// ---- settings ----
+
+// GetSetting returns a setting value, or "" and false.
+func (s *Store) GetSetting(key string) (string, bool) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if err != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// SetSetting stores a setting value.
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// DeleteSetting removes a setting.
+func (s *Store) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
+	return err
+}
+
+// ---- devices ----
+
+// EnsureSelfDevice returns this device's record, creating it on first run.
+func (s *Store) EnsureSelfDevice(name, platform string) (model.Device, error) {
+	var d model.Device
+	err := s.db.QueryRow(`SELECT id,name,platform FROM devices WHERE is_self=1 LIMIT 1`).Scan(&d.ID, &d.Name, &d.Platform)
+	if err == nil {
+		if d.Platform != platform {
+			d.Platform = platform
+			_, _ = s.db.Exec(`UPDATE devices SET platform=? WHERE id=?`, platform, d.ID)
+		}
+		s.SelfID = d.ID
+		return d, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return d, err
+	}
+	d = model.Device{ID: model.NewID(), Name: name, Platform: platform}
+	_, err = s.db.Exec(`INSERT INTO devices(id,name,platform,is_self,created_at) VALUES(?,?,?,1,?)`, d.ID, d.Name, d.Platform, nowMs())
+	if err != nil {
+		return d, err
+	}
+	s.SelfID = d.ID
+	return d, nil
+}
+
+// SetDeviceName renames a device.
+func (s *Store) SetDeviceName(id, name string) error {
+	_, err := s.db.Exec(`UPDATE devices SET name=? WHERE id=?`, name, id)
+	return err
+}
+
+// SelfDevice returns the current self device record.
+func (s *Store) SelfDevice() (model.Device, error) {
+	var d model.Device
+	err := s.db.QueryRow(`SELECT id,name,platform FROM devices WHERE is_self=1 LIMIT 1`).Scan(&d.ID, &d.Name, &d.Platform)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	return d, err
+}
+
+// AddDevice registers a sync peer with a hashed token.
+func (s *Store) AddDevice(name, platform, tokenHash string) (model.Device, error) {
+	d := model.Device{ID: model.NewID(), Name: name, Platform: platform}
+	_, err := s.db.Exec(`INSERT INTO devices(id,name,platform,token_hash,created_at) VALUES(?,?,?,?,?)`, d.ID, name, platform, tokenHash, nowMs())
+	return d, err
+}
+
+// DeviceByTokenHash looks up a sync peer by its token hash.
+func (s *Store) DeviceByTokenHash(hash string) (model.Device, error) {
+	var d model.Device
+	if hash == "" {
+		return d, ErrNotFound
+	}
+	err := s.db.QueryRow(`SELECT id,name,platform FROM devices WHERE token_hash=? AND is_self=0`, hash).Scan(&d.ID, &d.Name, &d.Platform)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	if err == nil {
+		_, _ = s.db.Exec(`UPDATE devices SET last_seen_at=? WHERE id=?`, nowMs(), d.ID)
+	}
+	return d, err
+}
+
+// DevicePlatforms maps device id → platform for all known devices.
+func (s *Store) DevicePlatforms() map[string]string {
+	m := map[string]string{}
+	rows, err := s.db.Query(`SELECT id,platform FROM devices`)
+	if err != nil {
+		return m
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, p string
+		if rows.Scan(&id, &p) == nil {
+			m[id] = p
+		}
+	}
+	return m
+}

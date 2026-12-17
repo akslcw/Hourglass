@@ -1,0 +1,175 @@
+/** Types mirroring docs/api.md (v1). All timestamps are UTC epoch ms. */
+
+export type CollectorState = 'running' | 'unavailable' | 'paused'
+export type Presence = 'active' | 'idle'
+
+export interface Status {
+  version: string
+  device: { id: string; name: string; platform: string }
+  collector: { name: string; state: CollectorState; detail: string }
+  presence: Presence
+  /** ms; -1 = until manual resume; null = not paused */
+  pausedUntil: number | null
+  current: {
+    app: string
+    title: string
+    label: string
+    category: string
+    startedAt: number
+  } | null
+  ai: { configured: boolean; model: string }
+}
+
+export interface Suggestion {
+  category: string
+  label: string
+  reason: string
+}
+
+export type SegmentKind = 'activity' | 'life' | 'offline'
+
+export interface Segment {
+  id: string
+  kind: SegmentKind
+  startedAt: number
+  endedAt: number
+  durationMs: number
+  category: string
+  label: string
+  app: string
+  title: string
+  project: string
+  site: string
+  devicePlatform: string
+  fragments: number
+  suggestion: Suggestion | null
+  /** life segments may carry the entry note (optional, not guaranteed by contract) */
+  note?: string
+}
+
+export interface CategoryTotal {
+  category: string
+  durationMs: number
+}
+
+export interface TopItem {
+  label: string
+  category: string
+  durationMs: number
+}
+
+export interface Timeline {
+  date: string
+  segments: Segment[]
+  totals: CategoryTotal[]
+  topItems: TopItem[]
+  firstActiveAt: number | null
+  lastActiveAt: number | null
+  activeMs: number
+  offlineMs: number
+}
+
+export type LifeSource = 'manual' | 'assistant' | 'inferred'
+
+export interface LifeEntry {
+  id: string
+  startedAt: number
+  endedAt: number
+  category: string
+  title: string
+  note: string
+  source: LifeSource
+}
+
+export interface LifeEntryInput {
+  startedAt: number
+  endedAt: number
+  category: string
+  title: string
+  note: string
+}
+
+export type RuleType = 'privacy_skip' | 'privacy_app_only' | 'category'
+export type MatchField = 'app' | 'title' | 'any'
+
+export interface Rule {
+  id: string
+  ruleType: RuleType
+  matchField: MatchField
+  pattern: string
+  category: string
+  label: string
+}
+
+export type RuleInput = Omit<Rule, 'id'>
+
+export interface RulesResponse {
+  rules: Rule[]
+  builtin: Rule[]
+}
+
+export interface Settings {
+  ai: { baseUrl: string; model: string; hasKey: boolean; sendRawTitles: boolean }
+  offlineGapMinutes: number
+  deviceName: string
+}
+
+export interface SettingsUpdate {
+  ai: { baseUrl: string; model: string; sendRawTitles: boolean; apiKey?: string }
+  offlineGapMinutes: number
+  deviceName: string
+}
+
+export interface Review {
+  content: string
+  model: string
+  createdAt: number
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface ChatReply {
+  reply: string
+  model: string
+}
+
+export interface NoteResult {
+  entry: LifeEntry
+  parsed: boolean
+}
+
+export interface TrendDay {
+  date: string
+  totals: CategoryTotal[]
+  firstActiveAt: number | null
+  lastActiveAt: number | null
+  activeMs: number
+}
+
+export interface Trends {
+  days: TrendDay[]
+}
+
+export interface Api {
+  status(): Promise<Status>
+  timeline(date: string): Promise<Timeline>
+  createLifeEntry(input: LifeEntryInput): Promise<LifeEntry>
+  updateLifeEntry(id: string, patch: Partial<LifeEntryInput>): Promise<LifeEntry>
+  deleteLifeEntry(id: string): Promise<void>
+  rules(): Promise<RulesResponse>
+  createRule(input: RuleInput): Promise<Rule>
+  deleteRule(id: string): Promise<void>
+  pause(minutes: number): Promise<Status>
+  resume(): Promise<Status>
+  settings(): Promise<Settings>
+  saveSettings(s: SettingsUpdate): Promise<Settings>
+  /** resolves null when no review exists yet (HTTP 404) */
+  review(date: string): Promise<Review | null>
+  generateReview(date: string): Promise<Review>
+  chat(messages: ChatMessage[]): Promise<ChatReply>
+  note(text: string, at?: number): Promise<NoteResult>
+  trends(days: number): Promise<Trends>
+}

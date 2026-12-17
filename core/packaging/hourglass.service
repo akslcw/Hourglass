@@ -1,0 +1,14 @@
+[Unit]
+Description=Hourglass personal time and rhythm engine
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hourglass run
+Restart=on-failure
+RestartSec=3
+MemoryHigh=64M
+
+[Install]
+WantedBy=graphical-session.target
