@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "akslcw.hourglass",
+  "name": "Hourglass",
+  "version": "0.1.0",
+  "author": "akslcw",
+  "license": "MIT",
+  "description": "Calm screen-time and stage-plan indicator for Hourglass on the Omarchy bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Hourglass",
+    "description": "Live today screen time, current activity, and quick pause controls for Hourglass",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "port": 7468,
+      "showDuration": true,
+      "pollSeconds": 30
+    },
+    "schema": [
+      {
+        "key": "showDuration",
+        "type": "boolean",
+        "label": "Show today's active time in bar",
+        "defaultValue": true
+      },
+      {
+        "key": "pollSeconds",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 10,
+        "max": 120,
+        "step": 5,
+        "defaultValue": 30
+      },
+      {
+        "key": "port",
+        "type": "integer",
+        "label": "Local Hourglass API port",
+        "min": 1024,
+        "max": 65535,
+        "step": 1,
+        "defaultValue": 7468
+      }
+    ]
+  }
+}

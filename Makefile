@@ -1,7 +1,7 @@
 GO := mise exec -- go
 BIN_DIR := bin
 
-.PHONY: web build build-core build-windows test run
+.PHONY: web build build-core build-windows test run install-service install-plugin
 
 web:
 	cd web && npm run build
@@ -22,3 +22,14 @@ test:
 
 run:
 	cd core && $(GO) run ./cmd/hourglass run
+
+install-service: build
+	install -Dm755 $(BIN_DIR)/hourglass $(HOME)/.local/bin/hourglass
+	install -Dm644 core/packaging/hourglass.service $(HOME)/.config/systemd/user/hourglass.service
+	systemctl --user daemon-reload
+	systemctl --user enable --now hourglass.service
+
+install-plugin:
+	mkdir -p $(HOME)/.config/omarchy/plugins/akslcw.hourglass/i18n
+	cp -r omarchy-plugin/akslcw.hourglass/* $(HOME)/.config/omarchy/plugins/akslcw.hourglass/
+	omarchy plugin validate $(HOME)/.config/omarchy/plugins/akslcw.hourglass
