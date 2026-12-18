@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,10 +30,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -52,12 +51,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -81,18 +91,19 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-// Design tokens aligned with DESIGN.md (Airy Modern Personal App)
-private val CanvasBg = Color(0xFFF5F6F8)
-private val SurfaceWhite = Color(0xFFFFFFFF)
-private val SurfaceSubtle = Color(0xFFF0F2F6)
-private val BorderHairline = Color(0xFFE6EAF2)
-private val InkPrimary = Color(0xFF12161F)
-private val InkSecondary = Color(0xFF3B4252)
-private val InkMuted = Color(0xFF626B7C)
-private val AccentBlue = Color(0xFF3B63F6)
-private val StatusGreen = Color(0xFF16A34A)
-private val StatusAmber = Color(0xFFD97706)
-private val StatusRed = Color(0xFFDC2626)
+// ── Warm Editorial Sand Palette ("沙漏 · 暖砂纸韵") ──
+private val CanvasSand = Color(0xFFF3EFE7)
+private val SurfaceIvory = Color(0xFFFDFBF7)
+private val SurfaceWarmTint = Color(0xFFFAF4E8)
+private val SurfacePill = Color(0xFFEDE7DC)
+private val HairlineWarm = Color(0xFFE5DDD0)
+private val InkEspresso = Color(0xFF1C1917)
+private val InkStone = Color(0xFF57534E)
+private val InkSand = Color(0xFF8C847A)
+private val SandAccent = Color(0xFFC46D3B)
+private val SageOk = Color(0xFF437A5B)
+private val OchreWarn = Color(0xFFB77928)
+private val RustDanger = Color(0xFFB54738)
 
 private data class LifePreset(val category: String, val label: String, val defaultMin: Int)
 
@@ -113,7 +124,7 @@ fun HourglassApp() {
   val scope = rememberCoroutineScope()
   val prefs = remember { PrefsStore(context) }
 
-  var selectedTab by remember { mutableIntStateOf(0) } // 0 = 今天, 1 = 同步
+  var selectedTab by remember { mutableIntStateOf(0) }
   var hasUsageAccess by remember { mutableStateOf(UsageCollector.hasUsageAccess(context)) }
   var pairing by remember { mutableStateOf<PairingConfig?>(prefs.loadPairing()) }
   var lastSyncedAt by remember { mutableLongStateOf(prefs.lastSyncedAt()) }
@@ -191,7 +202,7 @@ fun HourglassApp() {
         SyncWorker.schedule(context)
         pairing = cfg
         bannerIsError = false
-        bannerMsg = "已配对「${cfg.hostName}」，正在尝试首次同步…"
+        bannerMsg = "已配对「${cfg.hostName}」，正在首次同步…"
         if (hasUsageAccess) triggerSync()
       }
       .onFailure { err ->
@@ -229,80 +240,88 @@ fun HourglassApp() {
     }
   }
 
-  Scaffold(
-    containerColor = CanvasBg,
-    bottomBar = {
-      BottomNavBar(
+  Scaffold(containerColor = CanvasSand) { innerPadding ->
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 22.dp)
+          .padding(top = 20.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+      ) {
+        if (selectedTab == 0) {
+          TodayTab(
+            hasUsageAccess = hasUsageAccess,
+            pairing = pairing,
+            lastSyncedAt = lastSyncedAt,
+            syncing = syncing,
+            bannerMsg = bannerMsg,
+            bannerIsError = bannerIsError,
+            todayTotalMs = todayTotalMs,
+            todayApps = todayApps,
+            todayLife = todayLife,
+            showAllApps = showAllApps,
+            appIcon = ::appIcon,
+            onToggleShowAll = { showAllApps = !showAllApps },
+            onTapSyncPill = {
+              if (pairing == null) selectedTab = 1 else triggerSync()
+            },
+            onRequestUsageAccess = {
+              context.startActivity(
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+              )
+            },
+            onPickLifePreset = { selectedLifePreset = it },
+            onTapApp = { selectedAppForSheet = it },
+            onDeleteLife = { entry ->
+              prefs.removeLifeEntry(entry.id)
+              refreshLocal()
+            },
+          )
+        } else {
+          SyncTab(
+            pairing = pairing,
+            hasUsageAccess = hasUsageAccess,
+            lastSyncedAt = lastSyncedAt,
+            lastStatus = lastStatus,
+            syncing = syncing,
+            bannerMsg = bannerMsg,
+            bannerIsError = bannerIsError,
+            excludedPackages = excludedPkgs,
+            todayApps = todayApps,
+            onSyncNow = { triggerSync() },
+            onScanQr = ::launchQrScan,
+            onPasteCode = { showManualDialog = true },
+            onRestoreExcluded = { pkg ->
+              prefs.toggleExcludedPackage(pkg)
+              refreshLocal()
+            },
+            onUnpair = {
+              SyncWorker.cancel(context)
+              prefs.clearPairing()
+              bannerIsError = false
+              bannerMsg = "已解除配对"
+              refreshLocal()
+            },
+          )
+        }
+      }
+
+      // Floating Capsule Bottom Dock
+      FloatingCapsuleDock(
         selectedTab = selectedTab,
         needsSyncSetup = pairing == null,
         onSelect = { selectedTab = it },
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .navigationBarsPadding()
+          .padding(bottom = 16.dp),
       )
-    },
-  ) { innerPadding ->
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding)
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 18.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      if (selectedTab == 0) {
-        TodayTab(
-          hasUsageAccess = hasUsageAccess,
-          pairing = pairing,
-          lastSyncedAt = lastSyncedAt,
-          syncing = syncing,
-          bannerMsg = bannerMsg,
-          bannerIsError = bannerIsError,
-          todayTotalMs = todayTotalMs,
-          todayApps = todayApps,
-          todayLife = todayLife,
-          showAllApps = showAllApps,
-          appIcon = ::appIcon,
-          onToggleShowAll = { showAllApps = !showAllApps },
-          onTapSyncPill = {
-            if (pairing == null) selectedTab = 1 else triggerSync()
-          },
-          onRequestUsageAccess = {
-            context.startActivity(
-              Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-          },
-          onPickLifePreset = { selectedLifePreset = it },
-          onTapApp = { selectedAppForSheet = it },
-          onDeleteLife = { entry ->
-            prefs.removeLifeEntry(entry.id)
-            refreshLocal()
-          },
-        )
-      } else {
-        SyncTab(
-          pairing = pairing,
-          hasUsageAccess = hasUsageAccess,
-          lastSyncedAt = lastSyncedAt,
-          lastStatus = lastStatus,
-          syncing = syncing,
-          bannerMsg = bannerMsg,
-          bannerIsError = bannerIsError,
-          excludedPackages = excludedPkgs,
-          todayApps = todayApps,
-          onSyncNow = { triggerSync() },
-          onScanQr = ::launchQrScan,
-          onPasteCode = { showManualDialog = true },
-          onRestoreExcluded = { pkg ->
-            prefs.toggleExcludedPackage(pkg)
-            refreshLocal()
-          },
-          onUnpair = {
-            SyncWorker.cancel(context)
-            prefs.clearPairing()
-            bannerIsError = false
-            bannerMsg = "已解除配对"
-            refreshLocal()
-          },
-        )
-      }
     }
   }
 
@@ -315,7 +334,7 @@ fun HourglassApp() {
     ModalBottomSheet(
       onDismissRequest = { selectedLifePreset = null },
       sheetState = sheetState,
-      containerColor = SurfaceWhite,
+      containerColor = SurfaceIvory,
     ) {
       Column(
         modifier = Modifier
@@ -337,12 +356,12 @@ fun HourglassApp() {
           Text(
             text = "记一笔 · ${preset.label}",
             fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = InkPrimary,
+            fontWeight = FontWeight.SemiBold,
+            color = InkEspresso,
           )
         }
 
-        Text("大概持续了多久？", fontSize = 13.sp, color = InkMuted)
+        Text("持续时长", fontSize = 13.sp, color = InkSand)
 
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -353,20 +372,20 @@ fun HourglassApp() {
             Surface(
               modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .clickable { minutes = m },
-              shape = RoundedCornerShape(12.dp),
-              color = if (active) InkPrimary else SurfaceSubtle,
+              shape = RoundedCornerShape(14.dp),
+              color = if (active) InkEspresso else SurfacePill,
             ) {
               Box(
-                modifier = Modifier.padding(vertical = 10.dp),
+                modifier = Modifier.padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center,
               ) {
                 Text(
                   text = if (m >= 60) "${m / 60}小时" else "${m}分",
                   fontSize = 13.5.sp,
-                  fontWeight = FontWeight.SemiBold,
-                  color = if (active) SurfaceWhite else InkSecondary,
+                  fontWeight = FontWeight.Medium,
+                  color = if (active) SurfaceIvory else InkStone,
                 )
               }
             }
@@ -377,7 +396,7 @@ fun HourglassApp() {
           value = note,
           onValueChange = { note = it },
           modifier = Modifier.fillMaxWidth(),
-          placeholder = { Text("补一句备注（可选，如：跑了 5 公里）", fontSize = 14.sp) },
+          placeholder = { Text("补一句备注（可选）", fontSize = 14.sp, color = InkSand) },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),
         )
@@ -403,7 +422,7 @@ fun HourglassApp() {
             if (pairing != null) {
               triggerSync(quiet = true)
               bannerIsError = false
-              bannerMsg = "已记下「${entry.title}」，连上局域网会自动同步到电脑"
+              bannerMsg = "已记下「${entry.title}」，连上 Wi-Fi 自动回传"
             } else {
               bannerIsError = false
               bannerMsg = "已记下「${entry.title}」"
@@ -411,42 +430,42 @@ fun HourglassApp() {
           },
           modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp),
+            .height(50.dp),
           shape = RoundedCornerShape(999.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+          colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
         ) {
-          Text("记下", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+          Text("记下", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
       }
     }
   }
 
-  // Bottom Sheet: App Action (Clean privacy toggle without cluttering main screen)
+  // Bottom Sheet: App Privacy Action
   selectedAppForSheet?.let { app ->
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
       onDismissRequest = { selectedAppForSheet = null },
       sheetState = sheetState,
-      containerColor = SurfaceWhite,
+      containerColor = SurfaceIvory,
     ) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 24.dp)
           .padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          AppIconBox(icon = appIcon(app.packageName), fallback = app.label)
+          AppIconBox(icon = appIcon(app.packageName), fallback = app.label, tint = categoryColor(app.category))
           Column {
-            Text(app.label, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
+            Text(app.label, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
             Text(
-              "${categoryLabel(app.category)} · 今日 ${formatDuration(app.durationMs)}",
+              "${categoryLabel(app.category)} · 今日 ${formatDurationPlain(app.durationMs)}",
               fontSize = 13.sp,
-              color = InkMuted,
+              color = InkSand,
             )
           }
         }
@@ -457,21 +476,21 @@ fun HourglassApp() {
             selectedAppForSheet = null
             refreshLocal()
             bannerIsError = false
-            bannerMsg = if (app.excluded) "已恢复同步「${app.label}」" else "已屏蔽「${app.label}」，后续不再上传"
+            bannerMsg = if (app.excluded) "已恢复同步「${app.label}」" else "已屏蔽「${app.label}」"
           },
           modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp),
+            .height(50.dp),
           shape = RoundedCornerShape(999.dp),
           colors = ButtonDefaults.buttonColors(
-            containerColor = if (app.excluded) AccentBlue else SurfaceSubtle,
-            contentColor = if (app.excluded) SurfaceWhite else StatusRed,
+            containerColor = if (app.excluded) InkEspresso else SurfacePill,
+            contentColor = if (app.excluded) SurfaceIvory else RustDanger,
           ),
         ) {
           Text(
             text = if (app.excluded) "恢复上传到电脑" else "不上传此应用到电脑",
             fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
           )
         }
       }
@@ -482,16 +501,16 @@ fun HourglassApp() {
     var draft by remember { mutableStateOf("") }
     AlertDialog(
       onDismissRequest = { showManualDialog = false },
-      containerColor = SurfaceWhite,
-      title = { Text("粘贴配对码", fontWeight = FontWeight.Bold) },
+      containerColor = SurfaceIvory,
+      title = { Text("粘贴配对码", fontWeight = FontWeight.SemiBold, color = InkEspresso) },
       text = {
         OutlinedTextField(
           value = draft,
           onValueChange = { draft = it },
-          placeholder = { Text("粘贴电脑端复制的配对码") },
+          placeholder = { Text("粘贴电脑端复制的配对码", color = InkSand) },
           minLines = 3,
           maxLines = 6,
-          shape = RoundedCornerShape(12.dp),
+          shape = RoundedCornerShape(14.dp),
         )
       },
       confirmButton = {
@@ -501,13 +520,13 @@ fun HourglassApp() {
             applyPairingRaw(draft)
           },
           enabled = draft.trim().startsWith("{"),
-          colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+          colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
         ) {
           Text("确认")
         }
       },
       dismissButton = {
-        TextButton(onClick = { showManualDialog = false }) { Text("取消") }
+        TextButton(onClick = { showManualDialog = false }) { Text("取消", color = InkStone) }
       },
     )
   }
@@ -534,56 +553,56 @@ private fun TodayTab(
   onDeleteLife: (LocalLifeEntry) -> Unit,
 ) {
   val dateLabel = remember {
-    SimpleDateFormat("M月d日 EEEE", Locale.SIMPLIFIED_CHINESE).format(Date())
+    SimpleDateFormat("M月d日 · EEEE", Locale.SIMPLIFIED_CHINESE).format(Date())
   }
 
-  // Calm Header
+  // Editorial Header
   Row(
     modifier = Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.SpaceBetween,
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text(
-        text = "今天",
-        fontSize = 26.sp,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.5).sp,
-        color = InkPrimary,
+        text = "沙漏",
+        fontSize = 28.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.6).sp,
+        color = InkEspresso,
       )
-      Text(text = dateLabel, fontSize = 13.sp, color = InkMuted)
+      Text(text = dateLabel, fontSize = 13.sp, color = InkSand, letterSpacing = 0.2.sp)
     }
 
-    // Honest Sync Status Pill (tappable)
-    val (pillColor, pillText) = when {
-      syncing -> AccentBlue to "同步中…"
-      pairing == null -> InkMuted to "未配对"
-      lastSyncedAt > 0L -> StatusGreen to "已同步 ${formatClock(lastSyncedAt)}"
-      else -> StatusAmber to "待同步"
+    val (dotColor, pillText) = when {
+      syncing -> SandAccent to "同步中"
+      pairing == null -> InkSand to "未配对"
+      lastSyncedAt > 0L -> SageOk to "已同步 ${formatClock(lastSyncedAt)}"
+      else -> OchreWarn to "待同步"
     }
     Surface(
       modifier = Modifier
         .clip(RoundedCornerShape(999.dp))
         .clickable { onTapSyncPill() },
       shape = RoundedCornerShape(999.dp),
-      color = pillColor.copy(alpha = 0.11f),
+      color = SurfaceIvory,
+      border = BorderStroke(1.dp, HairlineWarm),
     ) {
       Row(
         modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(7.dp)
+            .size(6.dp)
             .clip(CircleShape)
-            .background(pillColor),
+            .background(dotColor),
         )
         Text(
           text = pillText,
-          fontSize = 12.5.sp,
-          fontWeight = FontWeight.SemiBold,
-          color = pillColor,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Medium,
+          color = InkStone,
         )
       }
     }
@@ -593,54 +612,52 @@ private fun TodayTab(
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(14.dp),
-      color = if (bannerIsError) StatusAmber.copy(alpha = 0.10f) else AccentBlue.copy(alpha = 0.08f),
+      color = if (bannerIsError) OchreWarn.copy(alpha = 0.12f) else SandAccent.copy(alpha = 0.10f),
     ) {
       Text(
         text = bannerMsg,
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
-        color = if (bannerIsError) StatusAmber else AccentBlue,
+        color = if (bannerIsError) OchreWarn else SandAccent,
       )
     }
   }
 
   if (!hasUsageAccess) {
-    // Clean single-focus onboarding card
     Surface(
       modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(24.dp),
-      color = SurfaceWhite,
-      border = BorderStroke(1.dp, BorderHairline),
+      shape = RoundedCornerShape(26.dp),
+      color = SurfaceIvory,
+      border = BorderStroke(1.dp, HairlineWarm),
     ) {
       Column(
         modifier = Modifier.padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        Text("开启系统使用统计", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
+        HourglassEmblem(progress = 0.35f, modifier = Modifier.size(34.dp))
+        Text("开启系统使用统计", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
         Text(
           "授权后自动汇总本机屏幕时间，不常驻后台、不读消息内容。",
           fontSize = 14.sp,
-          color = InkMuted,
+          color = InkStone,
           lineHeight = 21.sp,
         )
-        Spacer(Modifier.height(4.dp))
         Button(
           onClick = onRequestUsageAccess,
           modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp),
+            .height(50.dp),
           shape = RoundedCornerShape(999.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+          colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
         ) {
-          Text("前往系统设置开启", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+          Text("前往系统设置开启", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
       }
     }
     return
   }
 
-  // 1. Hero Screen-Time + Category Distribution Card
   val activeApps = remember(todayApps) { todayApps.filterNot { it.excluded } }
   val catBreakdown = remember(activeApps) {
     activeApps
@@ -650,38 +667,64 @@ private fun TodayTab(
       .sortedByDescending { it.value }
   }
 
+  // 1. Warm Editorial Hero Card with Custom Hourglass Emblem & Mixed-Weight Numerals
   Surface(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(24.dp),
-    color = SurfaceWhite,
-    border = BorderStroke(1.dp, BorderHairline),
+    shape = RoundedCornerShape(26.dp),
+    color = Color.Transparent,
+    border = BorderStroke(1.dp, HairlineWarm),
   ) {
     Column(
-      modifier = Modifier.padding(22.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+      modifier = Modifier
+        .background(
+          Brush.verticalGradient(
+            colors = listOf(SurfaceIvory, SurfaceWarmTint),
+          ),
+        )
+        .padding(horizontal = 24.dp, vertical = 22.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      Text("本机屏幕活跃", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = InkMuted)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "今日屏幕流逝",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = InkSand,
+            letterSpacing = 0.4.sp,
+          )
+          HeroDurationText(ms = todayTotalMs)
+        }
 
-      Text(
-        text = formatDuration(todayTotalMs),
-        fontSize = 36.sp,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-1.0).sp,
-        color = InkPrimary,
-      )
+        // Minimalist geometric hourglass emblem (sand level reflects share of a 6h reference day)
+        val sandProgress = (todayTotalMs.toFloat() / (6f * 3_600_000f)).coerceIn(0.12f, 0.92f)
+        Box(
+          modifier = Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(SurfacePill.copy(alpha = 0.7f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          HourglassEmblem(progress = sandProgress, modifier = Modifier.size(22.dp))
+        }
+      }
 
       if (todayTotalMs > 0L && catBreakdown.isNotEmpty()) {
-        // Sleek rounded horizontal category bar
+        // Refined 7dp segmented mineral bar
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .height(10.dp)
+            .height(7.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(SurfaceSubtle),
+            .background(SurfacePill),
           horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           catBreakdown.forEach { (cat, dur) ->
-            val weight = (dur.toFloat() / todayTotalMs.toFloat()).coerceAtLeast(0.03f)
+            val weight = (dur.toFloat() / todayTotalMs.toFloat()).coerceAtLeast(0.04f)
             Box(
               modifier = Modifier
                 .weight(weight)
@@ -692,29 +735,33 @@ private fun TodayTab(
           }
         }
 
-        // Compact category legend
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
           catBreakdown.take(4).forEach { (cat, dur) ->
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
               Box(
                 modifier = Modifier
-                  .size(7.dp)
+                  .size(6.dp)
                   .clip(CircleShape)
                   .background(categoryColor(cat)),
               )
               Text(
-                text = "${categoryLabel(cat)} ${formatDurationShort(dur)}",
-                fontSize = 12.5.sp,
-                color = InkSecondary,
-                fontWeight = FontWeight.Medium,
+                text = categoryLabel(cat),
+                fontSize = 11.5.sp,
+                color = InkSand,
+              )
+              Text(
+                text = formatDurationShort(dur),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = InkEspresso,
               )
             }
           }
@@ -723,14 +770,15 @@ private fun TodayTab(
     }
   }
 
-  // 2. Quick Offline Life Strip (出门随手记)
+  // 2. Quick Offline Life Strip
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Text(
       text = "离屏随手记",
-      fontSize = 13.5.sp,
-      fontWeight = FontWeight.SemiBold,
-      color = InkMuted,
-      modifier = Modifier.padding(start = 4.dp),
+      fontSize = 12.5.sp,
+      fontWeight = FontWeight.Medium,
+      color = InkSand,
+      letterSpacing = 0.4.sp,
+      modifier = Modifier.padding(start = 2.dp),
     )
 
     Row(
@@ -745,25 +793,25 @@ private fun TodayTab(
             .clip(RoundedCornerShape(999.dp))
             .clickable { onPickLifePreset(preset) },
           shape = RoundedCornerShape(999.dp),
-          color = SurfaceWhite,
-          border = BorderStroke(1.dp, BorderHairline),
+          color = SurfaceIvory,
+          border = BorderStroke(1.dp, HairlineWarm),
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
           ) {
             Box(
               modifier = Modifier
-                .size(7.dp)
+                .size(6.dp)
                 .clip(CircleShape)
                 .background(categoryColor(preset.category)),
             )
             Text(
               text = preset.label,
               fontSize = 13.5.sp,
-              fontWeight = FontWeight.SemiBold,
-              color = InkPrimary,
+              fontWeight = FontWeight.Medium,
+              color = InkEspresso,
             )
           }
         }
@@ -773,24 +821,24 @@ private fun TodayTab(
     if (todayLife.isNotEmpty()) {
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = SurfaceWhite,
-        border = BorderStroke(1.dp, BorderHairline),
+        shape = RoundedCornerShape(22.dp),
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, HairlineWarm),
       ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
           todayLife.forEachIndexed { idx, entry ->
-            if (idx > 0) HorizontalDivider(color = CanvasBg)
+            if (idx > 0) HorizontalDivider(color = CanvasSand)
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 11.dp),
+                .padding(vertical = 12.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
               ) {
                 Box(
                   modifier = Modifier
@@ -798,31 +846,31 @@ private fun TodayTab(
                     .clip(CircleShape)
                     .background(categoryColor(entry.category)),
                 )
-                Column {
-                  Text(entry.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(entry.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = InkEspresso)
                   Text(
-                    text = "${formatClock(entry.startedAt)}–${formatClock(entry.endedAt)} · " +
-                      if (entry.synced) "已同步" else "待回传电脑",
+                    text = "${formatClock(entry.startedAt)} – ${formatClock(entry.endedAt)} · " +
+                      if (entry.synced) "已同步" else "待回传",
                     fontSize = 12.sp,
-                    color = InkMuted,
+                    color = InkSand,
                   )
                 }
               }
               Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Text(
                   text = formatDurationShort(entry.endedAt - entry.startedAt),
                   fontSize = 13.5.sp,
                   fontWeight = FontWeight.SemiBold,
-                  color = InkSecondary,
+                  color = InkStone,
                 )
                 if (!entry.synced) {
                   Text(
                     text = "删",
                     fontSize = 12.sp,
-                    color = InkMuted,
+                    color = InkSand,
                     modifier = Modifier
                       .clip(RoundedCornerShape(8.dp))
                       .clickable { onDeleteLife(entry) }
@@ -837,7 +885,7 @@ private fun TodayTab(
     }
   }
 
-  // 3. Clean App Usage Ranking (Real icons + proportional bars, zero switches!)
+  // 3. Refined App Usage Ranking
   if (activeApps.isNotEmpty()) {
     val maxDur = activeApps.first().durationMs.coerceAtLeast(1L)
     val visible = if (showAllApps) activeApps else activeApps.take(6)
@@ -846,36 +894,43 @@ private fun TodayTab(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 4.dp),
+          .padding(horizontal = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("应用使用", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = InkMuted)
-        Text("轻点可屏蔽上传", fontSize = 12.sp, color = InkMuted)
+        Text(
+          text = "使用排行",
+          fontSize = 12.5.sp,
+          fontWeight = FontWeight.Medium,
+          color = InkSand,
+          letterSpacing = 0.4.sp,
+        )
+        Text("轻点管理隐私", fontSize = 11.5.sp, color = InkSand)
       }
 
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = SurfaceWhite,
-        border = BorderStroke(1.dp, BorderHairline),
+        shape = RoundedCornerShape(24.dp),
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, HairlineWarm),
       ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
           visible.forEachIndexed { idx, app ->
-            if (idx > 0) HorizontalDivider(color = CanvasBg)
+            if (idx > 0) HorizontalDivider(color = CanvasSand)
             val ratio = (app.durationMs.toFloat() / maxDur.toFloat()).coerceIn(0.06f, 1f)
+            val catColor = categoryColor(app.category)
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onTapApp(app) }
-                .padding(vertical = 12.dp),
+                .padding(vertical = 13.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-              AppIconBox(icon = appIcon(app.packageName), fallback = app.label)
+              AppIconBox(icon = appIcon(app.packageName), fallback = app.label, tint = catColor)
               Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
               ) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -885,8 +940,8 @@ private fun TodayTab(
                   Text(
                     text = app.label,
                     fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = InkPrimary,
+                    fontWeight = FontWeight.Medium,
+                    color = InkEspresso,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -895,22 +950,22 @@ private fun TodayTab(
                     text = formatDurationShort(app.durationMs),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = InkSecondary,
+                    color = InkStone,
                   )
                 }
                 Box(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(SurfaceSubtle),
+                    .background(SurfacePill),
                 ) {
                   Box(
                     modifier = Modifier
                       .fillMaxWidth(ratio)
                       .fillMaxHeight()
                       .clip(RoundedCornerShape(999.dp))
-                      .background(categoryColor(app.category)),
+                      .background(catColor),
                   )
                 }
               }
@@ -924,8 +979,8 @@ private fun TodayTab(
             ) {
               Text(
                 text = if (showAllApps) "收起" else "展开全部 ${activeApps.size} 个应用",
-                color = AccentBlue,
-                fontWeight = FontWeight.SemiBold,
+                color = SandAccent,
+                fontWeight = FontWeight.Medium,
               )
             }
           }
@@ -952,64 +1007,74 @@ private fun SyncTab(
   onRestoreExcluded: (String) -> Unit,
   onUnpair: () -> Unit,
 ) {
-  Text(
-    text = "同步与隐私",
-    fontSize = 26.sp,
-    fontWeight = FontWeight.ExtraBold,
-    letterSpacing = (-0.5).sp,
-    color = InkPrimary,
-  )
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(
+      text = "同步与隐私",
+      fontSize = 28.sp,
+      fontWeight = FontWeight.Bold,
+      letterSpacing = (-0.6).sp,
+      color = InkEspresso,
+    )
+    Text("局域网点对点直连 · 数据不出内网", fontSize = 13.sp, color = InkSand)
+  }
 
   if (bannerMsg != null) {
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(14.dp),
-      color = if (bannerIsError) StatusAmber.copy(alpha = 0.10f) else AccentBlue.copy(alpha = 0.08f),
+      color = if (bannerIsError) OchreWarn.copy(alpha = 0.12f) else SandAccent.copy(alpha = 0.10f),
     ) {
       Text(
         text = bannerMsg,
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
-        color = if (bannerIsError) StatusAmber else AccentBlue,
+        color = if (bannerIsError) OchreWarn else SandAccent,
       )
     }
   }
 
-  // Pairing / Host Card
   Surface(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(22.dp),
-    color = SurfaceWhite,
-    border = BorderStroke(1.dp, BorderHairline),
+    shape = RoundedCornerShape(24.dp),
+    color = SurfaceIvory,
+    border = BorderStroke(1.dp, HairlineWarm),
   ) {
     Column(
-      modifier = Modifier.padding(20.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.padding(22.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       if (pairing == null) {
-        Text("连接电脑端沙漏", fontSize = 16.5.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
+        Text("连接电脑端沙漏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
         Text(
-          "在电脑端「设置 → 多设备同步」生成二维码，扫码后同一 Wi-Fi 下自动补传。",
+          "在电脑端「设置 → 多设备同步」生成二维码，扫码后同一 Wi-Fi 自动补传。",
           fontSize = 13.5.sp,
-          color = InkMuted,
+          color = InkStone,
           lineHeight = 20.sp,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           Button(
             onClick = onScanQr,
-            modifier = Modifier.weight(1f).height(46.dp),
+            modifier = Modifier.weight(1f).height(48.dp),
             shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+            colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
           ) {
-            Text("扫码配对", fontWeight = FontWeight.SemiBold)
+            Text("扫码配对", fontWeight = FontWeight.Medium)
           }
-          FilledTonalButton(
-            onClick = onPasteCode,
-            modifier = Modifier.height(46.dp),
+          Surface(
+            modifier = Modifier
+              .height(48.dp)
+              .clip(RoundedCornerShape(999.dp))
+              .clickable { onPasteCode() },
             shape = RoundedCornerShape(999.dp),
+            color = SurfacePill,
           ) {
-            Text("粘贴配对码")
+            Box(
+              modifier = Modifier.padding(horizontal = 18.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text("粘贴配对码", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = InkEspresso)
+            }
           }
         }
       } else {
@@ -1018,20 +1083,20 @@ private fun SyncTab(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Column {
-            Text(pairing.hostName, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
-            Text(pairing.urls.firstOrNull().orEmpty(), fontSize = 12.5.sp, color = InkMuted)
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(pairing.hostName, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
+            Text(pairing.urls.firstOrNull().orEmpty(), fontSize = 12.5.sp, color = InkSand)
           }
           Surface(
             shape = RoundedCornerShape(999.dp),
-            color = SurfaceSubtle,
+            color = SurfacePill,
           ) {
             Text(
               text = pairing.deviceName,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
               fontSize = 12.sp,
-              fontWeight = FontWeight.SemiBold,
-              color = InkSecondary,
+              fontWeight = FontWeight.Medium,
+              color = InkStone,
             )
           }
         }
@@ -1041,81 +1106,130 @@ private fun SyncTab(
         } else {
           lastStatus.ifEmpty { "尚未完成首次同步" }
         }
-        Text(syncLine, fontSize = 13.sp, color = InkMuted)
+        Text(syncLine, fontSize = 13.sp, color = InkStone)
 
         Button(
           onClick = onSyncNow,
           enabled = !syncing && hasUsageAccess,
           modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp),
+            .height(48.dp),
           shape = RoundedCornerShape(999.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+          colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
         ) {
-          Text(if (syncing) "正在同步…" else "立即同步到电脑", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+          Text(if (syncing) "正在同步…" else "立即同步到电脑", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
+
+        HorizontalDivider(color = CanvasSand)
 
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          TextButton(onClick = onScanQr) { Text("重新扫码", color = InkSecondary) }
-          TextButton(onClick = onPasteCode) { Text("粘贴配对码", color = InkSecondary) }
-          TextButton(onClick = onUnpair) { Text("解除配对", color = StatusRed) }
+          Text(
+            text = "重新扫码",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = InkStone,
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable { onScanQr() }
+              .padding(horizontal = 6.dp, vertical = 6.dp),
+          )
+          Text(
+            text = "粘贴配对码",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = InkStone,
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable { onPasteCode() }
+              .padding(horizontal = 6.dp, vertical = 6.dp),
+          )
+          Text(
+            text = "解除配对",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = RustDanger,
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable { onUnpair() }
+              .padding(horizontal = 6.dp, vertical = 6.dp),
+          )
         }
       }
     }
   }
 
-  // Excluded Privacy Apps Card
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(22.dp),
-    color = SurfaceWhite,
-    border = BorderStroke(1.dp, BorderHairline),
-  ) {
-    Column(
-      modifier = Modifier.padding(20.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+  // Quiet Privacy Blocklist Card
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 2.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text("隐私屏蔽列表", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
-        Text("${excludedPackages.size} 项", fontSize = 12.5.sp, color = InkMuted)
-      }
+      Text(
+        text = "隐私屏蔽",
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = InkSand,
+        letterSpacing = 0.4.sp,
+      )
+      Text("${excludedPackages.size} 项", fontSize = 12.sp, color = InkSand)
+    }
 
-      if (excludedPackages.isEmpty()) {
-        Text("暂无屏蔽应用，可在「今天」页轻点任意应用添加屏蔽。", fontSize = 13.sp, color = InkMuted)
-      } else {
-        val labelByPkg = remember(todayApps) { todayApps.associate { it.packageName to it.label } }
-        excludedPackages.sorted().forEachIndexed { idx, pkg ->
-          if (idx > 0) HorizontalDivider(color = CanvasBg)
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-              Text(
-                text = labelByPkg[pkg] ?: pkg.substringAfterLast('.'),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = InkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(pkg, fontSize = 11.5.sp, color = InkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
-              onClick = { onRestoreExcluded(pkg) },
-              shape = RoundedCornerShape(999.dp),
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(24.dp),
+      color = SurfaceIvory,
+      border = BorderStroke(1.dp, HairlineWarm),
+    ) {
+      Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+        if (excludedPackages.isEmpty()) {
+          Text(
+            text = "暂无屏蔽应用，在「今天」页轻点任意应用即可隐藏。",
+            modifier = Modifier.padding(vertical = 10.dp),
+            fontSize = 13.sp,
+            color = InkSand,
+          )
+        } else {
+          val labelByPkg = remember(todayApps) { todayApps.associate { it.packageName to it.label } }
+          excludedPackages.sorted().forEachIndexed { idx, pkg ->
+            if (idx > 0) HorizontalDivider(color = CanvasSand)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("恢复", fontSize = 12.5.sp)
+              Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                  text = labelByPkg[pkg] ?: pkg.substringAfterLast('.'),
+                  fontSize = 14.5.sp,
+                  fontWeight = FontWeight.Medium,
+                  color = InkEspresso,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(pkg, fontSize = 11.5.sp, color = InkSand, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+              Surface(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .clickable { onRestoreExcluded(pkg) },
+                shape = RoundedCornerShape(999.dp),
+                color = SurfacePill,
+              ) {
+                Text(
+                  text = "恢复",
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                  fontSize = 12.5.sp,
+                  fontWeight = FontWeight.Medium,
+                  color = InkStone,
+                )
+              }
             }
           }
         }
@@ -1125,62 +1239,140 @@ private fun SyncTab(
 }
 
 @Composable
-private fun AppIconBox(icon: ImageBitmap?, fallback: String) {
+private fun HeroDurationText(ms: Long) {
+  val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+  val h = totalMin / 60L
+  val m = totalMin % 60L
+  val annotated = buildAnnotatedString {
+    if (totalMin <= 0L) {
+      withStyle(SpanStyle(fontSize = 36.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)) {
+        append("< 1")
+      }
+      withStyle(SpanStyle(fontSize = 16.sp, fontWeight = FontWeight.Normal, color = InkSand)) {
+        append(" 分钟")
+      }
+    } else {
+      if (h > 0L) {
+        withStyle(SpanStyle(fontSize = 44.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso, letterSpacing = (-1.5).sp)) {
+          append(h.toString())
+        }
+        withStyle(SpanStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, color = InkSand)) {
+          append(" 小时 ")
+        }
+      }
+      if (m > 0L || h == 0L) {
+        withStyle(SpanStyle(fontSize = 44.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso, letterSpacing = (-1.5).sp)) {
+          append(m.toString())
+        }
+        withStyle(SpanStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, color = InkSand)) {
+          append(" 分")
+        }
+      }
+    }
+  }
+  Text(text = annotated)
+}
+
+@Composable
+private fun HourglassEmblem(progress: Float, modifier: Modifier = Modifier) {
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+    val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val padX = w * 0.14f
+    val topY = h * 0.08f
+    val botY = h * 0.92f
+    val midX = w * 0.5f
+    val midY = h * 0.5f
+
+    // Warm sand fill in bottom bulb
+    val fillH = (botY - midY) * progress.coerceIn(0.15f, 0.9f)
+    val sandTopY = botY - fillH
+    val frac = (sandTopY - midY) / (botY - midY)
+    val halfSpan = (midX - padX) * frac
+    val sandPath = Path().apply {
+      moveTo(midX - halfSpan, sandTopY)
+      lineTo(midX + halfSpan, sandTopY)
+      lineTo(w - padX, botY)
+      lineTo(padX, botY)
+      close()
+    }
+    drawPath(sandPath, color = SandAccent.copy(alpha = 0.38f))
+
+    // Top & bottom caps
+    drawLine(InkEspresso, Offset(padX * 0.7f, topY), Offset(w - padX * 0.7f, topY), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(InkEspresso, Offset(padX * 0.7f, botY), Offset(w - padX * 0.7f, botY), strokeWidth = stroke.width, cap = StrokeCap.Round)
+
+    // Hourglass outline
+    val glass = Path().apply {
+      moveTo(padX, topY)
+      lineTo(w - padX, topY)
+      lineTo(midX, midY)
+      lineTo(w - padX, botY)
+      lineTo(padX, botY)
+      lineTo(midX, midY)
+      close()
+    }
+    drawPath(glass, color = InkEspresso, style = stroke)
+  }
+}
+
+@Composable
+private fun AppIconBox(icon: ImageBitmap?, fallback: String, tint: Color) {
   if (icon != null) {
     Image(
       bitmap = icon,
       contentDescription = null,
       modifier = Modifier
         .size(38.dp)
-        .clip(RoundedCornerShape(10.dp)),
+        .clip(RoundedCornerShape(11.dp)),
     )
   } else {
     Box(
       modifier = Modifier
         .size(38.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .background(SurfaceSubtle),
+        .clip(RoundedCornerShape(11.dp))
+        .background(tint.copy(alpha = 0.14f)),
       contentAlignment = Alignment.Center,
     ) {
       Text(
         text = fallback.take(1).uppercase(),
         fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        color = InkSecondary,
+        fontWeight = FontWeight.SemiBold,
+        color = tint,
       )
     }
   }
 }
 
 @Composable
-private fun BottomNavBar(
+private fun FloatingCapsuleDock(
   selectedTab: Int,
   needsSyncSetup: Boolean,
   onSelect: (Int) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Surface(
-    color = SurfaceWhite,
-    border = BorderStroke(1.dp, BorderHairline),
+    modifier = modifier
+      .shadow(elevation = 12.dp, shape = RoundedCornerShape(999.dp), ambientColor = InkEspresso.copy(alpha = 0.12f), spotColor = InkEspresso.copy(alpha = 0.14f)),
+    shape = RoundedCornerShape(999.dp),
+    color = InkEspresso,
   ) {
     Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 24.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      NavPill(
+      DockItem(
         label = "今天",
         active = selectedTab == 0,
         showDot = false,
-        modifier = Modifier.weight(1f),
         onClick = { onSelect(0) },
       )
-      NavPill(
+      DockItem(
         label = "同步",
         active = selectedTab == 1,
         showDot = needsSyncSetup,
-        modifier = Modifier.weight(1f),
         onClick = { onSelect(1) },
       )
     }
@@ -1188,30 +1380,29 @@ private fun BottomNavBar(
 }
 
 @Composable
-private fun NavPill(
+private fun DockItem(
   label: String,
   active: Boolean,
   showDot: Boolean,
-  modifier: Modifier = Modifier,
   onClick: () -> Unit,
 ) {
   Surface(
-    modifier = modifier
+    modifier = Modifier
       .clip(RoundedCornerShape(999.dp))
       .clickable { onClick() },
     shape = RoundedCornerShape(999.dp),
-    color = if (active) InkPrimary else Color.Transparent,
+    color = if (active) SurfaceIvory else Color.Transparent,
   ) {
     Row(
-      modifier = Modifier.padding(vertical = 10.dp),
-      horizontalArrangement = Arrangement.Center,
+      modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.Center,
     ) {
       Text(
         text = label,
-        fontSize = 14.5.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = if (active) SurfaceWhite else InkMuted,
+        fontSize = 14.sp,
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (active) InkEspresso else SurfaceIvory.copy(alpha = 0.68f),
       )
       if (showDot && !active) {
         Spacer(Modifier.width(6.dp))
@@ -1219,14 +1410,14 @@ private fun NavPill(
           modifier = Modifier
             .size(6.dp)
             .clip(CircleShape)
-            .background(StatusAmber),
+            .background(SandAccent),
         )
       }
     }
   }
 }
 
-private fun formatDuration(ms: Long): String {
+private fun formatDurationPlain(ms: Long): String {
   val totalMin = (ms / 60_000L).coerceAtLeast(0L)
   if (totalMin <= 0L) return "不到 1 分钟"
   val h = totalMin / 60L
@@ -1269,17 +1460,128 @@ private fun categoryLabel(cat: String): String = when (cat) {
   else -> "其他"
 }
 
+// Curated low-saturation earthy mineral palette
 private fun categoryColor(cat: String): Color = when (cat) {
-  "work" -> Color(0xFF3B63F6)
-  "study" -> Color(0xFF0EA5A4)
-  "leisure" -> Color(0xFFF45D48)
-  "social" -> Color(0xFF9B6BFF)
-  "tools" -> Color(0xFF64748B)
-  "meal" -> Color(0xFFF59E0B)
-  "exercise" -> Color(0xFF16A34A)
-  "commute" -> Color(0xFF8B6F5C)
-  "reading" -> Color(0xFF0284C7)
-  "rest" -> Color(0xFF52B788)
-  "sleep" -> Color(0xFF4F46E5)
-  else -> Color(0xFF94A3B8)
+  "work" -> Color(0xFF4A6583)
+  "study" -> Color(0xFF4E8072)
+  "leisure" -> Color(0xFFC96A4B)
+  "social" -> Color(0xFF8B6D8E)
+  "tools" -> Color(0xFF8C857B)
+  "meal" -> Color(0xFFC48B3B)
+  "exercise" -> Color(0xFF5B7C54)
+  "commute" -> Color(0xFF96735B)
+  "reading" -> Color(0xFF4C7582)
+  "rest" -> Color(0xFF6E947E)
+  "sleep" -> Color(0xFF5A5C82)
+  else -> Color(0xFFA0988E)
+}
+
+@Preview(name = "今天 · 暖砂版", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+fun TodayTabPreview() {
+  val now = 1797573600000L
+  val samplePairing = PairingConfig(
+    urls = listOf("http://192.168.5.14:7468"),
+    token = "hg_preview",
+    deviceId = "dev-9pro",
+    deviceName = "9pro",
+    platform = "android",
+    hostName = "omarchy",
+  )
+  val sampleApps = listOf(
+    AppUsageSummary("tv.danmaku.bili", "哔哩哔哩", "leisure", 52 * 60_000L, false),
+    AppUsageSummary("com.tencent.mm", "微信", "social", 28 * 60_000L, false),
+    AppUsageSummary("com.tencent.weread", "微信读书", "study", 22 * 60_000L, false),
+    AppUsageSummary("com.github.android", "GitHub", "work", 14 * 60_000L, false),
+  )
+  val sampleLife = listOf(
+    LocalLifeEntry("life-1", now - 45 * 60_000L, now - 10 * 60_000L, "exercise", "午后慢跑 5 公里", "", 540, true),
+  )
+  Scaffold(containerColor = CanvasSand) { inner ->
+    Box(modifier = Modifier.fillMaxSize().padding(inner)) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 22.dp)
+          .padding(top = 20.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+      ) {
+        TodayTab(
+          hasUsageAccess = true,
+          pairing = samplePairing,
+          lastSyncedAt = now - 5 * 60_000L,
+          syncing = false,
+          bannerMsg = null,
+          bannerIsError = false,
+          todayTotalMs = 116 * 60_000L,
+          todayApps = sampleApps,
+          todayLife = sampleLife,
+          showAllApps = false,
+          appIcon = { null },
+          onToggleShowAll = {},
+          onTapSyncPill = {},
+          onRequestUsageAccess = {},
+          onPickLifePreset = {},
+          onTapApp = {},
+          onDeleteLife = {},
+        )
+      }
+      FloatingCapsuleDock(
+        selectedTab = 0,
+        needsSyncSetup = false,
+        onSelect = {},
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+      )
+    }
+  }
+}
+
+@Preview(name = "同步与隐私 · 暖砂版", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+fun SyncTabPreview() {
+  val now = 1797573600000L
+  val samplePairing = PairingConfig(
+    urls = listOf("http://192.168.5.14:7468"),
+    token = "hg_preview",
+    deviceId = "dev-9pro",
+    deviceName = "9pro",
+    platform = "android",
+    hostName = "omarchy",
+  )
+  Scaffold(containerColor = CanvasSand) { inner ->
+    Box(modifier = Modifier.fillMaxSize().padding(inner)) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 22.dp)
+          .padding(top = 20.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+      ) {
+        SyncTab(
+          pairing = samplePairing,
+          hasUsageAccess = true,
+          lastSyncedAt = now - 5 * 60_000L,
+          lastStatus = "已同步 24 条记录",
+          syncing = false,
+          bannerMsg = null,
+          bannerIsError = false,
+          excludedPackages = setOf("com.x8bit.bitwarden", "com.eg.android.AlipayGphone"),
+          todayApps = emptyList(),
+          onSyncNow = {},
+          onScanQr = {},
+          onPasteCode = {},
+          onRestoreExcluded = {},
+          onUnpair = {},
+        )
+      }
+      FloatingCapsuleDock(
+        selectedTab = 1,
+        needsSyncSetup = false,
+        onSelect = {},
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+      )
+    }
+  }
 }

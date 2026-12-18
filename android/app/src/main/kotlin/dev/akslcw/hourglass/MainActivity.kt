@@ -16,9 +16,9 @@ class MainActivity : ComponentActivity() {
     setContent {
       MaterialTheme(
         colorScheme = lightColorScheme(
-          primary = Color(0xFF3B63F6),
-          background = Color(0xFFF6F7FB),
-          surface = Color(0xFFFFFFFF),
+          primary = Color(0xFF1C1917),
+          background = Color(0xFFF3EFE7),
+          surface = Color(0xFFFDFBF7),
         ),
       ) {
         HourglassApp()
