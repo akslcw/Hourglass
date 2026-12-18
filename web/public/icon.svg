@@ -1,11 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="4" fill="#FFFFFF"/>
-  <rect x="2" y="2" width="60" height="60" rx="2" stroke="#111111" stroke-width="2"/>
-  <rect x="16" y="10" width="32" height="5" fill="#111111"/>
-  <rect x="16" y="49" width="32" height="5" fill="#111111"/>
-  <path d="M20 15h24v4c0 6.5-6 10.8-12 13-6-2.2-12-6.5-12-13v-4Z" fill="#F3F5F8" stroke="#111111" stroke-width="2.5"/>
-  <path d="M20 49h24v-4c0-6.5-6-10.8-12-13-6 2.2-12 6.5-12 13v4Z" fill="#F3F5F8" stroke="#111111" stroke-width="2.5"/>
-  <path d="M25 21.5h14c-.9 3.2-3.7 5.6-7 7.2-3.3-1.6-6.1-4-7-7.2Z" fill="#C80010"/>
-  <path d="M23.5 46.5h17c-.9-3.8-4.2-6.8-8.5-8.5-4.3 1.7-7.6 4.7-8.5 8.5Z" fill="#C80010"/>
-  <rect x="30.8" y="33.5" width="2.4" height="3.2" fill="#C80010"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="swissBg" cx="35%" cy="22%" r="85%">
+      <stop offset="0%" stop-color="#242220"/>
+      <stop offset="100%" stop-color="#111010"/>
+    </radialGradient>
+    <linearGradient id="topPlatinum" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FAF6EF"/>
+      <stop offset="100%" stop-color="#DDD5C8"/>
+    </linearGradient>
+    <linearGradient id="botAmber" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#E89258"/>
+      <stop offset="100%" stop-color="#C45D32"/>
+    </linearGradient>
+    <radialGradient id="centerGlow" cx="50%" cy="50%" r="22%">
+      <stop offset="0%" stop-color="#F0A568" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#F0A568" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#swissBg)"/>
+  <rect width="1024" height="1024" rx="224" fill="url(#centerGlow)"/>
+  <path d="M 326 276 Q 326 256 346 256 L 678 256 Q 698 256 698 276 C 698 386 614 468 512 468 C 410 468 326 386 326 276 Z" fill="url(#topPlatinum)"/>
+  <circle cx="512" cy="512" r="20" fill="#F2AE72"/>
+  <path d="M 326 748 Q 326 768 346 768 L 678 768 Q 698 768 698 748 C 698 638 614 556 512 556 C 410 556 326 638 326 748 Z" fill="url(#botAmber)"/>
 </svg>
