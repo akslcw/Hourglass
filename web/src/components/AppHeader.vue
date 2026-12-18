@@ -13,8 +13,11 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
     <div class="header-inner">
       <RouterLink to="/" class="brand">
         <span class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M6 3h12M6 21h12M7 3v3.5c0 2.8 2.5 4.5 5 5.5 2.5-1 5-2.7 5-5.5V3M7 21v-3.5c0-2.8 2.5-4.5 5-5.5 2.5 1 5 2.7 5 5.5V21" stroke-linecap="round" stroke-linejoin="round" />
+          <svg viewBox="0 0 108 108" fill="none">
+            <rect width="108" height="108" rx="26" fill="#181615" />
+            <path d="M34.4 29.1 Q34.4 27 36.5 27 L71.5 27 Q73.6 27 73.6 29.1 C73.6 40.7 64.8 49.4 54 49.4 C43.2 49.4 34.4 40.7 34.4 29.1 Z" fill="#F4EFE6" />
+            <circle cx="54" cy="54" r="2.8" fill="#F2AE72" />
+            <path d="M34.4 78.9 Q34.4 81 36.5 81 L71.5 81 Q73.6 81 73.6 78.9 C73.6 67.3 64.8 58.6 54 58.6 C43.2 58.6 34.4 67.3 34.4 78.9 Z" fill="#D97742" />
           </svg>
         </span>
         <span class="brand-name">沙漏</span>
@@ -72,17 +75,16 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
 .brand-icon {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  border-radius: 8px;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
 .brand-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 28px;
+  height: 28px;
 }
 
 .brand-name {

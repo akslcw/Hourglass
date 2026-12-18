@@ -1,53 +1,57 @@
 :root {
   color-scheme: light dark;
 
-  /* Airy Modern Consumer App Palette (Light — Opal / Apple Screen Time feel) */
-  --bg: #f5f6f8;
-  --surface: #ffffff;
-  --surface-elevated: #ffffff;
-  --surface-subtle: #f0f2f6;
-  --surface-hover: #e7ebf2;
-  --surface-life: #f7f9fc;
-  --surface-offline: #f8f9fb;
-  --surface-drift: #fff6f5;
+  /* Warm Editorial Sand Palette (Light — unified with Android & DESIGN.md) */
+  --bg: #f3efe7;
+  --surface: #fdfbf7;
+  --surface-elevated: #fdfbf7;
+  --surface-subtle: #ede7dc;
+  --surface-hover: #e5ddd0;
+  --surface-life: #faf6ee;
+  --surface-offline: #f7f3eb;
+  --surface-drift: #fbf1ec;
 
-  /* Soft ambient hero gradient */
-  --hero-bg: linear-gradient(135deg, #ffffff 0%, #f4f7ff 55%, #f7f3ff 100%);
-  --mentor-fab-bg: linear-gradient(135deg, #1d2433 0%, #2f3b54 100%);
-  --mentor-fab-ink: #ffffff;
+  /* Soft warm hero gradient */
+  --hero-bg: linear-gradient(180deg, #fdfbf7 0%, #faf4e8 100%);
+  --mentor-fab-bg: linear-gradient(135deg, #1c1917 0%, #2d2622 100%);
+  --mentor-fab-ink: #fdfbf7;
 
-  --ink: #12161f;
-  --ink-secondary: #3b4252;
-  --ink-muted: #626b7c;
-  --ink-faint: #768092;
+  --btn-primary-bg: #1c1917;
+  --btn-primary-hover: #302a26;
+  --btn-primary-ink: #fdfbf7;
 
-  --border: rgba(18, 22, 31, 0.08);
-  --border-strong: rgba(18, 22, 31, 0.14);
-  --border-subtle: rgba(18, 22, 31, 0.05);
+  --ink: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #8c847a;
+  --ink-faint: #a39b90;
 
-  --accent: #3b63f6;
-  --accent-hover: #2950e0;
-  --accent-text: #274bdb;
-  --accent-soft: rgba(59, 99, 246, 0.1);
+  --border: rgba(28, 25, 23, 0.09);
+  --border-strong: rgba(28, 25, 23, 0.16);
+  --border-subtle: rgba(28, 25, 23, 0.05);
 
-  --ok: #16a34a;
-  --ok-text: #15803d;
-  --ok-soft: rgba(22, 163, 74, 0.12);
-  --warn: #d97706;
-  --warn-text: #b45309;
-  --warn-soft: rgba(217, 119, 6, 0.12);
-  --danger: #dc2626;
-  --danger-text: #c81e1e;
-  --danger-soft: rgba(220, 38, 38, 0.1);
+  --accent: #c46d3b;
+  --accent-hover: #ad5c2e;
+  --accent-text: #b25d2f;
+  --accent-soft: rgba(196, 109, 59, 0.12);
 
-  --shadow-card: 0 2px 12px rgba(18, 22, 31, 0.04), 0 1px 2px rgba(18, 22, 31, 0.03);
-  --shadow-float: 0 14px 36px rgba(18, 22, 31, 0.16), 0 4px 12px rgba(18, 22, 31, 0.08);
-  --shadow-menu: 0 10px 28px rgba(18, 22, 31, 0.12);
+  --ok: #437a5b;
+  --ok-text: #386a4e;
+  --ok-soft: rgba(67, 122, 91, 0.13);
+  --warn: #b77928;
+  --warn-text: #9d651d;
+  --warn-soft: rgba(183, 121, 40, 0.13);
+  --danger: #b54738;
+  --danger-text: #a23b2d;
+  --danger-soft: rgba(181, 71, 56, 0.11);
+
+  --shadow-card: 0 2px 12px rgba(28, 25, 23, 0.04), 0 1px 2px rgba(28, 25, 23, 0.03);
+  --shadow-float: 0 14px 36px rgba(28, 25, 23, 0.18), 0 4px 12px rgba(28, 25, 23, 0.09);
+  --shadow-menu: 0 10px 28px rgba(28, 25, 23, 0.12);
 
   --radius-xs: 8px;
   --radius-sm: 12px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
   --radius-pill: 999px;
 
   --font-sans: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -56,47 +60,51 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    /* Calm Deep-Slate Consumer App Dark Mode (Opal-inspired) */
-    --bg: #0c0e13;
-    --surface: #151821;
-    --surface-elevated: #1c202c;
-    --surface-subtle: #1b1f2b;
-    --surface-hover: #242938;
-    --surface-life: #171c26;
-    --surface-offline: #12151d;
-    --surface-drift: #231619;
+    /* Warm Obsidian & Amber Dark Mode (matches Swiss Minimalist Dark Icon) */
+    --bg: #121110;
+    --surface: #1b1917;
+    --surface-elevated: #23201d;
+    --surface-subtle: #26221f;
+    --surface-hover: #302b27;
+    --surface-life: #1e1c19;
+    --surface-offline: #161413;
+    --surface-drift: #251a17;
 
-    --hero-bg: linear-gradient(135deg, #171b26 0%, #161d2e 55%, #1d192b 100%);
-    --mentor-fab-bg: linear-gradient(135deg, #4c72ff 0%, #6d5dfc 100%);
-    --mentor-fab-ink: #ffffff;
+    --hero-bg: linear-gradient(180deg, #1f1c19 0%, #191614 100%);
+    --mentor-fab-bg: linear-gradient(135deg, #d97a43 0%, #c46233 100%);
+    --mentor-fab-ink: #fdfbf7;
 
-    --ink: #f3f5f9;
-    --ink-secondary: #cfd5e2;
-    --ink-muted: #98a2b3;
-    --ink-faint: #848ea0;
+    --btn-primary-bg: #f4efe6;
+    --btn-primary-hover: #e5ddd0;
+    --btn-primary-ink: #141211;
 
-    --border: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.15);
-    --border-subtle: rgba(255, 255, 255, 0.05);
+    --ink: #f4efe6;
+    --ink-secondary: #cfc7bc;
+    --ink-muted: #9a9186;
+    --ink-faint: #7d756b;
 
-    --accent: #5b7fff;
-    --accent-hover: #7090ff;
-    --accent-text: #85a2ff;
-    --accent-soft: rgba(91, 127, 255, 0.16);
+    --border: rgba(244, 239, 230, 0.08);
+    --border-strong: rgba(244, 239, 230, 0.16);
+    --border-subtle: rgba(244, 239, 230, 0.05);
 
-    --ok: #22c55e;
-    --ok-text: #4ade80;
-    --ok-soft: rgba(34, 197, 94, 0.16);
-    --warn: #f59e0b;
-    --warn-text: #fbbf24;
-    --warn-soft: rgba(245, 158, 11, 0.16);
-    --danger: #ef4444;
-    --danger-text: #f87171;
-    --danger-soft: rgba(239, 68, 68, 0.16);
+    --accent: #e08a52;
+    --accent-hover: #ec9b66;
+    --accent-text: #eaa06d;
+    --accent-soft: rgba(224, 138, 82, 0.16);
 
-    --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.28);
-    --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.55);
-    --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --ok: #5ea37a;
+    --ok-text: #7cc097;
+    --ok-soft: rgba(94, 163, 122, 0.16);
+    --warn: #d89b44;
+    --warn-text: #e8b366;
+    --warn-soft: rgba(216, 155, 68, 0.16);
+    --danger: #d46252;
+    --danger-text: #e68274;
+    --danger-soft: rgba(212, 98, 82, 0.16);
+
+    --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.3);
+    --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.58);
+    --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.48);
   }
 }
 
@@ -208,14 +216,14 @@ button:disabled {
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--btn-primary-bg);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--btn-primary-ink);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  color: #ffffff;
+  background: var(--btn-primary-hover);
+  color: var(--btn-primary-ink);
 }
 
 .btn-primary:disabled {
