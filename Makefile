@@ -35,6 +35,6 @@ install-plugin:
 	omarchy plugin validate $(HOME)/.config/omarchy/plugins/akslcw.hourglass
 
 build-android:
-	cd android && ANDROID_HOME="$${ANDROID_HOME:-$(HOME)/Android/Sdk}" mise exec java@temurin-17.0.20+101 -- ./gradlew assembleDebug --no-daemon
+	cd android && ANDROID_HOME="$${ANDROID_HOME:-$(HOME)/Android/Sdk}" mise exec java@temurin-17.0.20+101 -- ./gradlew assembleRelease --no-daemon
 	mkdir -p $(BIN_DIR)
-	cp android/app/build/outputs/apk/debug/app-debug.apk $(BIN_DIR)/hourglass-android.apk
+	cp android/app/build/outputs/apk/release/app-release.apk $(BIN_DIR)/hourglass-android.apk

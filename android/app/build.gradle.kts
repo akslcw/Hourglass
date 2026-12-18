@@ -1,7 +1,21 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
   alias(libs.plugins.compose.compiler)
+}
+
+val signingPropsFile = listOf(
+  file("${System.getProperty("user.home")}/.config/hourglass/android-signing.properties"),
+  rootProject.file("signing.properties"),
+).firstOrNull { it.exists() }
+
+val signingProps = Properties().apply {
+  if (signingPropsFile != null) {
+    FileInputStream(signingPropsFile).use { load(it) }
+  }
 }
 
 android {
@@ -12,13 +26,27 @@ android {
     applicationId = "dev.akslcw.hourglass"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = 2
+    versionName = "0.2.0"
+  }
+
+  signingConfigs {
+    if (signingPropsFile != null && signingProps.getProperty("storeFile") != null) {
+      create("release") {
+        storeFile = file(signingProps.getProperty("storeFile"))
+        storePassword = signingProps.getProperty("storePassword")
+        keyAlias = signingProps.getProperty("keyAlias")
+        keyPassword = signingProps.getProperty("keyPassword")
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
+      if (signingConfigs.findByName("release") != null) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

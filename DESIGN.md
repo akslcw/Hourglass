@@ -1,30 +1,43 @@
 ---
 name: "沙漏 Hourglass"
-description: "轻盈现代消费级日常 App 设计系统（Opal / 极简版 Apple 屏幕使用时间气质）"
+description: "暖砂纸韵 · 轻盈现代私人时间 App 设计系统（Warm Editorial Sand + Swiss Minimalist Dark Icon）"
 colors:
-  accent-blue: "#3b63f6"
-  accent-blue-deep: "#2950e0"
-  ink-primary: "#12161f"
-  ink-secondary: "#3b4252"
-  ink-muted: "#626b7c"
-  canvas-light: "#f5f6f8"
-  surface-white: "#ffffff"
-  surface-subtle: "#f0f2f6"
-  status-green: "#16a34a"
-  status-amber: "#d97706"
-  status-red: "#dc2626"
+  canvas-sand: "#f3efe7"
+  surface-ivory: "#fdfbf7"
+  surface-warm-tint: "#faf4e8"
+  surface-pill: "#ede7dc"
+  hairline-warm: "#e5ddd0"
+  ink-espresso: "#1c1917"
+  ink-stone: "#57534e"
+  ink-sand: "#8c847a"
+  sand-accent: "#c46d3b"
+  obsidian-icon: "#111010"
+  status-sage: "#437a5b"
+  status-ochre: "#b77928"
+  status-rust: "#b54738"
+  mineral-work: "#4a6583"
+  mineral-study: "#4e8072"
+  mineral-leisure: "#c96a4b"
+  mineral-social: "#8b6d8e"
+  mineral-tools: "#8c857b"
+  mineral-exercise: "#5b7c54"
+  mineral-meal: "#c48b3b"
+  mineral-commute: "#96735b"
+  mineral-reading: "#4c7582"
+  mineral-rest: "#6e947e"
+  mineral-sleep: "#5a5c82"
 typography:
   hero-metric:
     fontFamily: "\"PingFang SC\", \"Noto Sans CJK SC\", system-ui, -apple-system, sans-serif"
-    fontSize: "32px"
-    fontWeight: 800
-    lineHeight: 1.15
+    fontSize: "44px"
+    fontWeight: 600
+    lineHeight: 1.1
     letterSpacing: "-0.03em"
     fontFeature: "\"tnum\" 1"
   page-title:
     fontFamily: "\"PingFang SC\", \"Noto Sans CJK SC\", system-ui, -apple-system, sans-serif"
-    fontSize: "22px"
-    fontWeight: 800
+    fontSize: "26px"
+    fontWeight: 700
     lineHeight: 1.25
     letterSpacing: "-0.02em"
   body:
@@ -34,23 +47,22 @@ typography:
     lineHeight: 1.55
 rounded:
   sm: "12px"
-  md: "16px"
-  lg: "22px"
+  md: "18px"
+  lg: "24px"
   pill: "999px"
 spacing:
   page-max: "780px"
-  section-gap: "18px"
-  card-pad: "20px"
+  section-gap: "20px"
+  card-pad: "22px"
 components:
   button-primary:
-    backgroundColor: "{colors.accent-blue}"
-    textColor: "{colors.surface-white}"
+    backgroundColor: "{colors.ink-espresso}"
+    textColor: "{colors.surface-ivory}"
     rounded: "{rounded.pill}"
-    padding: "0 16px"
-    height: "38px"
+    height: "48px"
   hero-card:
-    backgroundColor: "{colors.surface-white}"
-    textColor: "{colors.ink-primary}"
+    backgroundColor: "{colors.surface-ivory}"
+    borderColor: "{colors.hairline-warm}"
     rounded: "{rounded.lg}"
     padding: "22px 24px"
 ---
@@ -58,10 +70,12 @@ components:
 # Design System: 沙漏 Hourglass
 
 ## Overview
-**Creative North Star: "轻盈现代私人时间 App (Airy Modern Personal App)"**
+**Creative North Star: 「暖砂纸韵 · Warm Editorial Sand」**
 
-彻底告别极客后台与三栏密密麻麻的表格面板，转向像 Opal 与 Apple 屏幕使用时间一样的消费级日常 App 体验：居中单列（`780px`）、大留白与呼吸感、柔和圆角与淡渐变主卡片、一屏只聚焦一件事。
+告别千篇一律的冷灰卡片、亮蓝按钮与极客后台表格，以「暖砂、微光、时间流逝」为品牌情绪锚点，建立跨 Android、Web PWA 与 Omarchy 顶部栏的统一轻盈消费级体验：
 
-- **主屏只留最核心的体验**：日期切换 + 今日重点大数字与圆润 24h 节律条 + 随手记一笔 + 干净时间流。所有次级操作（关联计划、改分类、隐藏标题）藏进点击展开的轻抽屉，行面上绝不堆满按钮。
-- **右下角悬浮「导师」入口**：需要复盘或对话时一键呼出浮层抽屉，平时安静退场，不侵占主屏空间。
-- **功能按页分离**：`今天`、`计划`、`趋势`、`设置` 四个独立页面各司其职，为后续演进为原生手机/桌面 App 打下一致的交互骨架。
+- **暖砂与象牙白层级**：底色 `#F3EFE7` 暖砂纸面，卡片 `#FDFBF7` 象牙白配 `#E5DDD0` 暖色细边，主按钮采用深焙炭黑 `#1C1917`，零刺眼霓虹蓝。
+- **莫兰迪矿物色板**：分类色统一采用低饱和矿物色调（赤陶、雾梅、青苔、灰蓝、赭黄），多分类并列时保持静谧和谐。
+- **表盘式数字排版**：主时长使用大小字重混排（大号半粗数字 + 轻细单位），全端启用等宽数字（`tnum`）。
+- **瑞士极简暗黑品牌徽标**：哑光曜石底 `#111010` + 象牙铂金上碗 + 赤陶下碗 + 中心微光沙粒，统一应用于 Android 自适应图标、Android 13 主题单色图标与 Web PWA 图标。
+- **克制交互原则**：主屏只保留最核心的「今日节奏 + 离屏随手记 + 干净时间流/排行」，所有次级操作（隐私屏蔽、计划关联、改分类）收入轻点抽屉或底部弹层，绝不在行面上堆满开关与按钮。
