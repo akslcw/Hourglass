@@ -26,8 +26,10 @@ run:
 install-service: build
 	install -Dm755 $(BIN_DIR)/hourglass $(HOME)/.local/bin/hourglass
 	install -Dm644 core/packaging/hourglass.service $(HOME)/.config/systemd/user/hourglass.service
+	install -Dm644 core/packaging/hourglass-digest.service $(HOME)/.config/systemd/user/hourglass-digest.service
+	install -Dm644 core/packaging/hourglass-digest.timer $(HOME)/.config/systemd/user/hourglass-digest.timer
 	systemctl --user daemon-reload
-	systemctl --user enable --now hourglass.service
+	systemctl --user enable --now hourglass.service hourglass-digest.timer
 
 install-plugin:
 	mkdir -p $(HOME)/.config/omarchy/plugins/akslcw.hourglass/i18n

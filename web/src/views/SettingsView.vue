@@ -317,6 +317,20 @@ async function removeRule(rule: Rule) {
 
       <DevicesCard />
 
+      <section class="app-card sec-card" aria-label="数据备份与导出">
+        <div class="sec-top">
+          <h2>数据备份与导出</h2>
+          <span class="muted" style="font-size: 12.5px">所有数据均保存在本机 SQLite</span>
+        </div>
+        <p class="muted" style="margin: 0; font-size: 13px; line-height: 1.55">
+          换机或重装系统前，可一键导出完整账本（含全部设备记录、阶段计划与隐私规则）。
+        </p>
+        <div class="test-row">
+          <a href="/api/export/json" download class="btn btn-soft btn-sm">导出 JSON 账本</a>
+          <a href="/api/export/sqlite" download class="btn btn-soft btn-sm">下载 SQLite 完整库</a>
+        </div>
+      </section>
+
       <section class="app-card sec-card">
         <div class="sec-top">
           <h2>隐私与分类规则</h2>

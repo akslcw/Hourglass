@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourglass nightly screen-time summary notification
+After=hourglass.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/hourglass notify-digest

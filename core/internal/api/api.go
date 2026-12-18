@@ -87,6 +87,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/assistant/test", srv.handleTestAssistant)
 
 	m.HandleFunc("GET /api/trends", srv.handleTrends)
+	m.HandleFunc("GET /api/export/json", srv.handleExportJSON)
+	m.HandleFunc("GET /api/export/sqlite", srv.handleExportSQLite)
 
 	// Sync protocol
 	hgsync.Register(m, srv.store)

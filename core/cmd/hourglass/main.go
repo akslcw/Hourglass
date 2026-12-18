@@ -54,6 +54,8 @@ func runCLI(args []string) error {
 		return cmdStatus(args[1:])
 	case "device":
 		return cmdDevice(args[1:])
+	case "notify-digest":
+		return cmdNotifyDigest(args[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("hourglass %s\n", model.Version)
 		return nil
@@ -74,6 +76,7 @@ Usage:
   hourglass pause [minutes] [--addr 127.0.0.1:7468]
   hourglass resume [--addr 127.0.0.1:7468]
   hourglass status [--addr 127.0.0.1:7468] [--json]
+  hourglass notify-digest [--addr 127.0.0.1:7468]
   hourglass device add <name> [--data <dir>] [--platform <platform>]
   hourglass version`)
 }

@@ -1,6 +1,7 @@
 package dev.akslcw.hourglass.ui
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
@@ -9,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,19 +95,78 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-// ── Warm Editorial Sand Palette ("沙漏 · 暖砂纸韵") ──
-private val CanvasSand = Color(0xFFF3EFE7)
-private val SurfaceIvory = Color(0xFFFDFBF7)
-private val SurfaceWarmTint = Color(0xFFFAF4E8)
-private val SurfacePill = Color(0xFFEDE7DC)
-private val HairlineWarm = Color(0xFFE5DDD0)
-private val InkEspresso = Color(0xFF1C1917)
-private val InkStone = Color(0xFF57534E)
-private val InkSand = Color(0xFF8C847A)
-private val SandAccent = Color(0xFFC46D3B)
-private val SageOk = Color(0xFF437A5B)
-private val OchreWarn = Color(0xFFB77928)
-private val RustDanger = Color(0xFFB54738)
+// ── Warm Editorial Sand (Light) & Warm Obsidian Amber (Dark) ──
+private data class HgColors(
+  val canvas: Color,
+  val surface: Color,
+  val surfaceWarm: Color,
+  val pill: Color,
+  val hairline: Color,
+  val inkPrimary: Color,
+  val inkSecondary: Color,
+  val inkMuted: Color,
+  val accent: Color,
+  val ok: Color,
+  val warn: Color,
+  val danger: Color,
+  val dockBg: Color,
+  val dockActiveBg: Color,
+  val dockActiveInk: Color,
+  val dockInactiveInk: Color,
+)
+
+private val LightHgColors = HgColors(
+  canvas = Color(0xFFF3EFE7),
+  surface = Color(0xFFFDFBF7),
+  surfaceWarm = Color(0xFFFAF4E8),
+  pill = Color(0xFFEDE7DC),
+  hairline = Color(0xFFE5DDD0),
+  inkPrimary = Color(0xFF1C1917),
+  inkSecondary = Color(0xFF57534E),
+  inkMuted = Color(0xFF8C847A),
+  accent = Color(0xFFC46D3B),
+  ok = Color(0xFF437A5B),
+  warn = Color(0xFFB77928),
+  danger = Color(0xFFB54738),
+  dockBg = Color(0xFF1C1917),
+  dockActiveBg = Color(0xFFFDFBF7),
+  dockActiveInk = Color(0xFF1C1917),
+  dockInactiveInk = Color(0xB3FDFBF7),
+)
+
+private val DarkHgColors = HgColors(
+  canvas = Color(0xFF121110),
+  surface = Color(0xFF1B1917),
+  surfaceWarm = Color(0xFF211E1B),
+  pill = Color(0xFF272320),
+  hairline = Color(0xFF2F2A26),
+  inkPrimary = Color(0xFFF4EFE6),
+  inkSecondary = Color(0xFFCFC7BC),
+  inkMuted = Color(0xFF968D82),
+  accent = Color(0xFFE08A52),
+  ok = Color(0xFF5EA37A),
+  warn = Color(0xFFD89B44),
+  danger = Color(0xFFD46252),
+  dockBg = Color(0xFF26221F),
+  dockActiveBg = Color(0xFFF4EFE6),
+  dockActiveInk = Color(0xFF141211),
+  dockInactiveInk = Color(0xB3F4EFE6),
+)
+
+private val LocalHgColors = staticCompositionLocalOf { LightHgColors }
+
+private val CanvasSand: Color @Composable get() = LocalHgColors.current.canvas
+private val SurfaceIvory: Color @Composable get() = LocalHgColors.current.surface
+private val SurfaceWarmTint: Color @Composable get() = LocalHgColors.current.surfaceWarm
+private val SurfacePill: Color @Composable get() = LocalHgColors.current.pill
+private val HairlineWarm: Color @Composable get() = LocalHgColors.current.hairline
+private val InkEspresso: Color @Composable get() = LocalHgColors.current.inkPrimary
+private val InkStone: Color @Composable get() = LocalHgColors.current.inkSecondary
+private val InkSand: Color @Composable get() = LocalHgColors.current.inkMuted
+private val SandAccent: Color @Composable get() = LocalHgColors.current.accent
+private val SageOk: Color @Composable get() = LocalHgColors.current.ok
+private val OchreWarn: Color @Composable get() = LocalHgColors.current.warn
+private val RustDanger: Color @Composable get() = LocalHgColors.current.danger
 
 private data class LifePreset(val category: String, val label: String, val defaultMin: Int)
 
@@ -119,6 +182,15 @@ private val LIFE_PRESETS = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HourglassApp() {
+  val dark = isSystemInDarkTheme()
+  CompositionLocalProvider(LocalHgColors provides if (dark) DarkHgColors else LightHgColors) {
+    HourglassAppContent()
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HourglassAppContent() {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val scope = rememberCoroutineScope()
@@ -1275,6 +1347,8 @@ private fun HeroDurationText(ms: Long) {
 
 @Composable
 private fun HourglassEmblem(progress: Float, modifier: Modifier = Modifier) {
+  val strokeInk = InkEspresso
+  val sandFill = SandAccent.copy(alpha = 0.42f)
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
@@ -1297,11 +1371,11 @@ private fun HourglassEmblem(progress: Float, modifier: Modifier = Modifier) {
       lineTo(padX, botY)
       close()
     }
-    drawPath(sandPath, color = SandAccent.copy(alpha = 0.38f))
+    drawPath(sandPath, color = sandFill)
 
     // Top & bottom caps
-    drawLine(InkEspresso, Offset(padX * 0.7f, topY), Offset(w - padX * 0.7f, topY), strokeWidth = stroke.width, cap = StrokeCap.Round)
-    drawLine(InkEspresso, Offset(padX * 0.7f, botY), Offset(w - padX * 0.7f, botY), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(strokeInk, Offset(padX * 0.7f, topY), Offset(w - padX * 0.7f, topY), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(strokeInk, Offset(padX * 0.7f, botY), Offset(w - padX * 0.7f, botY), strokeWidth = stroke.width, cap = StrokeCap.Round)
 
     // Hourglass outline
     val glass = Path().apply {
@@ -1313,7 +1387,7 @@ private fun HourglassEmblem(progress: Float, modifier: Modifier = Modifier) {
       lineTo(midX, midY)
       close()
     }
-    drawPath(glass, color = InkEspresso, style = stroke)
+    drawPath(glass, color = strokeInk, style = stroke)
   }
 }
 
@@ -1352,11 +1426,13 @@ private fun FloatingCapsuleDock(
   onSelect: (Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val colors = LocalHgColors.current
   Surface(
     modifier = modifier
-      .shadow(elevation = 12.dp, shape = RoundedCornerShape(999.dp), ambientColor = InkEspresso.copy(alpha = 0.12f), spotColor = InkEspresso.copy(alpha = 0.14f)),
+      .shadow(elevation = 12.dp, shape = RoundedCornerShape(999.dp), ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.22f)),
     shape = RoundedCornerShape(999.dp),
-    color = InkEspresso,
+    color = colors.dockBg,
+    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.35f)),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
@@ -1386,12 +1462,13 @@ private fun DockItem(
   showDot: Boolean,
   onClick: () -> Unit,
 ) {
+  val colors = LocalHgColors.current
   Surface(
     modifier = Modifier
       .clip(RoundedCornerShape(999.dp))
       .clickable { onClick() },
     shape = RoundedCornerShape(999.dp),
-    color = if (active) SurfaceIvory else Color.Transparent,
+    color = if (active) colors.dockActiveBg else Color.Transparent,
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
@@ -1402,7 +1479,7 @@ private fun DockItem(
         text = label,
         fontSize = 14.sp,
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (active) InkEspresso else SurfaceIvory.copy(alpha = 0.68f),
+        color = if (active) colors.dockActiveInk else colors.dockInactiveInk,
       )
       if (showDot && !active) {
         Spacer(Modifier.width(6.dp))
@@ -1410,7 +1487,7 @@ private fun DockItem(
           modifier = Modifier
             .size(6.dp)
             .clip(CircleShape)
-            .background(SandAccent),
+            .background(colors.accent),
         )
       }
     }
@@ -1479,6 +1556,21 @@ private fun categoryColor(cat: String): Color = when (cat) {
 @Preview(name = "今天 · 暖砂版", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 fun TodayTabPreview() {
+  CompositionLocalProvider(LocalHgColors provides LightHgColors) {
+    TodayTabPreviewBody()
+  }
+}
+
+@Preview(name = "今天 · 暗夜版", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun TodayTabDarkPreview() {
+  CompositionLocalProvider(LocalHgColors provides DarkHgColors) {
+    TodayTabPreviewBody()
+  }
+}
+
+@Composable
+private fun TodayTabPreviewBody() {
   val now = 1797573600000L
   val samplePairing = PairingConfig(
     urls = listOf("http://192.168.5.14:7468"),
