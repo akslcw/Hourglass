@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/akslcw/hourglass/internal/model"
+	"github.com/akslcw/hourglass/internal/privacy"
 	"github.com/akslcw/hourglass/internal/store"
 )
 
@@ -75,8 +76,15 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userRules, _ := h.store.ListRules()
+
 	accepted := 0
 	for _, ch := range req.Changes {
+		if ch.Table == "activity_spans" && ch.Row != nil {
+			if skip := applyRulesToSyncedSpan(ch.Row, userRules); skip {
+				continue
+			}
+		}
 		applied, err := h.store.ApplySyncChange(dev.ID, ch)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -87,6 +95,49 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+}
+
+func rowString(row map[string]any, key string) string {
+	v, ok := row[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// applyRulesToSyncedSpan enforces desktop privacy & custom category rules on incoming
+// remote device spans (e.g. Android). Returns true if the span should be skipped.
+func applyRulesToSyncedSpan(row map[string]any, userRules []model.Rule) bool {
+	app := rowString(row, "app")
+	label := rowString(row, "label")
+	title := rowString(row, "title")
+	matchTitle := strings.TrimSpace(label + " " + title)
+
+	switch privacy.Evaluate(app, matchTitle, userRules) {
+	case privacy.ActionSkip:
+		return true
+	case privacy.ActionAppOnly:
+		row["title"] = ""
+	}
+
+	for _, r := range userRules {
+		if r.RuleType != model.RuleCategory {
+			continue
+		}
+		if privacy.MatchRule(r, app, matchTitle) || (label != "" && privacy.MatchRule(r, label, title)) {
+			if r.Category != "" {
+				row["category"] = r.Category
+			}
+			if r.Label != "" {
+				row["label"] = r.Label
+			}
+			break
+		}
+	}
+	return false
 }
 
 func (h *handler) handlePull(w http.ResponseWriter, r *http.Request) {

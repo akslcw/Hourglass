@@ -13,6 +13,17 @@ data class PairingConfig(
   val hostName: String,
 )
 
+data class LocalLifeEntry(
+  val id: String,
+  val startedAt: Long,
+  val endedAt: Long,
+  val category: String,
+  val title: String,
+  val note: String,
+  val tzOffsetMin: Int,
+  val synced: Boolean,
+)
+
 class PrefsStore(context: Context) {
   private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -93,6 +104,65 @@ class PrefsStore(context: Context) {
     prefs.edit().putStringSet(KEY_EXCLUDED_PKGS, cur).apply()
   }
 
+  fun lifeEntries(): List<LocalLifeEntry> {
+    val raw = prefs.getString(KEY_LIFE_ENTRIES, "[]") ?: "[]"
+    val out = mutableListOf<LocalLifeEntry>()
+    runCatching {
+      val arr = JSONArray(raw)
+      for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        out.add(
+          LocalLifeEntry(
+            id = o.optString("id"),
+            startedAt = o.optLong("startedAt"),
+            endedAt = o.optLong("endedAt"),
+            category = o.optString("category", "other"),
+            title = o.optString("title"),
+            note = o.optString("note"),
+            tzOffsetMin = o.optInt("tzOffsetMin", 0),
+            synced = o.optBoolean("synced", false),
+          ),
+        )
+      }
+    }
+    return out.sortedByDescending { it.startedAt }
+  }
+
+  fun addLifeEntry(entry: LocalLifeEntry) {
+    val cutoff = System.currentTimeMillis() - 14L * 24 * 60 * 60 * 1000L
+    val list = lifeEntries().filter { it.endedAt >= cutoff }.toMutableList()
+    list.add(0, entry)
+    saveLifeEntries(list)
+  }
+
+  fun markLifeEntriesSynced(ids: Set<String>) {
+    if (ids.isEmpty()) return
+    val updated = lifeEntries().map { if (it.id in ids) it.copy(synced = true) else it }
+    saveLifeEntries(updated)
+  }
+
+  fun removeLifeEntry(id: String) {
+    saveLifeEntries(lifeEntries().filterNot { it.id == id })
+  }
+
+  private fun saveLifeEntries(list: List<LocalLifeEntry>) {
+    val arr = JSONArray()
+    for (e in list) {
+      arr.put(
+        JSONObject()
+          .put("id", e.id)
+          .put("startedAt", e.startedAt)
+          .put("endedAt", e.endedAt)
+          .put("category", e.category)
+          .put("title", e.title)
+          .put("note", e.note)
+          .put("tzOffsetMin", e.tzOffsetMin)
+          .put("synced", e.synced),
+      )
+    }
+    prefs.edit().putString(KEY_LIFE_ENTRIES, arr.toString()).apply()
+  }
+
   companion object {
     private const val PREFS_NAME = "hourglass_companion"
     private const val KEY_URLS = "urls"
@@ -105,6 +175,7 @@ class PrefsStore(context: Context) {
     private const val KEY_LAST_SYNC_STATUS = "last_sync_status"
     private const val KEY_LAST_SYNC_COUNT = "last_sync_count"
     private const val KEY_EXCLUDED_PKGS = "excluded_pkgs"
+    private const val KEY_LIFE_ENTRIES = "life_entries"
 
     val DEFAULT_EXCLUDED: Set<String> = setOf(
       "com.x8bit.bitwarden",

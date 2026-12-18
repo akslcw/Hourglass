@@ -46,6 +46,7 @@ const mentorOpen = ref(false)
 
 // Timeline filters & expansion
 const filterCategory = ref<string | null>(null)
+const filterDevice = ref<string | null>(null)
 const highlightedSegId = ref<string | null>(null)
 const showAllRows = ref(false)
 const DEFAULT_VISIBLE = 8
@@ -77,18 +78,31 @@ function toggleStructuredMode() {
   structuredMode.value = !structuredMode.value
 }
 
+const deviceFilters = computed(() => {
+  const list = timeline.value?.deviceTotals ?? []
+  if (list.length <= 1) return []
+  return list.map((d) => ({
+    id: d.deviceId,
+    label: d.deviceName || (d.platform.startsWith('android') ? 'Android' : '本机'),
+  }))
+})
+
 const filteredSegments = computed<Segment[]>(() => {
   if (!timeline.value) return []
   const list = timeline.value.segments.filter((s) => {
     if (s.kind === 'offline' && dismissedOfflineIds.has(s.id)) return false
     if (filterCategory.value && s.category !== filterCategory.value) return false
+    if (filterDevice.value) {
+      if (s.kind !== 'activity') return false
+      if ((s.deviceId ?? '') !== filterDevice.value) return false
+    }
     return true
   })
   return [...list].sort((a, b) => (isToday.value ? b.startedAt - a.startedAt : a.startedAt - b.startedAt))
 })
 
 const visibleSegments = computed(() =>
-  showAllRows.value || filterCategory.value
+  showAllRows.value || filterCategory.value || filterDevice.value
     ? filteredSegments.value
     : filteredSegments.value.slice(0, DEFAULT_VISIBLE),
 )
@@ -292,6 +306,27 @@ async function jumpToSegment(segId: string) {
 
     <!-- Clean Single-Column Timeline -->
     <section class="stream-section" aria-label="时间流">
+      <div v-if="deviceFilters.length" class="device-filter-bar" role="tablist" aria-label="按设备筛选">
+        <button
+          type="button"
+          class="dev-pill"
+          :class="{ 'is-active': filterDevice === null }"
+          @click="filterDevice = null"
+        >
+          全部设备
+        </button>
+        <button
+          v-for="d in deviceFilters"
+          :key="d.id"
+          type="button"
+          class="dev-pill"
+          :class="{ 'is-active': filterDevice === d.id }"
+          @click="filterDevice = filterDevice === d.id ? null : d.id"
+        >
+          {{ d.label }}
+        </button>
+      </div>
+
       <div v-if="loading && !timeline" class="empty-state">正在加载…</div>
 
       <div v-else-if="error && !timeline" class="app-card empty-state">
@@ -444,6 +479,38 @@ async function jumpToSegment(segId: string) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 8px;
+}
+
+.device-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.dev-pill {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.dev-pill:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.dev-pill.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
 }
 
 .stream-list {

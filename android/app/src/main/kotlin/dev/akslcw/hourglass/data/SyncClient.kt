@@ -75,35 +75,55 @@ object SyncClient {
       platform = cfg.platform,
       excludedPackages = prefs.excludedPackages(),
     )
+    val pendingLife = prefs.lifeEntries().filterNot { it.synced }
 
-    if (spans.isEmpty()) {
+    if (spans.isEmpty() && pendingLife.isEmpty()) {
       prefs.setLastSyncResult(now, "已是最新", 0)
       return@withContext SyncOutcome.Success(accepted = 0, totalSent = 0, url = activeUrl)
     }
 
+    val allChanges = mutableListOf<JSONObject>()
+    for (sp in spans) {
+      val row = JSONObject()
+        .put("id", sp.id)
+        .put("device_id", sp.deviceId)
+        .put("started_at", sp.startedAt)
+        .put("ended_at", sp.endedAt)
+        .put("app", sp.app)
+        .put("title", "")
+        .put("category", sp.category)
+        .put("label", sp.label)
+        .put("project", "")
+        .put("site", "")
+        .put("platform", sp.platform)
+        .put("task_id", "")
+        .put("open", 0)
+        .put("updated_at", sp.endedAt)
+        .put("deleted", 0)
+        .put("tz_offset_min", sp.tzOffsetMin)
+      allChanges.add(JSONObject().put("table", "activity_spans").put("row", row))
+    }
+    for (le in pendingLife) {
+      val row = JSONObject()
+        .put("id", le.id)
+        .put("device_id", cfg.deviceId)
+        .put("started_at", le.startedAt)
+        .put("ended_at", le.endedAt)
+        .put("category", le.category)
+        .put("title", le.title)
+        .put("note", le.note)
+        .put("source", "manual")
+        .put("task_id", "")
+        .put("updated_at", le.endedAt)
+        .put("deleted", 0)
+        .put("tz_offset_min", le.tzOffsetMin)
+      allChanges.add(JSONObject().put("table", "life_entries").put("row", row))
+    }
+
     var totalAccepted = 0
-    for (chunk in spans.chunked(BATCH_SIZE)) {
+    for (chunk in allChanges.chunked(BATCH_SIZE)) {
       val changes = JSONArray()
-      for (sp in chunk) {
-        val row = JSONObject()
-          .put("id", sp.id)
-          .put("device_id", sp.deviceId)
-          .put("started_at", sp.startedAt)
-          .put("ended_at", sp.endedAt)
-          .put("app", sp.app)
-          .put("title", "")
-          .put("category", sp.category)
-          .put("label", sp.label)
-          .put("project", "")
-          .put("site", "")
-          .put("platform", sp.platform)
-          .put("task_id", "")
-          .put("open", 0)
-          .put("updated_at", sp.endedAt)
-          .put("deleted", 0)
-          .put("tz_offset_min", sp.tzOffsetMin)
-        changes.put(JSONObject().put("table", "activity_spans").put("row", row))
-      }
+      chunk.forEach { changes.put(it) }
       val payload = JSONObject().put("changes", changes).toString()
 
       try {
@@ -133,8 +153,11 @@ object SyncClient {
       }
     }
 
+    if (pendingLife.isNotEmpty()) {
+      prefs.markLifeEntriesSynced(pendingLife.map { it.id }.toSet())
+    }
     val statusText = if (totalAccepted > 0) "已同步 $totalAccepted 条记录" else "已是最新"
     prefs.setLastSyncResult(now, statusText, totalAccepted)
-    SyncOutcome.Success(accepted = totalAccepted, totalSent = spans.size, url = activeUrl)
+    SyncOutcome.Success(accepted = totalAccepted, totalSent = allChanges.size, url = activeUrl)
   }
 }
