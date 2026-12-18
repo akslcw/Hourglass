@@ -374,6 +374,54 @@ func (s *Store) DeviceByTokenHash(hash string) (model.Device, error) {
 	return d, err
 }
 
+// DeviceInfo is the full device record returned by ListDevices (never includes token_hash).
+type DeviceInfo struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Platform   string `json:"platform"`
+	IsSelf     bool   `json:"isSelf"`
+	CreatedAt  int64  `json:"createdAt"`
+	LastSeenAt *int64 `json:"lastSeenAt"`
+}
+
+// ListDevices returns all devices ordered with self first.
+func (s *Store) ListDevices() ([]DeviceInfo, error) {
+	rows, err := s.db.Query(`SELECT id,name,platform,is_self,created_at,last_seen_at FROM devices ORDER BY is_self DESC, created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DeviceInfo, 0, 4)
+	for rows.Next() {
+		var d DeviceInfo
+		var selfI int
+		var lastSeen sql.NullInt64
+		if err := rows.Scan(&d.ID, &d.Name, &d.Platform, &selfI, &d.CreatedAt, &lastSeen); err != nil {
+			return nil, err
+		}
+		d.IsSelf = selfI == 1
+		if lastSeen.Valid {
+			v := lastSeen.Int64
+			d.LastSeenAt = &v
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DeleteDevice revokes and removes a paired peer device (refuses to delete self).
+func (s *Store) DeleteDevice(id string) error {
+	res, err := s.db.Exec(`DELETE FROM devices WHERE id=? AND is_self=0`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DevicePlatforms maps device id → platform for all known devices.
 func (s *Store) DevicePlatforms() map[string]string {
 	m := map[string]string{}
@@ -386,6 +434,23 @@ func (s *Store) DevicePlatforms() map[string]string {
 		var id, p string
 		if rows.Scan(&id, &p) == nil {
 			m[id] = p
+		}
+	}
+	return m
+}
+
+// DeviceNames maps device id → display name for all known devices.
+func (s *Store) DeviceNames() map[string]string {
+	m := map[string]string{}
+	rows, err := s.db.Query(`SELECT id,name FROM devices`)
+	if err != nil {
+		return m
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if rows.Scan(&id, &name) == nil {
+			m[id] = name
 		}
 	}
 	return m

@@ -97,6 +97,11 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     resume: () => r('POST', '/api/resume'),
     settings: () => r('GET', '/api/settings'),
     saveSettings: (s) => r('PUT', '/api/settings', s),
+    devices: () => r('GET', '/api/devices'),
+    createDevice: (input) => r('POST', '/api/devices', input),
+    deleteDevice: async (id) => {
+      await r('DELETE', `/api/devices/${q(id)}`)
+    },
     review: async (date) => {
       try {
         return await r('GET', `/api/assistant/review?date=${q(date)}`)

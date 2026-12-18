@@ -40,6 +40,8 @@ export interface Segment {
   title: string
   project: string
   site: string
+  deviceId?: string
+  deviceName?: string
   devicePlatform: string
   fragments: number
   taskId?: string
@@ -60,6 +62,13 @@ export interface TopItem {
   durationMs: number
 }
 
+export interface DeviceTotal {
+  deviceId: string
+  deviceName: string
+  platform: string
+  durationMs: number
+}
+
 export interface Timeline {
   date: string
   dayStartAt?: number
@@ -67,6 +76,7 @@ export interface Timeline {
   segments: Segment[]
   totals: CategoryTotal[]
   topItems: TopItem[]
+  deviceTotals?: DeviceTotal[]
   firstActiveAt: number | null
   lastActiveAt: number | null
   activeMs: number
@@ -175,12 +185,36 @@ export interface Settings {
   ai: { baseUrl: string; model: string; hasKey: boolean; sendRawTitles: boolean }
   offlineGapMinutes: number
   deviceName: string
+  lanSyncEnabled?: boolean
 }
 
 export interface SettingsUpdate {
-  ai: { baseUrl: string; model: string; sendRawTitles: boolean; apiKey?: string }
-  offlineGapMinutes: number
-  deviceName: string
+  ai?: { baseUrl: string; model: string; sendRawTitles: boolean; apiKey?: string }
+  offlineGapMinutes?: number
+  deviceName?: string
+  lanSyncEnabled?: boolean
+}
+
+export interface DeviceInfo {
+  id: string
+  name: string
+  platform: string
+  isSelf: boolean
+  createdAt: number
+  lastSeenAt: number | null
+}
+
+export interface DevicesResponse {
+  lanSyncEnabled: boolean
+  lanUrls: string[]
+  devices: DeviceInfo[]
+}
+
+export interface CreateDeviceResponse {
+  device: { id: string; name: string; platform: string }
+  token: string
+  lanUrls: string[]
+  pairingPayload: string
 }
 
 export interface Review {
@@ -250,6 +284,9 @@ export interface Api {
   resume(): Promise<Status>
   settings(): Promise<Settings>
   saveSettings(s: SettingsUpdate): Promise<Settings>
+  devices(): Promise<DevicesResponse>
+  createDevice(input: { name: string; platform: string }): Promise<CreateDeviceResponse>
+  deleteDevice(id: string): Promise<void>
   /** resolves null when no review exists yet (HTTP 404) */
   review(date: string): Promise<Review | null>
   generateReview(date: string): Promise<Review>

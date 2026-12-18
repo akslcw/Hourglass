@@ -116,6 +116,7 @@ async function applyQuickRule(ruleType: RuleType, category = '') {
           </div>
           <div class="act-sub">
             <DeviceIcon v-if="segment.devicePlatform" :platform="segment.devicePlatform" />
+            <span v-if="segment.deviceName && segment.devicePlatform.startsWith('android')" class="device-tag">{{ segment.deviceName }}</span>
             <span>{{ categoryName(segment.category) }}</span>
             <template v-if="subParts.length">
               <span>·</span>

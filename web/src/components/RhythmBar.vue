@@ -77,6 +77,12 @@ function onPickBlock(id: string) {
       <div>
         <div class="hero-caption">{{ isToday ? '今日屏幕活跃' : '当日屏幕活跃' }}</div>
         <div class="hero-number tabular">{{ formatDuration(timeline.activeMs) }}</div>
+        <div v-if="timeline.deviceTotals && timeline.deviceTotals.length > 1" class="device-split muted tabular">
+          <span v-for="(d, idx) in timeline.deviceTotals" :key="d.deviceId || idx">
+            <template v-if="idx > 0"> · </template>
+            {{ d.deviceName || (d.platform.startsWith('android') ? 'Android' : '本机') }} {{ formatDurationShort(d.durationMs) }}
+          </span>
+        </div>
       </div>
 
       <div class="hero-pills tabular">
@@ -223,6 +229,11 @@ function onPickBlock(id: string) {
   letter-spacing: -0.03em;
   line-height: 1.15;
   color: var(--ink);
+}
+
+.device-split {
+  margin-top: 5px;
+  font-size: 12.5px;
 }
 
 .hero-pills {

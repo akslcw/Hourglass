@@ -704,12 +704,15 @@ export function createMockApi(): Api {
     },
     settings: () => delay(settings),
     saveSettings: (s) => {
-      settings.ai.baseUrl = s.ai.baseUrl
-      settings.ai.model = s.ai.model
-      settings.ai.sendRawTitles = s.ai.sendRawTitles
-      if (s.ai.apiKey !== undefined) settings.ai.hasKey = s.ai.apiKey !== ''
-      settings.offlineGapMinutes = s.offlineGapMinutes
-      settings.deviceName = s.deviceName
+      if (s.ai) {
+        settings.ai.baseUrl = s.ai.baseUrl
+        settings.ai.model = s.ai.model
+        settings.ai.sendRawTitles = s.ai.sendRawTitles
+        if (s.ai.apiKey !== undefined) settings.ai.hasKey = s.ai.apiKey !== ''
+      }
+      if (s.offlineGapMinutes !== undefined) settings.offlineGapMinutes = s.offlineGapMinutes
+      if (s.deviceName !== undefined) settings.deviceName = s.deviceName
+      if (s.lanSyncEnabled !== undefined) settings.lanSyncEnabled = s.lanSyncEnabled
       return delay(settings)
     },
     review: (date) => delay(reviews.get(date) ?? null),
@@ -780,5 +783,34 @@ export function createMockApi(): Api {
       }
       return delay({ days: out })
     },
+    devices: () =>
+      delay({
+        lanSyncEnabled: !!settings.lanSyncEnabled,
+        lanUrls: ['http://192.168.1.100:7468'],
+        devices: [
+          { id: 'self', name: settings.deviceName, platform: 'linux_hyprland', isSelf: true, createdAt: Date.now() - 86400_000, lastSeenAt: Date.now() },
+        ],
+      }),
+    createDevice: (input) => {
+      const token = 'hg_mock_' + Math.random().toString(16).slice(2)
+      const id = nextId('dev')
+      settings.lanSyncEnabled = true
+      return delay({
+        device: { id, name: input.name, platform: input.platform },
+        token,
+        lanUrls: ['http://192.168.1.100:7468'],
+        pairingPayload: JSON.stringify({
+          v: 1,
+          url: 'http://192.168.1.100:7468',
+          urls: ['http://192.168.1.100:7468'],
+          token,
+          deviceId: id,
+          deviceName: input.name,
+          platform: input.platform,
+          hostName: settings.deviceName,
+        }),
+      })
+    },
+    deleteDevice: () => delay(undefined),
   }
 }

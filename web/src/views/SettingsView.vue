@@ -4,6 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import { api, errorMessage } from '../api'
 import type { AssistantTestResult, MatchField, Rule, RuleType, SettingsUpdate } from '../api/types'
 import { CATEGORIES, categoryColor, categoryName } from '../categories'
+import DevicesCard from '../components/DevicesCard.vue'
 import { useAppState } from '../composables/useAppState'
 
 const { markReachable, markUnreachable, refreshStatus, showToast } = useAppState()
@@ -151,12 +152,17 @@ async function clearSavedKey() {
 async function saveSettings() {
   saving.value = true
   try {
+    const aiPayload: NonNullable<SettingsUpdate['ai']> = {
+      baseUrl: baseUrl.value.trim(),
+      model: model.value.trim(),
+      sendRawTitles: sendRawTitles.value,
+    }
+    if (apiKeyInput.value.trim()) aiPayload.apiKey = apiKeyInput.value.trim()
     const payload: SettingsUpdate = {
-      ai: { baseUrl: baseUrl.value.trim(), model: model.value.trim(), sendRawTitles: sendRawTitles.value },
+      ai: aiPayload,
       offlineGapMinutes: Math.min(240, Math.max(5, Math.round(Number(offlineGapMinutes.value) || 25))),
       deviceName: deviceName.value.trim(),
     }
-    if (apiKeyInput.value.trim()) payload.ai.apiKey = apiKeyInput.value.trim()
     const updated = await api.saveSettings(payload)
     hasKey.value = updated.ai.hasKey
     apiKeyInput.value = ''
@@ -308,6 +314,8 @@ async function removeRule(rule: Rule) {
           <button type="submit" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中…' : '保存设置' }}</button>
         </div>
       </form>
+
+      <DevicesCard />
 
       <section class="app-card sec-card">
         <div class="sec-top">

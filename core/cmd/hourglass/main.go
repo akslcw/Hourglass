@@ -27,7 +27,10 @@ import (
 	"github.com/akslcw/hourglass/internal/tracker"
 )
 
-const defaultAddr = "127.0.0.1:7468"
+const (
+	defaultAddr       = "127.0.0.1:7468"
+	defaultListenAddr = ":7468"
+)
 
 func main() {
 	if err := runCLI(os.Args[1:]); err != nil {
@@ -77,7 +80,7 @@ Usage:
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	addr := fs.String("addr", defaultAddr, "HTTP listen address")
+	addr := fs.String("addr", defaultListenAddr, "HTTP listen address")
 	dataDir := fs.String("data", store.DefaultDataDir(), "data directory for SQLite database")
 	if err := fs.Parse(args); err != nil {
 		return err

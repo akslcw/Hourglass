@@ -49,8 +49,9 @@ export const QUICK_TAGS: { label: string; category: CategoryKey }[] = [
   { label: '吃饭', category: 'meal' },
   { label: '午休', category: 'rest' },
   { label: '运动', category: 'exercise' },
-  { label: '通勤', category: 'commute' },
+  { label: '通勤/外出', category: 'commute' },
   { label: '阅读', category: 'reading' },
+  { label: '玩手机/平板', category: 'leisure' },
   { label: '睡眠', category: 'sleep' },
   { label: '其他', category: 'other' },
 ]

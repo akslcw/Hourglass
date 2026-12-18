@@ -47,6 +47,8 @@ type Segment struct {
 	Title          string      `json:"title"`
 	Project        string      `json:"project"`
 	Site           string      `json:"site"`
+	DeviceID       string      `json:"deviceId,omitempty"`
+	DeviceName     string      `json:"deviceName,omitempty"`
 	DevicePlatform string      `json:"devicePlatform"`
 	Fragments      int         `json:"fragments"`
 	TaskID         string      `json:"taskId"`
@@ -69,6 +71,14 @@ type TopItem struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+// DeviceTotal aggregates deduplicated screen duration for one device.
+type DeviceTotal struct {
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	Platform   string `json:"platform"`
+	DurationMs int64  `json:"durationMs"`
+}
+
 // DayView matches GET /api/timeline?date=YYYY-MM-DD.
 type DayView struct {
 	Date          string          `json:"date"`
@@ -77,6 +87,7 @@ type DayView struct {
 	Segments      []Segment       `json:"segments"`
 	Totals        []CategoryTotal `json:"totals"`
 	TopItems      []TopItem       `json:"topItems"`
+	DeviceTotals  []DeviceTotal   `json:"deviceTotals"`
 	FirstActiveAt *int64          `json:"firstActiveAt"`
 	LastActiveAt  *int64          `json:"lastActiveAt"`
 	ActiveMs      int64           `json:"activeMs"`
@@ -198,7 +209,22 @@ func loadDayWithContext(
 		}
 	}
 
-	return BuildDayWithTasks(dateStr, dayStart, dayEnd, nowMs, spans, life, tasks, platforms, offlineGapMinutes), nil
+	dv := BuildDayWithTasks(dateStr, dayStart, dayEnd, nowMs, spans, life, tasks, platforms, offlineGapMinutes)
+	if names := s.DeviceNames(); len(names) > 0 {
+		for i := range dv.Segments {
+			if dv.Segments[i].DeviceID != "" {
+				if n := names[dv.Segments[i].DeviceID]; n != "" {
+					dv.Segments[i].DeviceName = n
+				}
+			}
+		}
+		for i := range dv.DeviceTotals {
+			if n := names[dv.DeviceTotals[i].DeviceID]; n != "" {
+				dv.DeviceTotals[i].DeviceName = n
+			}
+		}
+	}
+	return dv, nil
 }
 
 // LoadTrends computes TrendDay entries for the last `days` physiological days ending
@@ -463,7 +489,7 @@ func BuildDayWithTasks(
 		if n := len(actSegs); n > 0 {
 			prev := &actSegs[n-1]
 			gap := c.start - prev.EndedAt
-			if prev.Label == lbl && prev.Category == cat && prev.TaskID == tID && gap < MergeGapMs {
+			if prev.DeviceID == c.sp.DeviceID && prev.Label == lbl && prev.Category == cat && prev.TaskID == tID && gap < MergeGapMs {
 				if c.end > prev.EndedAt {
 					prev.EndedAt = c.end
 				}
@@ -495,6 +521,7 @@ func BuildDayWithTasks(
 			Title:          c.sp.Title,
 			Project:        c.sp.Project,
 			Site:           c.sp.Site,
+			DeviceID:       c.sp.DeviceID,
 			DevicePlatform: c.plat,
 			Fragments:      1,
 			TaskID:         tID,
@@ -610,20 +637,60 @@ func BuildDayWithTasks(
 		return allSegs[i].EndedAt < allSegs[j].EndedAt
 	})
 
-	// 6. Totals (activity + non-offline life), topItems (max 8), activeMs, lifeMs,
+	// 6. Totals (activity + non-offline life), topItems (max 8), activeMs (union across
+	// devices so overlapping PC+phone sessions never double-count), deviceTotals, lifeMs,
 	// and first/lastActiveAt (from non-sleep activity and non-sleep life segments).
 	catTotals := map[string]int64{}
 	type itemKey struct{ cat, label string }
 	itemTotals := map[itemKey]int64{}
-	var activeMs, lifeMs int64
+	var lifeMs int64
 	var firstActive, lastActive *int64
+
+	type interval struct{ start, end int64 }
+	unionMs := func(ivs []interval) int64 {
+		if len(ivs) == 0 {
+			return 0
+		}
+		sort.Slice(ivs, func(i, j int) bool {
+			if ivs[i].start != ivs[j].start {
+				return ivs[i].start < ivs[j].start
+			}
+			return ivs[i].end < ivs[j].end
+		})
+		var total int64
+		curStart, curEnd := ivs[0].start, ivs[0].end
+		for _, iv := range ivs[1:] {
+			if iv.start <= curEnd {
+				if iv.end > curEnd {
+					curEnd = iv.end
+				}
+			} else {
+				total += curEnd - curStart
+				curStart, curEnd = iv.start, iv.end
+			}
+		}
+		total += curEnd - curStart
+		return total
+	}
+
+	actIntervals := make([]interval, 0, len(actSegs))
+	perDeviceIntervals := map[string][]interval{}
+	perDevicePlatform := map[string]string{}
 
 	for _, seg := range covered {
 		catTotals[seg.Category] += seg.DurationMs
 		itemTotals[itemKey{seg.Category, seg.Label}] += seg.DurationMs
 		switch seg.Kind {
 		case "activity":
-			activeMs += seg.DurationMs
+			actIntervals = append(actIntervals, interval{seg.StartedAt, seg.EndedAt})
+			devKey := seg.DeviceID
+			if devKey == "" {
+				devKey = "_local"
+			}
+			perDeviceIntervals[devKey] = append(perDeviceIntervals[devKey], interval{seg.StartedAt, seg.EndedAt})
+			if perDevicePlatform[devKey] == "" {
+				perDevicePlatform[devKey] = seg.DevicePlatform
+			}
 		case "life":
 			lifeMs += seg.DurationMs
 		}
@@ -638,6 +705,31 @@ func BuildDayWithTasks(
 			}
 		}
 	}
+
+	activeMs := unionMs(actIntervals)
+
+	deviceTotals := make([]DeviceTotal, 0, len(perDeviceIntervals))
+	for devID, ivs := range perDeviceIntervals {
+		dur := unionMs(ivs)
+		if dur <= 0 {
+			continue
+		}
+		id := devID
+		if id == "_local" {
+			id = ""
+		}
+		deviceTotals = append(deviceTotals, DeviceTotal{
+			DeviceID:   id,
+			Platform:   perDevicePlatform[devID],
+			DurationMs: dur,
+		})
+	}
+	sort.Slice(deviceTotals, func(i, j int) bool {
+		if deviceTotals[i].DurationMs != deviceTotals[j].DurationMs {
+			return deviceTotals[i].DurationMs > deviceTotals[j].DurationMs
+		}
+		return deviceTotals[i].DeviceID < deviceTotals[j].DeviceID
+	})
 
 	totals := make([]CategoryTotal, 0, len(catTotals))
 	for cat, dur := range catTotals {
@@ -671,6 +763,7 @@ func BuildDayWithTasks(
 		Segments:      allSegs,
 		Totals:        totals,
 		TopItems:      topItems,
+		DeviceTotals:  deviceTotals,
 		FirstActiveAt: firstActive,
 		LastActiveAt:  lastActive,
 		ActiveMs:      activeMs,

@@ -42,13 +42,21 @@ func New(s *store.Store, tr *tracker.Tracker, asst *assistant.Service) *Server {
 }
 
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !srv.allowRequest(r) {
+		writeErr(w, http.StatusForbidden, "LAN access is disabled or restricted to sync endpoints")
+		return
+	}
 	srv.mux.ServeHTTP(w, r)
 }
 
 func (srv *Server) routes() {
 	m := srv.mux
 
+	m.HandleFunc("GET /api/ping", srv.handlePing)
 	m.HandleFunc("GET /api/status", srv.handleStatus)
+	m.HandleFunc("GET /api/devices", srv.handleListDevices)
+	m.HandleFunc("POST /api/devices", srv.handleCreateDevice)
+	m.HandleFunc("DELETE /api/devices/{id}", srv.handleDeleteDevice)
 	m.HandleFunc("GET /api/timeline", srv.handleTimeline)
 	m.HandleFunc("POST /api/timeline/bind", srv.handleBindTimeline)
 
@@ -622,6 +630,7 @@ func (srv *Server) buildSettings() map[string]any {
 		},
 		"offlineGapMinutes": cfg.OfflineGapMinutes,
 		"deviceName":        dev.Name,
+		"lanSyncEnabled":    srv.lanSyncEnabled(),
 	}
 }
 
@@ -639,6 +648,7 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		} `json:"ai"`
 		OfflineGapMinutes *int    `json:"offlineGapMinutes"`
 		DeviceName        *string `json:"deviceName"`
+		LanSyncEnabled    *bool   `json:"lanSyncEnabled"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -694,6 +704,16 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := srv.store.SetDeviceName(srv.store.SelfID, name); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if body.LanSyncEnabled != nil {
+		val := "false"
+		if *body.LanSyncEnabled {
+			val = "true"
+		}
+		if err := srv.store.SetSetting(SettingLanSyncEnabled, val); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
