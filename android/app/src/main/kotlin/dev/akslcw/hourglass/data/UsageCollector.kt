@@ -1,0 +1,214 @@
+package dev.akslcw.hourglass.data
+
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
+import java.util.Calendar
+import java.util.TimeZone
+
+data class CollectedSpan(
+  val id: String,
+  val deviceId: String,
+  val startedAt: Long,
+  val endedAt: Long,
+  val app: String,
+  val label: String,
+  val category: String,
+  val platform: String,
+  val tzOffsetMin: Int,
+)
+
+data class AppUsageSummary(
+  val packageName: String,
+  val label: String,
+  val category: String,
+  val durationMs: Long,
+  val excluded: Boolean,
+)
+
+object UsageCollector {
+  private const val MIN_SPAN_MS = 10_000L
+  private const val MERGE_GAP_MS = 30_000L
+
+  private val SYSTEM_IGNORES = setOf(
+    "android",
+    "com.android.systemui",
+    "com.android.launcher",
+    "com.android.launcher3",
+    "com.miui.home",
+    "com.huawei.android.launcher",
+    "com.oppo.launcher",
+    "com.sec.android.app.launcher",
+    "com.google.android.apps.nexuslauncher",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "dev.akslcw.hourglass",
+  )
+
+  fun hasUsageAccess(context: Context): Boolean {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+    } else {
+      @Suppress("DEPRECATION")
+      appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+    }
+    return mode == AppOpsManager.MODE_ALLOWED
+  }
+
+  /** Physiological day start at local 04:00 (matches Hourglass core DayRolloverHour = 4). */
+  fun physiologicalTodayStartMs(nowMs: Long = System.currentTimeMillis()): Long {
+    val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+    if (cal.get(Calendar.HOUR_OF_DAY) < 4) {
+      cal.add(Calendar.DAY_OF_YEAR, -1)
+    }
+    cal.set(Calendar.HOUR_OF_DAY, 4)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+  }
+
+  fun collectSpans(
+    context: Context,
+    sinceMs: Long,
+    untilMs: Long,
+    deviceId: String,
+    platform: String,
+    excludedPackages: Set<String>,
+  ): List<CollectedSpan> {
+    if (!hasUsageAccess(context) || untilMs <= sinceMs) return emptyList()
+    val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyList()
+    val events = usm.queryEvents(sinceMs, untilMs) ?: return emptyList()
+
+    val raw = mutableListOf<Triple<String, Long, Long>>()
+    var activePkg: String? = null
+    var activeStart = 0L
+    val ev = UsageEvents.Event()
+
+    fun closeActive(endTs: Long) {
+      val pkg = activePkg ?: return
+      if (endTs - activeStart >= MIN_SPAN_MS && !shouldIgnore(pkg, excludedPackages)) {
+        raw.add(Triple(pkg, activeStart, endTs))
+      }
+      activePkg = null
+      activeStart = 0L
+    }
+
+    while (events.hasNextEvent()) {
+      events.getNextEvent(ev)
+      val pkg = ev.packageName ?: continue
+      when (ev.eventType) {
+        UsageEvents.Event.ACTIVITY_RESUMED -> {
+          if (activePkg != pkg) {
+            closeActive(ev.timeStamp)
+            activePkg = pkg
+            activeStart = ev.timeStamp
+          }
+        }
+        UsageEvents.Event.ACTIVITY_PAUSED -> {
+          if (activePkg == pkg) {
+            closeActive(ev.timeStamp)
+          }
+        }
+        UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+        UsageEvents.Event.KEYGUARD_SHOWN,
+        UsageEvents.Event.DEVICE_SHUTDOWN -> {
+          closeActive(ev.timeStamp)
+        }
+      }
+    }
+    closeActive(untilMs)
+
+    if (raw.isEmpty()) return emptyList()
+
+    // Merge consecutive intervals of the same app separated by < 30s
+    val merged = mutableListOf<Triple<String, Long, Long>>()
+    for (item in raw) {
+      val last = merged.lastOrNull()
+      if (last != null && last.first == item.first && item.second - last.third <= MERGE_GAP_MS) {
+        merged[merged.lastIndex] = Triple(last.first, last.second, maxOf(last.third, item.third))
+      } else {
+        merged.add(item)
+      }
+    }
+
+    val pm = context.packageManager
+    val labelCache = mutableMapOf<String, String>()
+    val tzOffsetMin = TimeZone.getDefault().getOffset(untilMs) / 60_000
+    val devPrefix = deviceId.take(8).ifEmpty { "android" }
+
+    return merged.map { (pkg, st, en) ->
+      val label = labelCache.getOrPut(pkg) { resolveAppLabel(pm, pkg) }
+      val cat = classifyPackage(pkg, label)
+      val pkgHash = pkg.hashCode().toUInt().toString(16)
+      CollectedSpan(
+        id = "and-$devPrefix-$st-$pkgHash",
+        deviceId = deviceId,
+        startedAt = st,
+        endedAt = en,
+        app = pkg,
+        label = label,
+        category = cat,
+        platform = platform,
+        tzOffsetMin = tzOffsetMin,
+      )
+    }
+  }
+
+  fun todaySummary(context: Context, excludedPackages: Set<String>): Pair<Long, List<AppUsageSummary>> {
+    val now = System.currentTimeMillis()
+    val start = physiologicalTodayStartMs(now)
+    // Include excluded apps in the summary list (marked excluded=true) so users can toggle them back on easily.
+    val allSpans = collectSpans(context, start, now, "local", "android", emptySet())
+    val byPkg = mutableMapOf<String, MutableList<CollectedSpan>>()
+    for (sp in allSpans) {
+      byPkg.getOrPut(sp.app) { mutableListOf() }.add(sp)
+    }
+    val items = byPkg.map { (pkg, list) ->
+      val dur = list.sumOf { it.endedAt - it.startedAt }
+      val first = list.first()
+      AppUsageSummary(
+        packageName = pkg,
+        label = first.label,
+        category = first.category,
+        durationMs = dur,
+        excluded = pkg in excludedPackages,
+      )
+    }.sortedByDescending { it.durationMs }
+
+    val activeTotal = items.filterNot { it.excluded }.sumOf { it.durationMs }
+    return activeTotal to items
+  }
+
+  private fun shouldIgnore(pkg: String, excluded: Set<String>): Boolean {
+    if (pkg in SYSTEM_IGNORES || pkg in excluded) return true
+    if (pkg.contains("launcher", ignoreCase = true) || pkg.contains("inputmethod", ignoreCase = true)) return true
+    return false
+  }
+
+  private fun resolveAppLabel(pm: PackageManager, pkg: String): String {
+    return runCatching {
+      val info = pm.getApplicationInfo(pkg, 0)
+      pm.getApplicationLabel(info).toString().trim().ifEmpty { pkg }
+    }.getOrElse { pkg.substringAfterLast('.') }
+  }
+
+  private fun classifyPackage(pkg: String, label: String): String {
+    val hay = "$pkg $label".lowercase()
+    return when {
+      hay.containsAny("bili", "douyin", "tiktok", "youtube", "netflix", "iqiyi", "youku", "kuaishou", "spotify", "netease.cloudmusic", "qqmusic", "game", "genshin", "mihoyo", "steam", "twitch", "xiaohongshu", "xhs", "zhihu", "reddit") -> "leisure"
+      hay.containsAny("tencent.mm", "wechat", "微信", "tencent.mobileqq", "qq", "telegram", "discord", "whatsapp", "slack", "feishu", "lark", "dingtalk", "weibo", "twitter", "x.com", "instagram") -> "social"
+      hay.containsAny("anki", "duolingo", "kindle", "weread", "微信读书", "obsidian", "notion", "coursera", "udemy", "shanbay", "eudic", "read", "book", "pdf", "academic") -> "study"
+      hay.containsAny("termux", "github", "vscode", "mail", "gmail", "outlook", "docs", "sheets", "wps", "office", "calendar", "linear", "jira") -> "work"
+      hay.containsAny("settings", "calculator", "clock", "files", "camera", "gallery", "maps", "amap", "baidu.map", "chrome", "firefox", "browser") -> "tools"
+      else -> "other"
+    }
+  }
+
+  private fun String.containsAny(vararg needles: String): Boolean = needles.any { this.contains(it) }
+}

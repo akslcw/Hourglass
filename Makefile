@@ -1,7 +1,7 @@
 GO := mise exec -- go
 BIN_DIR := bin
 
-.PHONY: web build build-core build-windows test run install-service install-plugin
+.PHONY: web build build-core build-windows build-android test run install-service install-plugin
 
 web:
 	cd web && npm run build
@@ -33,3 +33,8 @@ install-plugin:
 	mkdir -p $(HOME)/.config/omarchy/plugins/akslcw.hourglass/i18n
 	cp -r omarchy-plugin/akslcw.hourglass/* $(HOME)/.config/omarchy/plugins/akslcw.hourglass/
 	omarchy plugin validate $(HOME)/.config/omarchy/plugins/akslcw.hourglass
+
+build-android:
+	cd android && ANDROID_HOME="$${ANDROID_HOME:-$(HOME)/Android/Sdk}" mise exec java@temurin-17.0.20+101 -- ./gradlew assembleDebug --no-daemon
+	mkdir -p $(BIN_DIR)
+	cp android/app/build/outputs/apk/debug/app-debug.apk $(BIN_DIR)/hourglass-android.apk

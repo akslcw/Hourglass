@@ -1,0 +1,140 @@
+package dev.akslcw.hourglass.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+sealed class SyncOutcome {
+  data class Success(val accepted: Int, val totalSent: Int, val url: String) : SyncOutcome()
+  data class Offline(val reason: String) : SyncOutcome()
+  data class NeedsSetup(val reason: String) : SyncOutcome()
+}
+
+object SyncClient {
+  private const val CONNECT_TIMEOUT_MS = 2500
+  private const val READ_TIMEOUT_MS = 6000
+  private const val LOOKBACK_OVERLAP_MS = 5 * 60_000L
+  private const val MAX_CATCHUP_MS = 7L * 24 * 60 * 60 * 1000L
+  private const val BATCH_SIZE = 200
+
+  suspend fun pingHost(urls: List<String>): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    var lastErr: Exception? = null
+    for (base in urls) {
+      try {
+        val conn = (URL("$base/api/ping").openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = CONNECT_TIMEOUT_MS
+          readTimeout = CONNECT_TIMEOUT_MS
+        }
+        try {
+          val code = conn.responseCode
+          if (code in 200..299) {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val host = JSONObject(body).optString("host", "电脑")
+            return@withContext Result.success(base to host)
+          }
+          lastErr = IllegalStateException("HTTP $code")
+        } finally {
+          conn.disconnect()
+        }
+      } catch (e: Exception) {
+        lastErr = e
+      }
+    }
+    Result.failure(lastErr ?: IllegalStateException("无法连接到电脑"))
+  }
+
+  suspend fun syncNow(context: Context): SyncOutcome = withContext(Dispatchers.IO) {
+    val prefs = PrefsStore(context)
+    val cfg = prefs.loadPairing() ?: return@withContext SyncOutcome.NeedsSetup("尚未配对电脑")
+    if (!UsageCollector.hasUsageAccess(context)) {
+      return@withContext SyncOutcome.NeedsSetup("请先开启「使用情况访问权限」")
+    }
+
+    val ping = pingHost(cfg.urls)
+    val activeUrl = ping.getOrNull()?.first
+      ?: return@withContext SyncOutcome.Offline("电脑未开机或不在同一局域网，已保留待同步记录")
+
+    val now = System.currentTimeMillis()
+    val prevCursor = prefs.lastSyncedAt()
+    val sinceMs = when {
+      prevCursor <= 0L -> UsageCollector.physiologicalTodayStartMs(now)
+      else -> maxOf(now - MAX_CATCHUP_MS, prevCursor - LOOKBACK_OVERLAP_MS)
+    }
+
+    val spans = UsageCollector.collectSpans(
+      context = context,
+      sinceMs = sinceMs,
+      untilMs = now,
+      deviceId = cfg.deviceId,
+      platform = cfg.platform,
+      excludedPackages = prefs.excludedPackages(),
+    )
+
+    if (spans.isEmpty()) {
+      prefs.setLastSyncResult(now, "已是最新", 0)
+      return@withContext SyncOutcome.Success(accepted = 0, totalSent = 0, url = activeUrl)
+    }
+
+    var totalAccepted = 0
+    for (chunk in spans.chunked(BATCH_SIZE)) {
+      val changes = JSONArray()
+      for (sp in chunk) {
+        val row = JSONObject()
+          .put("id", sp.id)
+          .put("device_id", sp.deviceId)
+          .put("started_at", sp.startedAt)
+          .put("ended_at", sp.endedAt)
+          .put("app", sp.app)
+          .put("title", "")
+          .put("category", sp.category)
+          .put("label", sp.label)
+          .put("project", "")
+          .put("site", "")
+          .put("platform", sp.platform)
+          .put("task_id", "")
+          .put("open", 0)
+          .put("updated_at", sp.endedAt)
+          .put("deleted", 0)
+          .put("tz_offset_min", sp.tzOffsetMin)
+        changes.put(JSONObject().put("table", "activity_spans").put("row", row))
+      }
+      val payload = JSONObject().put("changes", changes).toString()
+
+      try {
+        val conn = (URL("$activeUrl/sync/v1/push").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          doOutput = true
+          connectTimeout = CONNECT_TIMEOUT_MS
+          readTimeout = READ_TIMEOUT_MS
+          setRequestProperty("Content-Type", "application/json; charset=utf-8")
+          setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        }
+        try {
+          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+          val code = conn.responseCode
+          if (code !in 200..299) {
+            val msg = if (code == 401 || code == 403) "配对已失效或电脑关闭了局域网同步（HTTP $code）" else "同步失败（HTTP $code）"
+            prefs.setLastSyncResult(0L, msg, 0)
+            return@withContext SyncOutcome.Offline(msg)
+          }
+          val respText = conn.inputStream.bufferedReader().use { it.readText() }
+          totalAccepted += JSONObject(respText).optInt("accepted", 0)
+        } finally {
+          conn.disconnect()
+        }
+      } catch (e: Exception) {
+        return@withContext SyncOutcome.Offline("网络中断，稍后自动重试")
+      }
+    }
+
+    val statusText = if (totalAccepted > 0) "已同步 $totalAccepted 条记录" else "已是最新"
+    prefs.setLastSyncResult(now, statusText, totalAccepted)
+    SyncOutcome.Success(accepted = totalAccepted, totalSent = spans.size, url = activeUrl)
+  }
+}
