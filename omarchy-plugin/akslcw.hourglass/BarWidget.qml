@@ -31,9 +31,12 @@ BarWidget {
   property string currentLabel: ""
   property double pausedUntilMs: 0
   property string planTitle: ""
-  property double planPlannedMs: 0
-  property double planInvestedMs: 0
+  property int planDoneCount: 0
+  property int planTotalCount: 0
+  property var focusTasks: []
+  property string deviceBreakdownText: ""
   property bool actionBusy: false
+  property bool syncBusy: false
 
   // Popout host contract
   readonly property bool opened: popupOpen
@@ -58,6 +61,7 @@ BarWidget {
   readonly property string glyphPaused: "\u{f199f}"   // nf-md-timer_sand_paused
   readonly property string glyphEmpty: "\u{f06ad}"    // nf-md-timer_sand_empty
   readonly property string glyphOpen: "\u{f03cc}"     // nf-md-open_in_new
+  readonly property string glyphSync: "\u{f04e6}"     // nf-md-sync
   readonly property string glyphPauseBtn: "\u{f03e6}" // nf-md-pause_circle_outline
   readonly property string glyphPlayBtn: "\u{f040d}"  // nf-md-play_circle_outline
 
@@ -92,8 +96,8 @@ BarWidget {
     return Commons.Color.accent
   }
 
-  readonly property bool hasPlan: planTitle.length > 0 && planPlannedMs > 0
-  readonly property real planRatio: hasPlan ? Math.max(0, Math.min(1, planInvestedMs / planPlannedMs)) : 0
+  readonly property bool hasPlan: planTotalCount > 0
+  readonly property real planRatio: hasPlan ? Math.max(0, Math.min(1, planDoneCount / planTotalCount)) : 0
 
   readonly property string safeTooltip: {
     if (popupOpen) return ""
@@ -135,7 +139,7 @@ BarWidget {
   function requestJson(method, path, bodyObj, onDone) {
     var xhr = new XMLHttpRequest()
     xhr.open(method, root.apiBase + path, true)
-    xhr.timeout = 3000
+    xhr.timeout = 8000
     if (bodyObj !== null && bodyObj !== undefined) {
       xhr.setRequestHeader("Content-Type", "application/json")
     }
@@ -143,7 +147,7 @@ BarWidget {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
       if (xhr.status >= 200 && xhr.status < 300) {
         var raw = xhr.responseText || ""
-        if (raw.length > 65536) {
+        if (raw.length > 4194304) {
           if (onDone) onDone(false, null)
           return
         }
@@ -188,10 +192,21 @@ BarWidget {
         root.currentLabel = ""
       }
 
-      // Fetch today's active total only while daemon is reachable
+      // Fetch today's active total & multi-device breakdown
       requestJson("GET", "/api/timeline", null, function(tlOk, tl) {
         if (tlOk && tl && typeof tl.activeMs === "number") {
           root.activeMs = Math.max(0, tl.activeMs)
+          if (Array.isArray(tl.deviceTotals) && tl.deviceTotals.length > 0) {
+            var parts = []
+            for (var i = 0; i < tl.deviceTotals.length; i++) {
+              var d = tl.deviceTotals[i]
+              var dn = sanitizePlain(d.deviceName || (String(d.platform || "").indexOf("android") === 0 ? "Android" : "本机"), 20)
+              parts.push(dn + " " + formatDuration(d.durationMs))
+            }
+            root.deviceBreakdownText = parts.join(" · ")
+          } else {
+            root.deviceBreakdownText = ""
+          }
         }
       })
 
@@ -205,13 +220,48 @@ BarWidget {
     requestJson("GET", "/api/plan", null, function(ok, data) {
       if (!ok || !data || !data.plan) {
         root.planTitle = ""
-        root.planPlannedMs = 0
-        root.planInvestedMs = 0
+        root.planDoneCount = 0
+        root.planTotalCount = 0
+        root.focusTasks = []
         return
       }
-      root.planTitle = sanitizePlain(data.plan.name || "", 40)
-      root.planPlannedMs = Math.max(0, Number(data.todayPlannedMs) || 0)
-      root.planInvestedMs = Math.max(0, Number(data.todayInvestedMs) || 0)
+      root.planTitle = sanitizePlain(data.plan.title || i18n.t("plan.label"), 40)
+      var tasks = Array.isArray(data.tasks) ? data.tasks : []
+      var done = 0
+      var active = []
+      for (var i = 0; i < tasks.length; i++) {
+        var t = tasks[i]
+        if (t.status === "done") {
+          done++
+        } else if (active.length < 2) {
+          active.push({
+            id: String(t.id || ""),
+            title: sanitizePlain(t.title || "", 32)
+          })
+        }
+      }
+      root.planDoneCount = done
+      root.planTotalCount = tasks.length
+      root.focusTasks = active
+    })
+  }
+
+  function completeTask(taskId) {
+    if (!taskId || root.actionBusy) return
+    root.actionBusy = true
+    requestJson("PATCH", "/api/plan/tasks/" + encodeURIComponent(taskId), { status: "done" }, function() {
+      root.actionBusy = false
+      root.refreshPlan()
+    })
+  }
+
+  function triggerSync() {
+    if (!root.online || root.syncBusy) return
+    root.syncBusy = true
+    requestJson("POST", "/api/sync/now", {}, function() {
+      root.syncBusy = false
+      root.refreshCore()
+      root.refreshPlan()
     })
   }
 
@@ -350,6 +400,17 @@ BarWidget {
         }
 
         PlainText {
+          visible: root.deviceBreakdownText.length > 0
+          text: root.deviceBreakdownText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          color: Qt.alpha(Commons.Color.popups.text, 0.58)
+          wrapMode: Text.WordWrap
+          elide: Text.ElideNone
+          Layout.fillWidth: true
+        }
+
+        PlainText {
           visible: root.paused && root.pausedUntilMs > 0
           text: i18n.t("paused.until").arg(root.formatClock(root.pausedUntilMs))
           font.family: Style.font.family
@@ -405,7 +466,7 @@ BarWidget {
           }
 
           PlainText {
-            text: root.formatDuration(root.planInvestedMs) + " / " + root.formatDuration(root.planPlannedMs)
+            text: root.planDoneCount + " / " + root.planTotalCount
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             color: Qt.alpha(Commons.Color.popups.text, 0.58)
@@ -433,6 +494,37 @@ BarWidget {
             }
           }
         }
+
+        Repeater {
+          model: root.focusTasks
+          delegate: RowLayout {
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: Style.spacing.sm
+
+            Rectangle {
+              implicitWidth: Style.space(14)
+              implicitHeight: Style.space(14)
+              radius: Style.space(3)
+              color: "transparent"
+              border.color: Qt.alpha(Commons.Color.popups.text, 0.45)
+              border.width: 1
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.completeTask(modelData.id)
+              }
+            }
+
+            PlainText {
+              text: modelData.title
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              color: Qt.alpha(Commons.Color.popups.text, 0.82)
+              Layout.fillWidth: true
+            }
+          }
+        }
       }
 
       // Hairline divider before actions
@@ -455,6 +547,18 @@ BarWidget {
           foreground: Commons.Color.popups.text
           accent: Commons.Color.accent
           onClicked: root.openWebApp()
+        }
+
+        Button {
+          visible: root.online
+          Layout.fillWidth: true
+          bordered: true
+          enabled: !root.syncBusy
+          iconText: root.glyphSync
+          text: root.syncBusy ? i18n.t("action.syncing") : i18n.t("action.sync")
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          onClicked: root.triggerSync()
         }
 
         Button {
