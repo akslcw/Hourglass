@@ -28,6 +28,7 @@ type Server struct {
 	assistant    *assistant.Service
 	mux          *http.ServeMux
 	cloudMode    bool
+	headless     bool
 	webPassToken string
 	syncTrigger  func() (int, int, error)
 }
@@ -47,6 +48,22 @@ func New(s *store.Store, tr *tracker.Tracker, asst *assistant.Service) *Server {
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if srv.cloudMode {
 		p := r.URL.Path
+		if srv.headless {
+			if strings.HasPrefix(p, "/sync/") || p == "/api/ping" {
+				srv.mux.ServeHTTP(w, r)
+				return
+			}
+			if p == "/" || p == "/healthz" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":       true,
+					"service":  "hourglass-sync",
+					"headless": true,
+				})
+				return
+			}
+			writeErr(w, http.StatusNotFound, "headless sync server: web UI is disabled")
+			return
+		}
 		if strings.HasPrefix(p, "/api/") && p != "/api/ping" && !strings.HasPrefix(p, "/api/auth/") {
 			if !srv.isAuthenticatedWeb(r) {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{
@@ -100,6 +117,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("GET /api/settings", srv.handleGetSettings)
 	m.HandleFunc("PUT /api/settings", srv.handlePutSettings)
 	m.HandleFunc("POST /api/sync/now", srv.handleSyncNow)
+	m.HandleFunc("POST /api/sync/login", srv.handleLocalSyncLogin)
 
 	m.HandleFunc("GET /api/assistant/review", srv.handleGetReview)
 	m.HandleFunc("POST /api/assistant/review", srv.handlePostReview)
@@ -113,6 +131,7 @@ func (srv *Server) routes() {
 
 	// Sync protocol
 	hgsync.Register(m, srv.store)
+	m.HandleFunc("POST /sync/v1/login", srv.handleSyncLogin)
 	m.HandleFunc("GET /sync/v1/summary", srv.handleSyncSummary)
 	m.HandleFunc("POST /sync/v1/plan/tasks", srv.withSyncBearer(srv.handleCreatePlanTask))
 	m.HandleFunc("PATCH /sync/v1/plan/tasks/{id}", srv.withSyncBearer(srv.handleUpdatePlanTask))

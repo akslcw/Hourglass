@@ -135,6 +135,15 @@ class PrefsStore(context: Context) {
       .apply()
   }
 
+  fun getOrCreateStableDeviceId(): String {
+    val existing = prefs.getString("stable_device_id", null)?.trim()
+    if (!existing.isNullOrEmpty()) return existing
+    val paired = prefs.getString(KEY_DEVICE_ID, null)?.trim()
+    val chosen = if (!paired.isNullOrEmpty()) paired else java.util.UUID.randomUUID().toString()
+    prefs.edit().putString("stable_device_id", chosen).apply()
+    return chosen
+  }
+
   fun clearPairing() {
     prefs.edit()
       .remove(KEY_URLS)

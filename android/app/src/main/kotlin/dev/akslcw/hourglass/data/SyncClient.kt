@@ -22,6 +22,68 @@ object SyncClient {
   private const val MAX_CATCHUP_MS = 7L * 24 * 60 * 60 * 1000L
   private const val BATCH_SIZE = 200
 
+  suspend fun loginWithAccount(
+    context: Context,
+    serverUrl: String,
+    password: String,
+    deviceName: String,
+    platform: String,
+  ): Result<PairingConfig> = withContext(Dispatchers.IO) {
+    val base = serverUrl.trim().trimEnd('/')
+    if (!base.startsWith("http://") && !base.startsWith("https://")) {
+      return@withContext Result.failure(IllegalArgumentException("服务器地址需以 http:// 或 https:// 开头"))
+    }
+    if (password.isBlank()) {
+      return@withContext Result.failure(IllegalArgumentException("请输入同步口令"))
+    }
+    val prefs = PrefsStore(context)
+    val stableId = prefs.getOrCreateStableDeviceId()
+    val payload = JSONObject()
+      .put("password", password.trim())
+      .put("deviceId", stableId)
+      .put("deviceName", deviceName.trim().ifEmpty { android.os.Build.MODEL ?: "Android" })
+      .put("platform", platform.ifEmpty { "android" })
+      .toString()
+    try {
+      val conn = (URL("$base/sync/v1/login").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(text) }.getOrNull()
+        if (code !in 200..299) {
+          val msg = obj?.optString("error")?.takeIf { it.isNotBlank() } ?: "登录失败（HTTP $code）"
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val token = obj?.optString("token").orEmpty()
+        if (token.isEmpty()) {
+          return@withContext Result.failure(IllegalStateException("服务器未返回同步凭证"))
+        }
+        val cfg = PairingConfig(
+          urls = listOf(base),
+          token = token,
+          deviceId = obj?.optString("deviceId")?.takeIf { it.isNotBlank() } ?: stableId,
+          deviceName = obj?.optString("deviceName")?.takeIf { it.isNotBlank() } ?: deviceName,
+          platform = obj?.optString("platform")?.takeIf { it.isNotBlank() } ?: platform,
+          hostName = obj?.optString("host")?.takeIf { it.isNotBlank() } ?: "私人云同步中心",
+        )
+        prefs.savePairing(cfg)
+        Result.success(cfg)
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(IllegalStateException("无法连接服务器：${e.message ?: "网络异常"}"))
+    }
+  }
+
   suspend fun pingHost(urls: List<String>): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
     var lastErr: Exception? = null
     for (base in urls) {

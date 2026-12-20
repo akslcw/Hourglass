@@ -475,6 +475,23 @@ private fun HourglassAppContent() {
           excludedPackages = excludedPkgs,
           todayApps = todayApps,
           onSyncNow = { triggerSync() },
+          onAccountLogin = { serverUrl, password, devName, isTablet ->
+            scope.launch {
+              syncing = true
+              val plat = if (isTablet) "android_tablet" else "android"
+              val res = SyncClient.loginWithAccount(context, serverUrl, password, devName, plat)
+              syncing = false
+              res.onSuccess {
+                bannerIsError = false
+                bannerMsg = "已登录同账号云同步"
+                refreshLocal()
+                triggerSync()
+              }.onFailure { err ->
+                bannerIsError = true
+                bannerMsg = err.message ?: "登录失败"
+              }
+            }
+          },
           onScanQr = {
             showSettingsSheet = false
             launchQrScan()
@@ -1419,6 +1436,7 @@ private fun SyncTab(
   excludedPackages: Set<String>,
   todayApps: List<AppUsageSummary>,
   onSyncNow: () -> Unit,
+  onAccountLogin: (serverUrl: String, password: String, deviceName: String, isTablet: Boolean) -> Unit,
   onScanQr: () -> Unit,
   onPasteCode: () -> Unit,
   onRestoreExcluded: (String) -> Unit,
@@ -1426,13 +1444,13 @@ private fun SyncTab(
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Text(
-      text = "同步与隐私",
-      fontSize = 28.sp,
+      text = "同账号云同步与隐私",
+      fontSize = 26.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = (-0.6).sp,
       color = InkEspresso,
     )
-    Text("局域网点对点直连 · 数据不出内网", fontSize = 13.sp, color = InkSand)
+    Text("无需网页与扫码 · 输入服务器地址和口令即可三端互通", fontSize = 13.sp, color = InkSand)
   }
 
   if (bannerMsg != null) {
@@ -1462,37 +1480,86 @@ private fun SyncTab(
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       if (pairing == null) {
-        Text("连接电脑端沙漏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
+        var serverUrl by remember { mutableStateOf("http://47.120.78.130:7468") }
+        var password by remember { mutableStateOf("") }
+        var devName by remember { mutableStateOf(android.os.Build.MODEL ?: "Android") }
+        var isTablet by remember { mutableStateOf(false) }
+
+        Text("登录我的私人云服务器", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
         Text(
-          "在电脑端「设置 → 多设备同步」生成二维码，扫码后同一 Wi-Fi 自动补传。",
-          fontSize = 13.5.sp,
+          "与电脑端、平板端使用同一个服务器地址和口令登录，自动双向同步所有记录与计划。",
+          fontSize = 13.sp,
           color = InkStone,
-          lineHeight = 20.sp,
+          lineHeight = 19.sp,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Button(
-            onClick = onScanQr,
-            modifier = Modifier.weight(1f).height(48.dp),
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
-          ) {
-            Text("扫码配对", fontWeight = FontWeight.Medium)
-          }
-          Surface(
-            modifier = Modifier
-              .height(48.dp)
-              .clip(RoundedCornerShape(999.dp))
-              .clickable { onPasteCode() },
-            shape = RoundedCornerShape(999.dp),
-            color = SurfacePill,
-          ) {
-            Box(
-              modifier = Modifier.padding(horizontal = 18.dp),
-              contentAlignment = Alignment.Center,
+        OutlinedTextField(
+          value = serverUrl,
+          onValueChange = { serverUrl = it },
+          label = { Text("服务器地址") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = password,
+          onValueChange = { password = it },
+          label = { Text("同步口令") },
+          singleLine = true,
+          visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = devName,
+          onValueChange = { devName = it },
+          label = { Text("本机设备名称") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          listOf(false to "手机", true to "平板").forEach { (tab, lbl) ->
+            val sel = isTablet == tab
+            Surface(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable { isTablet = tab },
+              shape = RoundedCornerShape(999.dp),
+              color = if (sel) InkEspresso else SurfacePill,
             ) {
-              Text("粘贴配对码", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = InkEspresso)
+              Text(
+                text = lbl,
+                fontSize = 12.sp,
+                color = if (sel) SurfaceIvory else InkEspresso,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+              )
             }
           }
+        }
+        Button(
+          onClick = { onAccountLogin(serverUrl, password, devName, isTablet) },
+          enabled = !syncing && serverUrl.isNotBlank() && password.isNotBlank(),
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+          shape = RoundedCornerShape(999.dp),
+          colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
+        ) {
+          Text(if (syncing) "正在登录…" else "登录并同步", fontWeight = FontWeight.Medium)
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.Center,
+        ) {
+          Text(
+            text = "或使用扫码 / 配对码连接",
+            fontSize = 12.sp,
+            color = InkSand,
+            modifier = Modifier
+              .clickable { onScanQr() }
+              .padding(vertical = 4.dp),
+          )
         }
       } else {
         Row(
@@ -2070,6 +2137,7 @@ fun SyncTabPreview() {
           excludedPackages = setOf("com.x8bit.bitwarden", "com.eg.android.AlipayGphone"),
           todayApps = emptyList(),
           onSyncNow = {},
+          onAccountLogin = { _, _, _, _ -> },
           onScanQr = {},
           onPasteCode = {},
           onRestoreExcluded = {},

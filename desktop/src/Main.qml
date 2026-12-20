@@ -1127,16 +1127,16 @@ ApplicationWindow {
     }
 
     // ============================================================
-    // SETTINGS & CLOUD SYNC DIALOG
+    // SETTINGS & ACCOUNT CLOUD SYNC DIALOG
     // ============================================================
     Dialog {
         id: settingsDialog
         anchors.centerIn: Overlay.overlay
         modal: true
-        title: qsTr("设置与私人云同步")
+        title: qsTr("同账号云同步")
         onOpened: {
             cloudUrlField.text = backend.remoteSyncUrl
-            cloudTokField.text = ""
+            cloudPassField.text = ""
             cloudUrlField.forceActiveFocus()
         }
         background: Rectangle {
@@ -1158,10 +1158,10 @@ ApplicationWindow {
                 placeholderText: qsTr("云服务器地址（如 http://47.120.78.130:7468）")
             }
             TextField {
-                id: cloudTokField
+                id: cloudPassField
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
-                placeholderText: backend.remoteHasToken ? qsTr("已保存 Token（留空保持不变）") : qsTr("粘贴服务器生成的 hg_... Token")
+                placeholderText: backend.remoteHasToken ? qsTr("已登录账号（重输口令可刷新凭证）") : qsTr("输入你的同步口令")
             }
             Label {
                 visible: backend.remoteLastError.length > 0
@@ -1188,10 +1188,14 @@ ApplicationWindow {
                 }
                 Button {
                     id: saveCloudBtn
-                    text: qsTr("保存并同步")
+                    text: qsTr("登录并同步")
                     highlighted: true
                     onClicked: {
-                        backend.saveRemoteSync(cloudUrlField.text, cloudTokField.text)
+                        if (cloudPassField.text.trim().length > 0) {
+                            backend.loginRemoteSync(cloudUrlField.text, cloudPassField.text)
+                        } else {
+                            backend.syncNow(false)
+                        }
                         settingsDialog.close()
                     }
                     contentItem: Label {

@@ -720,3 +720,27 @@ void Backend::saveRemoteSync(const QString &url, const QString &token) {
                  }
              });
 }
+
+void Backend::loginRemoteSync(const QString &url, const QString &password) {
+    if (url.trimmed().isEmpty() || password.trimmed().isEmpty()) {
+        setStatusMessage(QStringLiteral("请填写服务器地址和同步口令"));
+        return;
+    }
+    m_syncing = true;
+    emit changed();
+    sendJson("POST", QStringLiteral("/api/sync/login"),
+             QJsonObject{{"url", url.trimmed()}, {"password", password.trimmed()}},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_syncing = false;
+                 if (ok) {
+                     const int pushed = obj.value("pushed").toInt();
+                     const int pulled = obj.value("pulled").toInt();
+                     setStatusMessage(QStringLiteral("已登录云端账号：上传 %1 条，拉取 %2 条").arg(pushed).arg(pulled));
+                     refresh();
+                 } else {
+                     setStatusMessage(QStringLiteral("登录失败：") + err);
+                     fetchSettings();
+                 }
+                 emit changed();
+             });
+}

@@ -368,6 +368,36 @@ func (s *Store) AddDevice(name, platform, tokenHash string) (model.Device, error
 	return d, err
 }
 
+// UpsertPairedDevice registers or refreshes a sync peer using its stable client device ID,
+// preventing duplicate device rows when the same device logs in again with the same account password.
+func (s *Store) UpsertPairedDevice(id, name, platform, tokenHash string) (model.Device, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || id == s.SelfID {
+		id = model.NewID()
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "Device"
+	}
+	platform = strings.TrimSpace(platform)
+	if platform == "" {
+		platform = "android"
+	}
+	now := nowMs()
+	_, err := s.db.Exec(`
+INSERT INTO devices(id, name, platform, is_self, token_hash, created_at, last_seen_at)
+VALUES(?, ?, ?, 0, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  name = excluded.name,
+  platform = excluded.platform,
+  token_hash = excluded.token_hash,
+  last_seen_at = excluded.last_seen_at
+WHERE devices.is_self = 0`,
+		id, name, platform, tokenHash, now, now,
+	)
+	return model.Device{ID: id, Name: name, Platform: platform}, err
+}
+
 // DeviceByTokenHash looks up a sync peer by its token hash.
 func (s *Store) DeviceByTokenHash(hash string) (model.Device, error) {
 	var d model.Device

@@ -22,7 +22,8 @@ func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", defaultListenAddr, "HTTP listen address (e.g. :7468)")
 	dataDir := fs.String("data", store.DefaultDataDir(), "data directory for SQLite database")
-	password := fs.String("password", os.Getenv("HOURGLASS_PASSWORD"), "web access password (or HOURGLASS_PASSWORD env)")
+	password := fs.String("password", os.Getenv("HOURGLASS_PASSWORD"), "account sync password (or HOURGLASS_PASSWORD env)")
+	enableWeb := fs.Bool("web", false, "also expose web UI (default false: headless sync server)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -52,6 +53,9 @@ func cmdServe(args []string) error {
 	asst := assistant.New(st, tr.OpenSpan)
 	handler := api.New(st, tr, asst)
 	handler.ConfigureCloud(*password)
+	if *enableWeb {
+		handler.EnableCloudWeb()
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -87,6 +87,7 @@ public:
     Q_INVOKABLE void importPlanMarkdown(const QString &text, const QString &mode);
     Q_INVOKABLE void logOfflineGap(const QString &category, const QString &title);
     Q_INVOKABLE void saveRemoteSync(const QString &url, const QString &token);
+    Q_INVOKABLE void loginRemoteSync(const QString &url, const QString &password);
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
     Q_INVOKABLE static QString formatClock(qint64 epochMs);
