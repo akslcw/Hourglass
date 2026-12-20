@@ -81,6 +81,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import dev.akslcw.hourglass.BuildConfig
+import dev.akslcw.hourglass.data.AppUpdateInfo
+import dev.akslcw.hourglass.data.AppUpdater
 import dev.akslcw.hourglass.data.AppUsageSummary
 import dev.akslcw.hourglass.data.LocalLifeEntry
 import dev.akslcw.hourglass.data.MergedAppModule
@@ -225,6 +228,9 @@ private fun HourglassAppContent() {
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
+  var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+  var downloadingUpdate by remember { mutableStateOf(false) }
+  var updateProgress by remember { mutableStateOf(0f) }
 
   val iconCache = remember { mutableMapOf<String, ImageBitmap?>() }
   fun appIcon(pkg: String): ImageBitmap? {
@@ -344,6 +350,51 @@ private fun HourglassAppContent() {
     }
   }
 
+  fun checkUpdateNow(showLatestToast: Boolean = false) {
+    if (pairing == null) return
+    scope.launch {
+      val res = AppUpdater.checkUpdate(context)
+      res.onSuccess { info ->
+        availableUpdate = info
+        if (info == null && showLatestToast) {
+          bannerIsError = false
+          bannerMsg = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+        }
+      }.onFailure { err ->
+        if (showLatestToast) {
+          bannerIsError = true
+          bannerMsg = "检查更新失败：${err.message ?: "网络异常"}"
+        }
+      }
+    }
+  }
+
+  fun startUpdateInstall(info: AppUpdateInfo) {
+    if (downloadingUpdate) return
+    scope.launch {
+      downloadingUpdate = true
+      updateProgress = 0f
+      val dl = AppUpdater.downloadApk(context, info) { p -> updateProgress = p }
+      downloadingUpdate = false
+      dl.onSuccess { file ->
+        val launchRes = AppUpdater.launchInstaller(context, file)
+        launchRes.onFailure { err ->
+          bannerIsError = true
+          bannerMsg = err.message ?: "无法启动安装器"
+        }
+      }.onFailure { err ->
+        bannerIsError = true
+        bannerMsg = err.message ?: "下载更新失败"
+      }
+    }
+  }
+
+  LaunchedEffect(pairing) {
+    if (pairing != null) {
+      checkUpdateNow(showLatestToast = false)
+    }
+  }
+
   Scaffold(containerColor = CanvasSand) { innerPadding ->
     Box(
       modifier = Modifier
@@ -358,6 +409,52 @@ private fun HourglassAppContent() {
           .padding(top = 20.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
+        availableUpdate?.let { upd ->
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = SandAccent.copy(alpha = 0.13f),
+            border = BorderStroke(1.dp, SandAccent.copy(alpha = 0.45f)),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = "发现新版本 v${upd.versionName}",
+                  fontSize = 14.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = InkEspresso,
+                )
+                if (upd.notes.isNotBlank()) {
+                  Text(
+                    text = upd.notes,
+                    fontSize = 12.sp,
+                    color = InkStone,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+              Button(
+                onClick = { startUpdateInstall(upd) },
+                enabled = !downloadingUpdate,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SandAccent, contentColor = Color.White),
+              ) {
+                Text(
+                  text = if (downloadingUpdate) "${(updateProgress * 100).toInt()}%" else "立即更新",
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Medium,
+                )
+              }
+            }
+          }
+        }
         if (selectedTab == 0) {
           TodayTab(
             hasUsageAccess = hasUsageAccess,
@@ -475,6 +572,7 @@ private fun HourglassAppContent() {
           excludedPackages = excludedPkgs,
           todayApps = todayApps,
           onSyncNow = { triggerSync() },
+          onCheckUpdate = { checkUpdateNow(showLatestToast = true) },
           onAccountLogin = { serverUrl, password, devName, isTablet ->
             scope.launch {
               syncing = true
@@ -1436,6 +1534,7 @@ private fun SyncTab(
   excludedPackages: Set<String>,
   todayApps: List<AppUsageSummary>,
   onSyncNow: () -> Unit,
+  onCheckUpdate: () -> Unit = {},
   onAccountLogin: (serverUrl: String, password: String, deviceName: String, isTablet: Boolean) -> Unit,
   onScanQr: () -> Unit,
   onPasteCode: () -> Unit,
@@ -1601,7 +1700,7 @@ private fun SyncTab(
           shape = RoundedCornerShape(999.dp),
           colors = ButtonDefaults.buttonColors(containerColor = InkEspresso, contentColor = SurfaceIvory),
         ) {
-          Text(if (syncing) "正在同步…" else "立即同步到电脑", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+          Text(if (syncing) "正在同步…" else "立即同步云端", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
 
         HorizontalDivider(color = CanvasSand)
@@ -1609,29 +1708,20 @@ private fun SyncTab(
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = "重新扫码",
+            text = "检查更新（v${BuildConfig.VERSION_NAME}）",
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,
-            color = InkStone,
+            color = SandAccent,
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .clickable { onScanQr() }
+              .clickable { onCheckUpdate() }
               .padding(horizontal = 6.dp, vertical = 6.dp),
           )
           Text(
-            text = "粘贴配对码",
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = InkStone,
-            modifier = Modifier
-              .clip(RoundedCornerShape(8.dp))
-              .clickable { onPasteCode() }
-              .padding(horizontal = 6.dp, vertical = 6.dp),
-          )
-          Text(
-            text = "解除配对",
+            text = "退出登录",
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,
             color = RustDanger,

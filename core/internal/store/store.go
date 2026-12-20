@@ -22,7 +22,8 @@ var ErrNotFound = errors.New("not found")
 
 // Store wraps the SQLite database.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	dir string
 	// SelfID is the id of this device (set by EnsureSelfDevice).
 	SelfID string
 }
@@ -182,13 +183,16 @@ func OpenFile(path string) (*Store, error) {
 	// for a personal tracker and avoids SQLITE_BUSY between our own goroutines.
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxIdleTime(0)
-	s := &Store{db: db}
+	s := &Store{db: db, dir: filepath.Dir(path)}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return s, nil
 }
+
+// DataDir returns the directory containing the SQLite database.
+func (s *Store) DataDir() string { return s.dir }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }

@@ -137,6 +137,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("PATCH /sync/v1/plan/tasks/{id}", srv.withSyncBearer(srv.handleUpdatePlanTask))
 	m.HandleFunc("DELETE /sync/v1/plan/tasks/{id}", srv.withSyncBearer(srv.handleDeletePlanTask))
 	m.HandleFunc("POST /sync/v1/plan/import", srv.withSyncBearer(srv.handleImportPlan))
+	m.HandleFunc("GET /sync/v1/android/latest", srv.handleAndroidLatest)
+	m.HandleFunc("GET /sync/v1/android/apk", srv.handleAndroidAPK)
 
 	// Unknown /api/* and /sync/* return JSON 404 instead of SPA index.html
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
