@@ -69,6 +69,17 @@ export interface DeviceTotal {
   durationMs: number
 }
 
+export interface AppSummary {
+  key: string
+  label: string
+  category: string
+  primaryApp: string
+  totalMs: number
+  sessionCount: number
+  devices: DeviceTotal[]
+  segments: Segment[]
+}
+
 export interface Timeline {
   date: string
   dayStartAt?: number
@@ -77,6 +88,7 @@ export interface Timeline {
   totals: CategoryTotal[]
   topItems: TopItem[]
   deviceTotals?: DeviceTotal[]
+  appSummaries?: AppSummary[]
   firstActiveAt: number | null
   lastActiveAt: number | null
   activeMs: number

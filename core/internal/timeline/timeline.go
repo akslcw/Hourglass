@@ -88,6 +88,7 @@ type DayView struct {
 	Totals        []CategoryTotal `json:"totals"`
 	TopItems      []TopItem       `json:"topItems"`
 	DeviceTotals  []DeviceTotal   `json:"deviceTotals"`
+	AppSummaries  []AppSummary    `json:"appSummaries"`
 	FirstActiveAt *int64          `json:"firstActiveAt"`
 	LastActiveAt  *int64          `json:"lastActiveAt"`
 	ActiveMs      int64           `json:"activeMs"`
@@ -221,6 +222,18 @@ func loadDayWithContext(
 		for i := range dv.DeviceTotals {
 			if n := names[dv.DeviceTotals[i].DeviceID]; n != "" {
 				dv.DeviceTotals[i].DeviceName = n
+			}
+		}
+		for i := range dv.AppSummaries {
+			for j := range dv.AppSummaries[i].Devices {
+				if n := names[dv.AppSummaries[i].Devices[j].DeviceID]; n != "" {
+					dv.AppSummaries[i].Devices[j].DeviceName = n
+				}
+			}
+			for j := range dv.AppSummaries[i].Segments {
+				if n := names[dv.AppSummaries[i].Segments[j].DeviceID]; n != "" {
+					dv.AppSummaries[i].Segments[j].DeviceName = n
+				}
 			}
 		}
 	}
@@ -764,6 +777,7 @@ func BuildDayWithTasks(
 		Totals:        totals,
 		TopItems:      topItems,
 		DeviceTotals:  deviceTotals,
+		AppSummaries:  buildAppSummaries(actSegs),
 		FirstActiveAt: firstActive,
 		LastActiveAt:  lastActive,
 		ActiveMs:      activeMs,

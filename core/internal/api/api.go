@@ -92,6 +92,7 @@ func (srv *Server) routes() {
 
 	// Sync protocol
 	hgsync.Register(m, srv.store)
+	m.HandleFunc("GET /sync/v1/summary", srv.handleSyncSummary)
 
 	// Unknown /api/* and /sync/* return JSON 404 instead of SPA index.html
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

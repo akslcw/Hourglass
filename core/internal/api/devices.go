@@ -10,9 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	"time"
+
+	"github.com/akslcw/hourglass/internal/assistant"
 	"github.com/akslcw/hourglass/internal/model"
 	"github.com/akslcw/hourglass/internal/store"
 	hgsync "github.com/akslcw/hourglass/internal/sync"
+	"github.com/akslcw/hourglass/internal/timeline"
 )
 
 const SettingLanSyncEnabled = "lan_sync_enabled"
@@ -255,4 +259,40 @@ func (srv *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleSyncSummary serves the merged multi-device DayView + PlanView to authenticated
+// paired devices (Android phone/tablet) over LAN/Tailscale using Bearer hg_... tokens.
+func (srv *Server) handleSyncSummary(w http.ResponseWriter, r *http.Request) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(auth, "Bearer ") {
+		writeErr(w, http.StatusUnauthorized, "missing bearer token")
+		return
+	}
+	tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	if tok == "" {
+		writeErr(w, http.StatusUnauthorized, "missing bearer token")
+		return
+	}
+	if _, err := srv.store.DeviceByTokenHash(hgsync.HashToken(tok)); err != nil {
+		writeErr(w, http.StatusUnauthorized, "invalid bearer token")
+		return
+	}
+
+	now := time.Now()
+	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
+	if dateStr == "" {
+		dateStr = model.PhysiologicalDate(now)
+	}
+	cfg := assistant.LoadConfig(srv.store)
+	dv, err := timeline.LoadDay(srv.store, dateStr, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pv, _ := timeline.LoadPlan(srv.store, dateStr, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"timeline": dv,
+		"plan":     pv,
+	})
 }

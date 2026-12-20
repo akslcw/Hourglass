@@ -78,6 +78,7 @@ object SyncClient {
     val pendingLife = prefs.lifeEntries().filterNot { it.synced }
 
     if (spans.isEmpty() && pendingLife.isEmpty()) {
+      pullMergedSummary(activeUrl, cfg.token, prefs, now)
       prefs.setLastSyncResult(now, "已是最新", 0)
       return@withContext SyncOutcome.Success(accepted = 0, totalSent = 0, url = activeUrl)
     }
@@ -156,8 +157,30 @@ object SyncClient {
     if (pendingLife.isNotEmpty()) {
       prefs.markLifeEntriesSynced(pendingLife.map { it.id }.toSet())
     }
+    pullMergedSummary(activeUrl, cfg.token, prefs, now)
     val statusText = if (totalAccepted > 0) "已同步 $totalAccepted 条记录" else "已是最新"
     prefs.setLastSyncResult(now, statusText, totalAccepted)
     SyncOutcome.Success(accepted = totalAccepted, totalSent = allChanges.size, url = activeUrl)
+  }
+
+  private fun pullMergedSummary(activeUrl: String, token: String, prefs: PrefsStore, nowMs: Long) {
+    runCatching {
+      val conn = (URL("$activeUrl/sync/v1/summary").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Authorization", "Bearer $token")
+      }
+      try {
+        if (conn.responseCode in 200..299) {
+          val body = conn.inputStream.bufferedReader().use { it.readText() }
+          if (body.length in 10..512_000) {
+            prefs.saveMergedSummary(body, nowMs)
+          }
+        }
+      } finally {
+        conn.disconnect()
+      }
+    }
   }
 }

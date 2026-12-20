@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +83,11 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.akslcw.hourglass.data.AppUsageSummary
 import dev.akslcw.hourglass.data.LocalLifeEntry
+import dev.akslcw.hourglass.data.MergedAppModule
+import dev.akslcw.hourglass.data.MergedCategoryTotal
+import dev.akslcw.hourglass.data.MergedDeviceTotal
+import dev.akslcw.hourglass.data.MergedSession
+import dev.akslcw.hourglass.data.MergedSummary
 import dev.akslcw.hourglass.data.PairingConfig
 import dev.akslcw.hourglass.data.PrefsStore
 import dev.akslcw.hourglass.data.SyncClient
@@ -203,6 +209,9 @@ private fun HourglassAppContent() {
   var lastStatus by remember { mutableStateOf(prefs.lastSyncStatus()) }
   var todayTotalMs by remember { mutableLongStateOf(0L) }
   var todayApps by remember { mutableStateOf<List<AppUsageSummary>>(emptyList()) }
+  var localModules by remember { mutableStateOf<List<MergedAppModule>>(emptyList()) }
+  var mergedSummary by remember { mutableStateOf<MergedSummary?>(prefs.loadMergedSummary()) }
+  var scopeAllDevices by remember { mutableStateOf(true) }
   var todayLife by remember { mutableStateOf<List<LocalLifeEntry>>(emptyList()) }
   var excludedPkgs by remember { mutableStateOf(prefs.excludedPackages()) }
   var syncing by remember { mutableStateOf(false) }
@@ -211,11 +220,12 @@ private fun HourglassAppContent() {
 
   var showManualDialog by remember { mutableStateOf(false) }
   var showAllApps by remember { mutableStateOf(false) }
-  var selectedAppForSheet by remember { mutableStateOf<AppUsageSummary?>(null) }
+  var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
 
   val iconCache = remember { mutableMapOf<String, ImageBitmap?>() }
   fun appIcon(pkg: String): ImageBitmap? {
+    if (pkg.isBlank() || !pkg.contains('.')) return null
     return iconCache.getOrPut(pkg) {
       runCatching {
         context.packageManager.getApplicationIcon(pkg).toBitmap(width = 96, height = 96).asImageBitmap()
@@ -229,15 +239,18 @@ private fun HourglassAppContent() {
     lastSyncedAt = prefs.lastSyncedAt()
     lastStatus = prefs.lastSyncStatus()
     excludedPkgs = prefs.excludedPackages()
+    mergedSummary = prefs.loadMergedSummary()
     val dayStart = UsageCollector.physiologicalTodayStartMs()
     todayLife = prefs.lifeEntries().filter { it.endedAt >= dayStart }
     if (hasUsageAccess) {
       val (total, apps) = UsageCollector.todaySummary(context, excludedPkgs)
       todayTotalMs = total
       todayApps = apps
+      localModules = UsageCollector.todayLocalModules(context, excludedPkgs, pairing?.deviceName ?: "本机").second
     } else {
       todayTotalMs = 0L
       todayApps = emptyList()
+      localModules = emptyList()
     }
   }
 
@@ -335,10 +348,13 @@ private fun HourglassAppContent() {
             bannerMsg = bannerMsg,
             bannerIsError = bannerIsError,
             todayTotalMs = todayTotalMs,
-            todayApps = todayApps,
+            localModules = localModules,
+            mergedSummary = mergedSummary,
+            scopeAllDevices = scopeAllDevices && mergedSummary != null,
             todayLife = todayLife,
             showAllApps = showAllApps,
             appIcon = ::appIcon,
+            onToggleScope = { scopeAllDevices = it },
             onToggleShowAll = { showAllApps = !showAllApps },
             onTapSyncPill = {
               if (pairing == null) selectedTab = 1 else triggerSync()
@@ -349,7 +365,7 @@ private fun HourglassAppContent() {
               )
             },
             onPickLifePreset = { selectedLifePreset = it },
-            onTapApp = { selectedAppForSheet = it },
+            onTapModule = { selectedModuleForSheet = it },
             onDeleteLife = { entry ->
               prefs.removeLifeEntry(entry.id)
               refreshLocal()
@@ -512,58 +528,192 @@ private fun HourglassAppContent() {
     }
   }
 
-  // Bottom Sheet: App Privacy Action
-  selectedAppForSheet?.let { app ->
+  // Bottom Sheet: Module Detail + 24h Timeline + Session Breakdown + Privacy Toggle
+  selectedModuleForSheet?.let { mod ->
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dayStart = mergedSummary?.dayStartAt?.takeIf { it > 0L } ?: UsageCollector.physiologicalTodayStartMs()
+    val dayEnd = mergedSummary?.dayEndAt?.takeIf { it > dayStart } ?: (dayStart + 24L * 3_600_000L)
+    val activeDayTotal = if (scopeAllDevices && mergedSummary != null) mergedSummary!!.activeMs else todayTotalMs
+    val sharePct = if (activeDayTotal > 0L) ((mod.totalMs * 100L) / activeDayTotal).coerceIn(0L, 100L) else 0L
+    val catColor = categoryColor(mod.category)
+    val canBlockAndroidPkg = mod.primaryApp.contains('.')
+    val isExcluded = canBlockAndroidPkg && (mod.primaryApp in excludedPkgs)
+    val sessionsDesc = remember(mod) { mod.sessions.sortedByDescending { it.startedAt } }
+
     ModalBottomSheet(
-      onDismissRequest = { selectedAppForSheet = null },
+      onDismissRequest = { selectedModuleForSheet = null },
       sheetState = sheetState,
       containerColor = SurfaceIvory,
     ) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
           .padding(horizontal = 24.dp)
           .padding(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
+        // 1. Detail Overview
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          AppIconBox(icon = appIcon(app.packageName), fallback = app.label, tint = categoryColor(app.category))
-          Column {
-            Text(app.label, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
+          AppIconBox(icon = appIcon(mod.primaryApp), fallback = mod.label, tint = catColor)
+          Column(modifier = Modifier.weight(1f)) {
+            Text(mod.label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
             Text(
-              "${categoryLabel(app.category)} · 今日 ${formatDurationPlain(app.durationMs)}",
-              fontSize = 13.sp,
+              "${categoryLabel(mod.category)} · 共 ${mod.sessionCount} 段 · 占今日 ${sharePct}%",
+              fontSize = 12.5.sp,
               color = InkSand,
             )
           }
+          Text(
+            text = formatDurationShort(mod.totalMs),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = InkEspresso,
+          )
         }
 
-        Button(
-          onClick = {
-            prefs.toggleExcludedPackage(app.packageName)
-            selectedAppForSheet = null
-            refreshLocal()
-            bannerIsError = false
-            bannerMsg = if (app.excluded) "已恢复同步「${app.label}」" else "已屏蔽「${app.label}」"
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp),
-          shape = RoundedCornerShape(999.dp),
-          colors = ButtonDefaults.buttonColors(
-            containerColor = if (app.excluded) InkEspresso else SurfacePill,
-            contentColor = if (app.excluded) SurfaceIvory else RustDanger,
-          ),
-        ) {
-          Text(
-            text = if (app.excluded) "恢复上传到电脑" else "不上传此应用到电脑",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-          )
+        // Per-device breakdown chips
+        if (mod.devices.isNotEmpty()) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            mod.devices.forEach { d ->
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = SurfacePill,
+              ) {
+                Text(
+                  text = "${d.deviceName.ifEmpty { if (d.platform.startsWith("android")) "Android" else "电脑" }} ${formatDurationShort(d.durationMs)}",
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Medium,
+                  color = InkStone,
+                )
+              }
+            }
+          }
+        }
+
+        // 2. Module 24h Distribution Timeline
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("今日分布时间轴", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = InkSand)
+          val trackBg = SurfacePill
+          Canvas(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(12.dp)
+              .clip(RoundedCornerShape(999.dp))
+              .background(trackBg),
+          ) {
+            val span = (dayEnd - dayStart).coerceAtLeast(1L).toFloat()
+            mod.sessions.forEach { s ->
+              val l = ((s.startedAt - dayStart).toFloat() / span).coerceIn(0f, 1f) * size.width
+              val r = ((s.endedAt - dayStart).toFloat() / span).coerceIn(0f, 1f) * size.width
+              val w = (r - l).coerceAtLeast(3.dp.toPx())
+              drawRoundRect(
+                color = catColor,
+                topLeft = Offset(l, 0f),
+                size = androidx.compose.ui.geometry.Size(w, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            listOf("04:00", "10:00", "16:00", "22:00", "04:00").forEach { tick ->
+              Text(tick, fontSize = 11.sp, color = InkSand)
+            }
+          }
+        }
+
+        // 3. Session Breakdown List
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("使用明细（${sessionsDesc.size} 条）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = InkSand)
+          Surface(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = 240.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = CanvasSand,
+            border = BorderStroke(1.dp, HairlineWarm),
+          ) {
+            Column(
+              modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            ) {
+              sessionsDesc.forEachIndexed { idx, s ->
+                if (idx > 0) HorizontalDivider(color = HairlineWarm)
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = "${formatClock(s.startedAt)} – ${formatClock(s.endedAt)}" +
+                        if (s.deviceName.isNotEmpty()) " · ${s.deviceName}" else "",
+                      fontSize = 13.5.sp,
+                      fontWeight = FontWeight.Medium,
+                      color = InkEspresso,
+                    )
+                    val detailSub = s.project.ifEmpty { s.site.ifEmpty { s.title } }
+                    if (detailSub.isNotEmpty()) {
+                      Text(
+                        text = detailSub,
+                        fontSize = 12.sp,
+                        color = InkSand,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                  Text(
+                    text = formatDurationShort(s.durationMs),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = InkStone,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        if (canBlockAndroidPkg) {
+          Button(
+            onClick = {
+              prefs.toggleExcludedPackage(mod.primaryApp)
+              selectedModuleForSheet = null
+              refreshLocal()
+              bannerIsError = false
+              bannerMsg = if (isExcluded) "已恢复同步「${mod.label}」" else "已屏蔽「${mod.label}」"
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp),
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = if (isExcluded) InkEspresso else SurfacePill,
+              contentColor = if (isExcluded) SurfaceIvory else RustDanger,
+            ),
+          ) {
+            Text(
+              text = if (isExcluded) "恢复上传到电脑" else "不上传此应用到电脑",
+              fontSize = 14.5.sp,
+              fontWeight = FontWeight.Medium,
+            )
+          }
         }
       }
     }
@@ -613,15 +763,18 @@ private fun TodayTab(
   bannerMsg: String?,
   bannerIsError: Boolean,
   todayTotalMs: Long,
-  todayApps: List<AppUsageSummary>,
+  localModules: List<MergedAppModule>,
+  mergedSummary: MergedSummary?,
+  scopeAllDevices: Boolean,
   todayLife: List<LocalLifeEntry>,
   showAllApps: Boolean,
   appIcon: (String) -> ImageBitmap?,
+  onToggleScope: (Boolean) -> Unit,
   onToggleShowAll: () -> Unit,
   onTapSyncPill: () -> Unit,
   onRequestUsageAccess: () -> Unit,
   onPickLifePreset: (LifePreset) -> Unit,
-  onTapApp: (AppUsageSummary) -> Unit,
+  onTapModule: (MergedAppModule) -> Unit,
   onDeleteLife: (LocalLifeEntry) -> Unit,
 ) {
   val dateLabel = remember {
@@ -730,16 +883,25 @@ private fun TodayTab(
     return
   }
 
-  val activeApps = remember(todayApps) { todayApps.filterNot { it.excluded } }
-  val catBreakdown = remember(activeApps) {
-    activeApps
-      .groupBy { it.category }
-      .mapValues { (_, list) -> list.sumOf { it.durationMs } }
-      .entries
-      .sortedByDescending { it.value }
+  val displayTotalMs = if (scopeAllDevices && mergedSummary != null) mergedSummary.activeMs else todayTotalMs
+  val displayModules = if (scopeAllDevices && mergedSummary != null) mergedSummary.appModules else localModules
+  val catBreakdown: List<Pair<String, Long>> = remember(scopeAllDevices, mergedSummary, localModules) {
+    if (scopeAllDevices && mergedSummary != null && mergedSummary.categoryTotals.isNotEmpty()) {
+      mergedSummary.categoryTotals
+        .filter { it.durationMs > 0L }
+        .sortedByDescending { it.durationMs }
+        .map { it.category to it.durationMs }
+    } else {
+      localModules
+        .groupBy { it.category }
+        .mapValues { (_, list) -> list.sumOf { it.totalMs } }
+        .entries
+        .sortedByDescending { it.value }
+        .map { it.key to it.value }
+    }
   }
 
-  // 1. Warm Editorial Hero Card with Custom Hourglass Emblem & Mixed-Weight Numerals
+  // 1. Warm Editorial Hero Card with Custom Hourglass Emblem, Scope Toggle & Per-Device Split
   Surface(
     modifier = Modifier.fillMaxWidth(),
     shape = RoundedCornerShape(26.dp),
@@ -754,7 +916,7 @@ private fun TodayTab(
           ),
         )
         .padding(horizontal = 24.dp, vertical = 22.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -762,18 +924,60 @@ private fun TodayTab(
         verticalAlignment = Alignment.Top,
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(
-            text = "今日屏幕流逝",
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = InkSand,
-            letterSpacing = 0.4.sp,
-          )
-          HeroDurationText(ms = todayTotalMs)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = if (scopeAllDevices && mergedSummary != null) "全设备屏幕流逝" else "本机屏幕流逝",
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Medium,
+              color = InkSand,
+              letterSpacing = 0.4.sp,
+            )
+            if (mergedSummary != null) {
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = SurfacePill,
+              ) {
+                Row(modifier = Modifier.padding(2.dp)) {
+                  listOf(true to "全设备", false to "本机").forEach { (isAll, label) ->
+                    val active = scopeAllDevices == isAll
+                    Surface(
+                      modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onToggleScope(isAll) },
+                      shape = RoundedCornerShape(999.dp),
+                      color = if (active) SurfaceIvory else Color.Transparent,
+                    ) {
+                      Text(
+                        text = label,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) InkEspresso else InkSand,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+          HeroDurationText(ms = displayTotalMs)
+          if (scopeAllDevices && mergedSummary != null && mergedSummary.deviceTotals.size > 1) {
+            Text(
+              text = mergedSummary.deviceTotals.joinToString(" · ") { d ->
+                val name = d.deviceName.ifEmpty { if (d.platform.startsWith("android")) "Android" else "电脑" }
+                "$name ${formatDurationShort(d.durationMs)}"
+              },
+              fontSize = 12.sp,
+              color = InkSand,
+            )
+          }
         }
 
         // Minimalist geometric hourglass emblem (sand level reflects share of a 6h reference day)
-        val sandProgress = (todayTotalMs.toFloat() / (6f * 3_600_000f)).coerceIn(0.12f, 0.92f)
+        val sandProgress = (displayTotalMs.toFloat() / (6f * 3_600_000f)).coerceIn(0.12f, 0.92f)
         Box(
           modifier = Modifier
             .size(46.dp)
@@ -785,7 +989,7 @@ private fun TodayTab(
         }
       }
 
-      if (todayTotalMs > 0L && catBreakdown.isNotEmpty()) {
+      if (displayTotalMs > 0L && catBreakdown.isNotEmpty()) {
         // Refined 7dp segmented mineral bar
         Row(
           modifier = Modifier
@@ -796,7 +1000,7 @@ private fun TodayTab(
           horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           catBreakdown.forEach { (cat, dur) ->
-            val weight = (dur.toFloat() / todayTotalMs.toFloat()).coerceAtLeast(0.04f)
+            val weight = (dur.toFloat() / displayTotalMs.toFloat()).coerceAtLeast(0.04f)
             Box(
               modifier = Modifier
                 .weight(weight)
@@ -957,10 +1161,10 @@ private fun TodayTab(
     }
   }
 
-  // 3. Refined App Usage Ranking
-  if (activeApps.isNotEmpty()) {
-    val maxDur = activeApps.first().durationMs.coerceAtLeast(1L)
-    val visible = if (showAllApps) activeApps else activeApps.take(6)
+  // 3. Refined Duration-Sorted Module Ranking (tap any icon/row for Detail + Timeline + Breakdown)
+  if (displayModules.isNotEmpty()) {
+    val maxDur = displayModules.first().totalMs.coerceAtLeast(1L)
+    val visible = if (showAllApps) displayModules else displayModules.take(6)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(
@@ -977,7 +1181,7 @@ private fun TodayTab(
           color = InkSand,
           letterSpacing = 0.4.sp,
         )
-        Text("轻点管理隐私", fontSize = 11.5.sp, color = InkSand)
+        Text("轻点查看时间轴与明细", fontSize = 11.5.sp, color = InkSand)
       }
 
       Surface(
@@ -987,19 +1191,19 @@ private fun TodayTab(
         border = BorderStroke(1.dp, HairlineWarm),
       ) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-          visible.forEachIndexed { idx, app ->
+          visible.forEachIndexed { idx, mod ->
             if (idx > 0) HorizontalDivider(color = CanvasSand)
-            val ratio = (app.durationMs.toFloat() / maxDur.toFloat()).coerceIn(0.06f, 1f)
-            val catColor = categoryColor(app.category)
+            val ratio = (mod.totalMs.toFloat() / maxDur.toFloat()).coerceIn(0.06f, 1f)
+            val catColor = categoryColor(mod.category)
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onTapApp(app) }
+                .clickable { onTapModule(mod) }
                 .padding(vertical = 13.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-              AppIconBox(icon = appIcon(app.packageName), fallback = app.label, tint = catColor)
+              AppIconBox(icon = appIcon(mod.primaryApp), fallback = mod.label, tint = catColor)
               Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1009,17 +1213,36 @@ private fun TodayTab(
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Text(
-                    text = app.label,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = InkEspresso,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                  Row(
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
-                  )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Text(
+                      text = mod.label,
+                      fontSize = 14.5.sp,
+                      fontWeight = FontWeight.Medium,
+                      color = InkEspresso,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    if (scopeAllDevices && mod.devices.size > 1) {
+                      Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SurfacePill,
+                      ) {
+                        Text(
+                          text = "${mod.devices.size}端",
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                          fontSize = 10.sp,
+                          fontWeight = FontWeight.Medium,
+                          color = InkSand,
+                        )
+                      }
+                    }
+                  }
                   Text(
-                    text = formatDurationShort(app.durationMs),
+                    text = formatDurationShort(mod.totalMs),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = InkStone,
@@ -1044,13 +1267,13 @@ private fun TodayTab(
             }
           }
 
-          if (activeApps.size > 6) {
+          if (displayModules.size > 6) {
             TextButton(
               onClick = onToggleShowAll,
               modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
               Text(
-                text = if (showAllApps) "收起" else "展开全部 ${activeApps.size} 个应用",
+                text = if (showAllApps) "收起" else "展开全部 ${displayModules.size} 个模块",
                 color = SandAccent,
                 fontWeight = FontWeight.Medium,
               )
@@ -1580,11 +1803,68 @@ private fun TodayTabPreviewBody() {
     platform = "android",
     hostName = "omarchy",
   )
-  val sampleApps = listOf(
-    AppUsageSummary("tv.danmaku.bili", "哔哩哔哩", "leisure", 52 * 60_000L, false),
-    AppUsageSummary("com.tencent.mm", "微信", "social", 28 * 60_000L, false),
-    AppUsageSummary("com.tencent.weread", "微信读书", "study", 22 * 60_000L, false),
-    AppUsageSummary("com.github.android", "GitHub", "work", 14 * 60_000L, false),
+  val sampleModules = listOf(
+    MergedAppModule(
+      key = "bilibili",
+      label = "哔哩哔哩",
+      category = "leisure",
+      primaryApp = "tv.danmaku.bili",
+      totalMs = 80 * 60_000L,
+      sessionCount = 4,
+      devices = listOf(
+        MergedDeviceTotal("dev-9pro", "9pro", "android", 52 * 60_000L),
+        MergedDeviceTotal("dev-pc", "omarchy", "linux_hyprland", 28 * 60_000L),
+      ),
+      sessions = emptyList(),
+    ),
+    MergedAppModule(
+      key = "vscode",
+      label = "VS Code",
+      category = "work",
+      primaryApp = "code",
+      totalMs = 64 * 60_000L,
+      sessionCount = 3,
+      devices = listOf(MergedDeviceTotal("dev-pc", "omarchy", "linux_hyprland", 64 * 60_000L)),
+      sessions = emptyList(),
+    ),
+    MergedAppModule(
+      key = "wechat",
+      label = "微信",
+      category = "social",
+      primaryApp = "com.tencent.mm",
+      totalMs = 28 * 60_000L,
+      sessionCount = 5,
+      devices = listOf(MergedDeviceTotal("dev-9pro", "9pro", "android", 28 * 60_000L)),
+      sessions = emptyList(),
+    ),
+    MergedAppModule(
+      key = "weread",
+      label = "微信读书",
+      category = "study",
+      primaryApp = "com.tencent.weread",
+      totalMs = 22 * 60_000L,
+      sessionCount = 2,
+      devices = listOf(MergedDeviceTotal("dev-9pro", "9pro", "android", 22 * 60_000L)),
+      sessions = emptyList(),
+    ),
+  )
+  val sampleMerged = MergedSummary(
+    date = "2026-12-20",
+    dayStartAt = now - 10 * 3_600_000L,
+    dayEndAt = now + 14 * 3_600_000L,
+    activeMs = 194 * 60_000L,
+    fetchedAt = now - 5 * 60_000L,
+    deviceTotals = listOf(
+      MergedDeviceTotal("dev-9pro", "9pro", "android", 102 * 60_000L),
+      MergedDeviceTotal("dev-pc", "omarchy", "linux_hyprland", 92 * 60_000L),
+    ),
+    categoryTotals = listOf(
+      MergedCategoryTotal("leisure", 80 * 60_000L),
+      MergedCategoryTotal("work", 64 * 60_000L),
+      MergedCategoryTotal("social", 28 * 60_000L),
+      MergedCategoryTotal("study", 22 * 60_000L),
+    ),
+    appModules = sampleModules,
   )
   val sampleLife = listOf(
     LocalLifeEntry("life-1", now - 45 * 60_000L, now - 10 * 60_000L, "exercise", "午后慢跑 5 公里", "", 540, true),
@@ -1606,16 +1886,19 @@ private fun TodayTabPreviewBody() {
           syncing = false,
           bannerMsg = null,
           bannerIsError = false,
-          todayTotalMs = 116 * 60_000L,
-          todayApps = sampleApps,
+          todayTotalMs = 102 * 60_000L,
+          localModules = sampleModules,
+          mergedSummary = sampleMerged,
+          scopeAllDevices = true,
           todayLife = sampleLife,
           showAllApps = false,
           appIcon = { null },
+          onToggleScope = {},
           onToggleShowAll = {},
           onTapSyncPill = {},
           onRequestUsageAccess = {},
           onPickLifePreset = {},
-          onTapApp = {},
+          onTapModule = {},
           onDeleteLife = {},
         )
       }

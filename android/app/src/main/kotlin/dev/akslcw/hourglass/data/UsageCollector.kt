@@ -185,6 +185,46 @@ object UsageCollector {
     return activeTotal to items
   }
 
+  /** Builds duration-sorted MergedAppModules with per-session details for local-only mode. */
+  fun todayLocalModules(context: Context, excludedPackages: Set<String>, deviceName: String): Pair<Long, List<MergedAppModule>> {
+    val now = System.currentTimeMillis()
+    val start = physiologicalTodayStartMs(now)
+    val spans = collectSpans(context, start, now, "local", "android", excludedPackages)
+    val byPkg = mutableMapOf<String, MutableList<CollectedSpan>>()
+    for (sp in spans) {
+      byPkg.getOrPut(sp.app) { mutableListOf() }.add(sp)
+    }
+    val modules = byPkg.map { (pkg, list) ->
+      val sorted = list.sortedBy { it.startedAt }
+      val dur = sorted.sumOf { it.endedAt - it.startedAt }
+      val first = sorted.first()
+      MergedAppModule(
+        key = pkg,
+        label = first.label,
+        category = first.category,
+        primaryApp = pkg,
+        totalMs = dur,
+        sessionCount = sorted.size,
+        devices = listOf(MergedDeviceTotal("local", deviceName.ifEmpty { "本机" }, "android", dur)),
+        sessions = sorted.map { s ->
+          MergedSession(
+            id = s.id,
+            startedAt = s.startedAt,
+            endedAt = s.endedAt,
+            durationMs = s.endedAt - s.startedAt,
+            deviceName = deviceName.ifEmpty { "本机" },
+            devicePlatform = "android",
+            title = "",
+            project = "",
+            site = "",
+            taskCode = "",
+          )
+        },
+      )
+    }.sortedByDescending { it.totalMs }
+    return modules.sumOf { it.totalMs } to modules
+  }
+
   private fun shouldIgnore(pkg: String, excluded: Set<String>): Boolean {
     if (pkg in SYSTEM_IGNORES || pkg in excluded) return true
     if (pkg.contains("launcher", ignoreCase = true) || pkg.contains("inputmethod", ignoreCase = true)) return true

@@ -24,6 +24,53 @@ data class LocalLifeEntry(
   val synced: Boolean,
 )
 
+data class MergedDeviceTotal(
+  val deviceId: String,
+  val deviceName: String,
+  val platform: String,
+  val durationMs: Long,
+)
+
+data class MergedCategoryTotal(
+  val category: String,
+  val durationMs: Long,
+)
+
+data class MergedSession(
+  val id: String,
+  val startedAt: Long,
+  val endedAt: Long,
+  val durationMs: Long,
+  val deviceName: String,
+  val devicePlatform: String,
+  val title: String,
+  val project: String,
+  val site: String,
+  val taskCode: String,
+)
+
+data class MergedAppModule(
+  val key: String,
+  val label: String,
+  val category: String,
+  val primaryApp: String,
+  val totalMs: Long,
+  val sessionCount: Int,
+  val devices: List<MergedDeviceTotal>,
+  val sessions: List<MergedSession>,
+)
+
+data class MergedSummary(
+  val date: String,
+  val dayStartAt: Long,
+  val dayEndAt: Long,
+  val activeMs: Long,
+  val fetchedAt: Long,
+  val deviceTotals: List<MergedDeviceTotal>,
+  val categoryTotals: List<MergedCategoryTotal>,
+  val appModules: List<MergedAppModule>,
+)
+
 class PrefsStore(context: Context) {
   private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -145,6 +192,126 @@ class PrefsStore(context: Context) {
     saveLifeEntries(lifeEntries().filterNot { it.id == id })
   }
 
+  fun saveMergedSummary(rawJson: String, fetchedAtMs: Long) {
+    prefs.edit()
+      .putString(KEY_MERGED_SUMMARY_JSON, rawJson)
+      .putLong(KEY_MERGED_SUMMARY_AT, fetchedAtMs)
+      .apply()
+  }
+
+  fun loadMergedSummary(): MergedSummary? {
+    val raw = prefs.getString(KEY_MERGED_SUMMARY_JSON, null) ?: return null
+    val fetchedAt = prefs.getLong(KEY_MERGED_SUMMARY_AT, 0L)
+    return runCatching { parseMergedSummary(raw, fetchedAt) }.getOrNull()
+  }
+
+  private fun parseMergedSummary(raw: String, fetchedAt: Long): MergedSummary? {
+    val root = JSONObject(raw)
+    val tl = root.optJSONObject("timeline") ?: return null
+    val date = tl.optString("date")
+    if (date.isEmpty()) return null
+    val dayStartAt = tl.optLong("dayStartAt", 0L)
+    val dayEndAt = tl.optLong("dayEndAt", 0L)
+    val activeMs = tl.optLong("activeMs", 0L)
+
+    val devTotals = mutableListOf<MergedDeviceTotal>()
+    val devArr = tl.optJSONArray("deviceTotals")
+    if (devArr != null) {
+      for (i in 0 until devArr.length()) {
+        val o = devArr.optJSONObject(i) ?: continue
+        devTotals.add(
+          MergedDeviceTotal(
+            deviceId = o.optString("deviceId"),
+            deviceName = o.optString("deviceName"),
+            platform = o.optString("platform"),
+            durationMs = o.optLong("durationMs"),
+          ),
+        )
+      }
+    }
+
+    val catTotals = mutableListOf<MergedCategoryTotal>()
+    val catArr = tl.optJSONArray("totals")
+    if (catArr != null) {
+      for (i in 0 until catArr.length()) {
+        val o = catArr.optJSONObject(i) ?: continue
+        catTotals.add(
+          MergedCategoryTotal(
+            category = o.optString("category", "other"),
+            durationMs = o.optLong("durationMs"),
+          ),
+        )
+      }
+    }
+
+    val modules = mutableListOf<MergedAppModule>()
+    val appArr = tl.optJSONArray("appSummaries")
+    if (appArr != null) {
+      for (i in 0 until appArr.length()) {
+        val o = appArr.optJSONObject(i) ?: continue
+        val mDevs = mutableListOf<MergedDeviceTotal>()
+        val mdArr = o.optJSONArray("devices")
+        if (mdArr != null) {
+          for (j in 0 until mdArr.length()) {
+            val d = mdArr.optJSONObject(j) ?: continue
+            mDevs.add(
+              MergedDeviceTotal(
+                deviceId = d.optString("deviceId"),
+                deviceName = d.optString("deviceName"),
+                platform = d.optString("platform"),
+                durationMs = d.optLong("durationMs"),
+              ),
+            )
+          }
+        }
+        val mSess = mutableListOf<MergedSession>()
+        val msArr = o.optJSONArray("segments")
+        if (msArr != null) {
+          for (j in 0 until msArr.length()) {
+            val s = msArr.optJSONObject(j) ?: continue
+            mSess.add(
+              MergedSession(
+                id = s.optString("id"),
+                startedAt = s.optLong("startedAt"),
+                endedAt = s.optLong("endedAt"),
+                durationMs = s.optLong("durationMs"),
+                deviceName = s.optString("deviceName"),
+                devicePlatform = s.optString("devicePlatform"),
+                title = s.optString("title"),
+                project = s.optString("project"),
+                site = s.optString("site"),
+                taskCode = s.optString("taskCode"),
+              ),
+            )
+          }
+        }
+        modules.add(
+          MergedAppModule(
+            key = o.optString("key"),
+            label = o.optString("label"),
+            category = o.optString("category", "other"),
+            primaryApp = o.optString("primaryApp"),
+            totalMs = o.optLong("totalMs"),
+            sessionCount = o.optInt("sessionCount", mSess.size),
+            devices = mDevs,
+            sessions = mSess,
+          ),
+        )
+      }
+    }
+
+    return MergedSummary(
+      date = date,
+      dayStartAt = dayStartAt,
+      dayEndAt = dayEndAt,
+      activeMs = activeMs,
+      fetchedAt = fetchedAt,
+      deviceTotals = devTotals,
+      categoryTotals = catTotals,
+      appModules = modules,
+    )
+  }
+
   private fun saveLifeEntries(list: List<LocalLifeEntry>) {
     val arr = JSONArray()
     for (e in list) {
@@ -176,6 +343,8 @@ class PrefsStore(context: Context) {
     private const val KEY_LAST_SYNC_COUNT = "last_sync_count"
     private const val KEY_EXCLUDED_PKGS = "excluded_pkgs"
     private const val KEY_LIFE_ENTRIES = "life_entries"
+    private const val KEY_MERGED_SUMMARY_JSON = "merged_summary_json"
+    private const val KEY_MERGED_SUMMARY_AT = "merged_summary_at"
 
     val DEFAULT_EXCLUDED: Set<String> = setOf(
       "com.x8bit.bitwarden",

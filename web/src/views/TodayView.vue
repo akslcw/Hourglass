@@ -2,13 +2,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '../api'
-import type { PlanResponse, Segment, Timeline } from '../api/types'
-import { CATEGORIES, categoryName } from '../categories'
+import type { AppSummary, PlanResponse, Segment, Timeline } from '../api/types'
+import { CATEGORIES, categoryColor, categoryName } from '../categories'
 import { useAppState } from '../composables/useAppState'
 import { useVisibilityPoll } from '../composables/useVisibilityPoll'
 import { formatDateLabel, physiologicalDayBounds, relativeDayName, todayKey } from '../lib/date'
-import { clockToMs, formatClock } from '../lib/format'
+import { clockToMs, formatClock, formatDurationShort } from '../lib/format'
 import ActivityCard from '../components/ActivityCard.vue'
+import AppDetailModal from '../components/AppDetailModal.vue'
 import AssistantPanel from '../components/AssistantPanel.vue'
 import LifeCard from '../components/LifeCard.vue'
 import OfflineCard from '../components/OfflineCard.vue'
@@ -44,9 +45,11 @@ const error = ref<string | null>(null)
 // Floating Mentor Sheet (v-show preserves conversation & review state)
 const mentorOpen = ref(false)
 
-// Timeline filters & expansion
+// Timeline filters, view mode & module detail modal
+const viewMode = ref<'apps' | 'stream'>('apps')
 const filterCategory = ref<string | null>(null)
 const filterDevice = ref<string | null>(null)
+const selectedAppSummary = ref<AppSummary | null>(null)
 const highlightedSegId = ref<string | null>(null)
 const showAllRows = ref(false)
 const DEFAULT_VISIBLE = 8
@@ -85,6 +88,44 @@ const deviceFilters = computed(() => {
     id: d.deviceId,
     label: d.deviceName || (d.platform.startsWith('android') ? 'Android' : '本机'),
   }))
+})
+
+const filteredAppSummaries = computed<AppSummary[]>(() => {
+  const list = timeline.value?.appSummaries ?? []
+  const out: AppSummary[] = []
+  for (const app of list) {
+    if (filterCategory.value && app.category !== filterCategory.value) continue
+    if (filterDevice.value) {
+      const devSegs = app.segments.filter((s) => (s.deviceId ?? '') === filterDevice.value)
+      if (!devSegs.length) continue
+      const devEntry = app.devices.find((d) => d.deviceId === filterDevice.value)
+      const dur = devEntry ? devEntry.durationMs : devSegs.reduce((sum, s) => sum + s.durationMs, 0)
+      out.push({
+        ...app,
+        totalMs: dur,
+        sessionCount: devSegs.length,
+        devices: devEntry ? [devEntry] : [],
+        segments: devSegs,
+      })
+    } else {
+      out.push(app)
+    }
+  }
+  return out.sort((a, b) => b.totalMs - a.totalMs)
+})
+
+const maxAppMs = computed(() => Math.max(1, filteredAppSummaries.value[0]?.totalMs ?? 1))
+
+const lifeAndOfflineSegments = computed<Segment[]>(() => {
+  if (!timeline.value) return []
+  return timeline.value.segments
+    .filter((s) => {
+      if (s.kind === 'activity') return false
+      if (s.kind === 'offline' && dismissedOfflineIds.has(s.id)) return false
+      if (filterCategory.value && s.category !== filterCategory.value) return false
+      return true
+    })
+    .sort((a, b) => b.startedAt - a.startedAt)
 })
 
 const filteredSegments = computed<Segment[]>(() => {
@@ -304,27 +345,48 @@ async function jumpToSegment(segId: string) {
       </div>
     </form>
 
-    <!-- Clean Single-Column Timeline -->
-    <section class="stream-section" aria-label="时间流">
-      <div v-if="deviceFilters.length" class="device-filter-bar" role="tablist" aria-label="按设备筛选">
-        <button
-          type="button"
-          class="dev-pill"
-          :class="{ 'is-active': filterDevice === null }"
-          @click="filterDevice = null"
-        >
-          全部设备
-        </button>
-        <button
-          v-for="d in deviceFilters"
-          :key="d.id"
-          type="button"
-          class="dev-pill"
-          :class="{ 'is-active': filterDevice === d.id }"
-          @click="filterDevice = filterDevice === d.id ? null : d.id"
-        >
-          {{ d.label }}
-        </button>
+    <!-- Clean Single-Column Usage Modules / Chronological Stream -->
+    <section class="stream-section" aria-label="使用统计与时间流">
+      <div class="list-toolbar">
+        <div class="mode-switch" role="tablist" aria-label="视图切换">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ 'is-active': viewMode === 'apps' }"
+            @click="viewMode = 'apps'"
+          >
+            使用排行
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ 'is-active': viewMode === 'stream' }"
+            @click="viewMode = 'stream'"
+          >
+            完整时间流
+          </button>
+        </div>
+
+        <div v-if="deviceFilters.length" class="device-filter-bar" role="tablist" aria-label="按设备筛选">
+          <button
+            type="button"
+            class="dev-pill"
+            :class="{ 'is-active': filterDevice === null }"
+            @click="filterDevice = null"
+          >
+            全部设备
+          </button>
+          <button
+            v-for="d in deviceFilters"
+            :key="d.id"
+            type="button"
+            class="dev-pill"
+            :class="{ 'is-active': filterDevice === d.id }"
+            @click="filterDevice = filterDevice === d.id ? null : d.id"
+          >
+            {{ d.label }}
+          </button>
+        </div>
       </div>
 
       <div v-if="loading && !timeline" class="empty-state">正在加载…</div>
@@ -334,6 +396,83 @@ async function jumpToSegment(segId: string) {
         <button type="button" class="btn btn-soft btn-sm" @click="loadAll(selectedDate, false)">重试</button>
       </div>
 
+      <!-- View 1: Duration-sorted cross-device modules (click any icon/row for Detail + Timeline + Breakdown) -->
+      <template v-else-if="viewMode === 'apps'">
+        <div v-if="!filteredAppSummaries.length && !lifeAndOfflineSegments.length" class="app-card empty-state">
+          <strong>{{ filterCategory ? '这个分类今天还没有记录' : '今天还没有记录' }}</strong>
+          <p class="muted">沙漏会在后台安静记录你的使用时间，也可以在上方随手记一笔。</p>
+        </div>
+
+        <div v-else class="apps-stack">
+          <div v-if="filteredAppSummaries.length" class="app-card module-card">
+            <button
+              v-for="mod in filteredAppSummaries"
+              :key="mod.key"
+              type="button"
+              class="module-row"
+              @click="selectedAppSummary = mod"
+            >
+              <span
+                class="module-icon"
+                :style="{ background: categoryColor(mod.category) + '1f', color: categoryColor(mod.category) }"
+                aria-hidden="true"
+              >
+                {{ mod.label.slice(0, 1).toUpperCase() }}
+              </span>
+
+              <div class="module-body">
+                <div class="module-top">
+                  <div class="module-title-wrap">
+                    <strong class="module-name">{{ mod.label }}</strong>
+                    <span class="module-cat muted">{{ categoryName(mod.category) }}</span>
+                    <span v-if="mod.devices.length > 1" class="module-multi-badge">
+                      {{ mod.devices.map((d) => d.deviceName || (d.platform.startsWith('android') ? 'Android' : '本机')).join(' + ') }}
+                    </span>
+                    <span
+                      v-else-if="mod.devices.length === 1 && mod.devices[0].platform.startsWith('android')"
+                      class="module-multi-badge"
+                    >
+                      {{ mod.devices[0].deviceName || 'Android' }}
+                    </span>
+                  </div>
+                  <strong class="module-dur tabular">{{ formatDurationShort(mod.totalMs) }}</strong>
+                </div>
+
+                <div class="module-bar-track">
+                  <div
+                    class="module-bar-fill"
+                    :style="{
+                      width: Math.max(4, Math.round((mod.totalMs / maxAppMs) * 100)) + '%',
+                      background: categoryColor(mod.category),
+                    }"
+                  ></div>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <template v-if="lifeAndOfflineSegments.length && !filterDevice">
+            <template v-for="seg in lifeAndOfflineSegments" :key="seg.id">
+              <LifeCard
+                v-if="seg.kind === 'life'"
+                :segment="seg"
+                :date="selectedDate"
+                :tasks="planData?.tasks"
+                :highlighted="highlightedSegId === seg.id"
+                @changed="loadAll(selectedDate, true)"
+              />
+              <OfflineCard
+                v-else
+                :segment="seg"
+                :highlighted="highlightedSegId === seg.id"
+                @created="loadAll(selectedDate, true)"
+              />
+            </template>
+          </template>
+        </div>
+      </template>
+
+      <!-- View 2: Full Chronological Stream -->
       <div v-else-if="!filteredSegments.length" class="app-card empty-state">
         <strong>{{ filterCategory ? '这个分类今天还没有记录' : '今天还没有记录' }}</strong>
         <p class="muted">沙漏会在后台安静记录你的使用时间，也可以在上方随手记一笔。</p>
@@ -369,6 +508,18 @@ async function jumpToSegment(segId: string) {
         </button>
       </div>
     </section>
+
+    <!-- App / Module Detail Modal (Detail + 24h Timeline + Session Breakdown) -->
+    <AppDetailModal
+      v-if="selectedAppSummary && timeline"
+      :summary="selectedAppSummary"
+      :date="selectedDate"
+      :day-start-at="timeline.dayStartAt"
+      :day-end-at="timeline.dayEndAt"
+      :day-active-ms="timeline.activeMs"
+      @close="selectedAppSummary = null"
+      @changed="loadAll(selectedDate, true); selectedAppSummary = null"
+    />
 
     <!-- Floating Mentor Button & Sheet (bottom-right, v-show preserves chat!) -->
     <button
@@ -481,12 +632,154 @@ async function jumpToSegment(segId: string) {
   gap: 8px;
 }
 
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.mode-btn {
+  height: 28px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.mode-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.08);
+}
+
 .device-filter-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+}
+
+.apps-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.module-card {
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.module-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  transition: background-color 140ms ease;
+}
+
+.module-row:last-child {
+  border-bottom: 0;
+}
+
+.module-row:hover {
+  background: var(--surface-subtle);
+}
+
+.module-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.module-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.module-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.module-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.module-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.module-cat {
+  font-size: 12px;
+}
+
+.module-multi-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+.module-dur {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.module-bar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.module-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
 }
 
 .dev-pill {
