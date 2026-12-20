@@ -60,6 +60,29 @@ data class MergedAppModule(
   val sessions: List<MergedSession>,
 )
 
+data class PlanChecklistItem(
+  val id: String,
+  val text: String,
+  val done: Boolean,
+)
+
+data class MergedPlanTask(
+  val id: String,
+  val code: String,
+  val groupName: String,
+  val deadline: String,
+  val title: String,
+  val targetDailyMin: Int,
+  val status: String,
+  val checklist: List<PlanChecklistItem>,
+)
+
+data class MergedPlan(
+  val title: String,
+  val guardrail: String,
+  val tasks: List<MergedPlanTask>,
+)
+
 data class MergedSummary(
   val date: String,
   val dayStartAt: Long,
@@ -69,6 +92,7 @@ data class MergedSummary(
   val deviceTotals: List<MergedDeviceTotal>,
   val categoryTotals: List<MergedCategoryTotal>,
   val appModules: List<MergedAppModule>,
+  val plan: MergedPlan? = null,
 )
 
 class PrefsStore(context: Context) {
@@ -300,6 +324,51 @@ class PrefsStore(context: Context) {
       }
     }
 
+    val planObj = root.optJSONObject("plan")
+    val mergedPlan = if (planObj != null) {
+      val meta = planObj.optJSONObject("plan")
+      val pTasks = mutableListOf<MergedPlanTask>()
+      val tArr = planObj.optJSONArray("tasks")
+      if (tArr != null) {
+        for (i in 0 until tArr.length()) {
+          val t = tArr.optJSONObject(i) ?: continue
+          val chk = mutableListOf<PlanChecklistItem>()
+          val cArr = t.optJSONArray("checklist")
+          if (cArr != null) {
+            for (j in 0 until cArr.length()) {
+              val c = cArr.optJSONObject(j) ?: continue
+              chk.add(
+                PlanChecklistItem(
+                  id = c.optString("id"),
+                  text = c.optString("text"),
+                  done = c.optBoolean("done", false),
+                ),
+              )
+            }
+          }
+          pTasks.add(
+            MergedPlanTask(
+              id = t.optString("id"),
+              code = t.optString("code"),
+              groupName = t.optString("groupName").trim().ifEmpty { "阶段任务" },
+              deadline = t.optString("deadline").trim(),
+              title = t.optString("title"),
+              targetDailyMin = t.optInt("targetDailyMin", 60),
+              status = t.optString("status", "active"),
+              checklist = chk,
+            ),
+          )
+        }
+      }
+      MergedPlan(
+        title = meta?.optString("title")?.ifEmpty { "阶段计划" } ?: "阶段计划",
+        guardrail = meta?.optString("guardrail").orEmpty(),
+        tasks = pTasks,
+      )
+    } else {
+      null
+    }
+
     return MergedSummary(
       date = date,
       dayStartAt = dayStartAt,
@@ -309,6 +378,7 @@ class PrefsStore(context: Context) {
       deviceTotals = devTotals,
       categoryTotals = catTotals,
       appModules = modules,
+      plan = mergedPlan,
     )
   }
 

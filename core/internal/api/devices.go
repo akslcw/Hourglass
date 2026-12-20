@@ -278,21 +278,38 @@ func (srv *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleSyncSummary serves the merged multi-device DayView + PlanView to authenticated
-// paired devices (Android phone/tablet) over LAN/Tailscale using Bearer hg_... tokens.
-func (srv *Server) handleSyncSummary(w http.ResponseWriter, r *http.Request) {
+func (srv *Server) requireSyncBearer(w http.ResponseWriter, r *http.Request) (model.Device, bool) {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(auth, "Bearer ") {
 		writeErr(w, http.StatusUnauthorized, "missing bearer token")
-		return
+		return model.Device{}, false
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 	if tok == "" {
 		writeErr(w, http.StatusUnauthorized, "missing bearer token")
-		return
+		return model.Device{}, false
 	}
-	if _, err := srv.store.DeviceByTokenHash(hgsync.HashToken(tok)); err != nil {
+	dev, err := srv.store.DeviceByTokenHash(hgsync.HashToken(tok))
+	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "invalid bearer token")
+		return model.Device{}, false
+	}
+	return dev, true
+}
+
+func (srv *Server) withSyncBearer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := srv.requireSyncBearer(w, r); !ok {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// handleSyncSummary serves the merged multi-device DayView + PlanView to authenticated
+// paired devices (Android phone/tablet) over LAN/Tailscale/Cloud using Bearer hg_... tokens.
+func (srv *Server) handleSyncSummary(w http.ResponseWriter, r *http.Request) {
+	if _, ok := srv.requireSyncBearer(w, r); !ok {
 		return
 	}
 

@@ -1,0 +1,1254 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: 980
+    height: 700
+    minimumWidth: 680
+    minimumHeight: 500
+    visible: true
+    title: "沙漏 Hourglass"
+    color: theme.background
+
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    onActiveChanged: backend.setWindowActive(active)
+
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    // 0 = 今日 (Today), 1 = 计划 (Plan)
+    property int currentTab: 0
+    property var selectedApp: null
+    readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#F3EFE9" : "#1D1B19")
+    readonly property color borderColor: theme.colors.selection || (theme.light ? "#E2DCD3" : "#2E2A26")
+    readonly property color mutedColor: theme.colors.muted || Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.58)
+    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || activeFocusItem instanceof TextInput
+
+    Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.currentTab = 0 }
+    Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.currentTab = 1 }
+    Shortcut { sequence: "["; enabled: !win.typing; onActivated: backend.stepDate(-1) }
+    Shortcut { sequence: "]"; enabled: !win.typing && !backend.isToday; onActivated: backend.stepDate(1) }
+    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.syncNow(false) }
+    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePause() }
+    Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
+    Shortcut { sequence: "Escape"; enabled: detailPopup.opened || helpPopup.opened || settingsDialog.opened || addTaskDialog.opened || importDialog.opened; onActivated: { detailPopup.close(); helpPopup.close(); settingsDialog.close(); addTaskDialog.close(); importDialog.close(); } }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // Top bar
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 56
+                color: theme.background
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 20
+                    spacing: 12
+
+                    // View switcher: 今日 / 计划
+                    RowLayout {
+                        spacing: 6
+                        Repeater {
+                            model: [
+                                { idx: 0, label: qsTr("今日") },
+                                { idx: 1, label: qsTr("计划") }
+                            ]
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool active: win.currentTab === modelData.idx
+                                implicitWidth: tabLbl.implicitWidth + 24
+                                implicitHeight: 32
+                                radius: Math.min(8, theme.radius > 0 ? theme.radius : 8)
+                                color: active ? theme.accent : "transparent"
+
+                                Label {
+                                    id: tabLbl
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    font.pixelSize: 13
+                                    font.bold: active
+                                    color: active ? theme.accentForeground : win.mutedColor
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.currentTab = modelData.idx
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Date stepper
+                    RowLayout {
+                        spacing: 4
+                        ToolButton {
+                            text: "‹"
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.stepDate(-1)
+                        }
+                        Label {
+                            text: backend.dateLabel
+                            font.pixelSize: 13
+                            font.bold: true
+                            color: theme.foreground
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.goToday()
+                            }
+                        }
+                        ToolButton {
+                            text: "›"
+                            enabled: !backend.isToday
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.stepDate(1)
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Sync status pill + Pause + Settings
+                    RowLayout {
+                        spacing: 8
+
+                        Rectangle {
+                            implicitWidth: syncRow.implicitWidth + 16
+                            implicitHeight: 28
+                            radius: Math.min(14, theme.radius > 0 ? theme.radius : 14)
+                            color: win.surfaceColor
+                            border.color: win.borderColor
+                            border.width: 1
+
+                            RowLayout {
+                                id: syncRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Rectangle {
+                                    implicitWidth: 7
+                                    implicitHeight: 7
+                                    radius: 4
+                                    color: !backend.reachable || backend.remoteLastError.length > 0
+                                        ? "#D9534F"
+                                        : (backend.syncing ? theme.accent : "#3B9A62")
+                                }
+                                Label {
+                                    text: backend.syncing ? qsTr("同步中…") : backend.remoteSyncStatus
+                                    font.pixelSize: 11
+                                    color: win.mutedColor
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.syncNow(false)
+                            }
+                        }
+
+                        Rectangle {
+                            implicitWidth: pauseLbl.implicitWidth + 16
+                            implicitHeight: 28
+                            radius: Math.min(8, theme.radius > 0 ? theme.radius : 8)
+                            color: backend.paused ? theme.accent : win.surfaceColor
+                            border.color: backend.paused ? theme.accent : win.borderColor
+                            border.width: 1
+                            Label {
+                                id: pauseLbl
+                                anchors.centerIn: parent
+                                text: backend.paused ? qsTr("已暂停") : qsTr("记录中")
+                                font.pixelSize: 11
+                                color: backend.paused ? theme.accentForeground : theme.foreground
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.togglePause()
+                            }
+                        }
+
+                        ToolButton {
+                            text: "⚙"
+                            focusPolicy: Qt.NoFocus
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("设置与云同步 (,)")
+                            onClicked: settingsDialog.open()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: win.borderColor
+                    opacity: 0.6
+                }
+            }
+
+            // Toast bar (only visible when statusText non-empty)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: backend.statusText.length > 0 ? 32 : 0
+                visible: backend.statusText.length > 0
+                color: theme.accent
+                Label {
+                    anchors.centerIn: parent
+                    text: backend.statusText
+                    font.pixelSize: 12
+                    color: theme.accentForeground
+                }
+            }
+
+            // Main content pages
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: win.currentTab
+
+                // ============================================================
+                // PAGE 0: 今日 (Today unified flow)
+                // ============================================================
+                Item {
+                    ScrollView {
+                        anchors.fill: parent
+                        contentWidth: availableWidth
+                        clip: true
+
+                        ColumnLayout {
+                            width: Math.min(780, parent.width - 48)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 20
+
+                            Item { Layout.preferredHeight: 8 }
+
+                            // Hero active time + inline clickable device strip
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Label {
+                                    text: backend.selectedDeviceId.length > 0 ? qsTr("设备活跃时长") : qsTr("全设备去重活跃")
+                                    font.pixelSize: 12
+                                    color: win.mutedColor
+                                }
+
+                                Label {
+                                    objectName: "heroDuration"
+                                    text: backend.activeLabel
+                                    font.pixelSize: 40
+                                    font.bold: true
+                                    color: theme.foreground
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    visible: backend.deviceTotals.length > 0
+
+                                    Rectangle {
+                                        implicitWidth: allDevLbl.implicitWidth + 18
+                                        implicitHeight: 26
+                                        radius: Math.min(13, theme.radius > 0 ? theme.radius : 13)
+                                        color: backend.selectedDeviceId.length === 0 ? theme.accent : win.surfaceColor
+                                        border.color: backend.selectedDeviceId.length === 0 ? theme.accent : win.borderColor
+                                        Label {
+                                            id: allDevLbl
+                                            anchors.centerIn: parent
+                                            text: qsTr("全部设备")
+                                            font.pixelSize: 12
+                                            color: backend.selectedDeviceId.length === 0 ? theme.accentForeground : theme.foreground
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.selectDevice("")
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: backend.deviceTotals
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            readonly property bool sel: backend.selectedDeviceId === modelData.deviceId
+                                            implicitWidth: devChipLbl.implicitWidth + 18
+                                            implicitHeight: 26
+                                            radius: Math.min(13, theme.radius > 0 ? theme.radius : 13)
+                                            color: sel ? theme.accent : win.surfaceColor
+                                            border.color: sel ? theme.accent : win.borderColor
+                                            Label {
+                                                id: devChipLbl
+                                                anchors.centerIn: parent
+                                                text: modelData.deviceName + " · " + modelData.durationLabel
+                                                font.pixelSize: 12
+                                                color: sel ? theme.accentForeground : theme.foreground
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.selectDevice(modelData.deviceId)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline Today Focus Tasks (connected directly to Plan)
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.todayFocusTasks.length > 0
+                                implicitHeight: focusCol.implicitHeight + 24
+                                radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                                color: win.surfaceColor
+                                border.color: win.borderColor
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: focusCol
+                                    anchors.fill: parent
+                                    anchors.margins: 14
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: qsTr("今日焦点")
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.mutedColor
+                                        }
+                                        Label {
+                                            text: qsTr("已完成 %1 / %2").arg(backend.doneTaskCount).arg(backend.totalTaskCount)
+                                            font.pixelSize: 11
+                                            color: win.mutedColor
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: qsTr("管理全部计划 ›")
+                                            font.pixelSize: 12
+                                            color: theme.accent
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.currentTab = 1
+                                            }
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: backend.todayFocusTasks
+                                        delegate: RowLayout {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            Rectangle {
+                                                implicitWidth: 18
+                                                implicitHeight: 18
+                                                radius: 5
+                                                color: modelData.done ? theme.accent : "transparent"
+                                                border.color: modelData.done ? theme.accent : win.mutedColor
+                                                border.width: 1.5
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    text: modelData.done ? "✓" : ""
+                                                    font.pixelSize: 11
+                                                    color: theme.accentForeground
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.toggleTaskStatus(modelData.id)
+                                                }
+                                            }
+
+                                            Label {
+                                                text: modelData.groupName
+                                                font.pixelSize: 11
+                                                color: theme.accent
+                                                visible: modelData.groupName.length > 0 && modelData.groupName !== "阶段任务"
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.title
+                                                font.pixelSize: 13
+                                                elide: Text.ElideRight
+                                                color: theme.foreground
+                                            }
+
+                                            Label {
+                                                text: modelData.daysLeftText
+                                                font.pixelSize: 11
+                                                color: win.mutedColor
+                                                visible: modelData.daysLeftText.length > 0
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Offline gap gentle prompt (only shown if unrecorded gap exists)
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.offlineGap && backend.offlineGap.durationMs > 0
+                                implicitHeight: gapRow.implicitHeight + 20
+                                radius: Math.min(10, theme.radius > 0 ? theme.radius : 10)
+                                color: win.surfaceColor
+                                border.color: theme.accent
+                                border.width: 1
+
+                                RowLayout {
+                                    id: gapRow
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 8
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("离开屏幕 %1（%2）").arg(backend.offlineGap.durationLabel || "").arg(backend.offlineGap.rangeLabel || "")
+                                        font.pixelSize: 12
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Repeater {
+                                        model: [
+                                            { cat: "meal", title: "吃饭" },
+                                            { cat: "sleep", title: "午休" },
+                                            { cat: "study", title: "纸质自习" },
+                                            { cat: "commute", title: "出门" }
+                                        ]
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            implicitWidth: gLbl.implicitWidth + 14
+                                            implicitHeight: 24
+                                            radius: 6
+                                            color: theme.background
+                                            border.color: win.borderColor
+                                            Label {
+                                                id: gLbl
+                                                anchors.centerIn: parent
+                                                text: modelData.title
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.logOfflineGap(modelData.cat, modelData.title)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // App usage list (sorted descending by duration, click for detail timeline)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        text: qsTr("使用分布 · 单击查看时间轴与明细")
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: win.mutedColor
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Label {
+                                        text: qsTr("%1 个模块").arg(backend.appModules.length)
+                                        font.pixelSize: 11
+                                        color: win.mutedColor
+                                    }
+                                }
+
+                                Label {
+                                    visible: backend.appModules.length === 0
+                                    text: backend.loading ? qsTr("正在加载今日记录…") : qsTr("这一天暂无使用记录")
+                                    color: win.mutedColor
+                                    font.pixelSize: 13
+                                    Layout.topMargin: 16
+                                }
+
+                                Repeater {
+                                    model: backend.appModules
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        implicitHeight: 54
+                                        radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
+                                        color: rowMouse.containsMouse ? win.surfaceColor : "transparent"
+
+                                        ColumnLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 12
+                                            anchors.topMargin: 8
+                                            anchors.bottomMargin: 8
+                                            spacing: 6
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                Rectangle {
+                                                    implicitWidth: 8
+                                                    implicitHeight: 8
+                                                    radius: 4
+                                                    color: modelData.categoryColor
+                                                }
+
+                                                Label {
+                                                    text: modelData.label
+                                                    font.pixelSize: 14
+                                                    font.bold: true
+                                                    color: theme.foreground
+                                                    elide: Text.ElideRight
+                                                    Layout.maximumWidth: 360
+                                                }
+
+                                                Label {
+                                                    text: modelData.categoryLabel
+                                                    font.pixelSize: 11
+                                                    color: win.mutedColor
+                                                }
+
+                                                Label {
+                                                    visible: modelData.devices && modelData.devices.length > 1
+                                                    text: qsTr("%1 端合并").arg(modelData.devices.length)
+                                                    font.pixelSize: 11
+                                                    color: theme.accent
+                                                }
+
+                                                Item { Layout.fillWidth: true }
+
+                                                Label {
+                                                    text: modelData.durationLabel
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: theme.foreground
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 4
+                                                radius: 2
+                                                color: win.borderColor
+                                                opacity: 0.45
+
+                                                Rectangle {
+                                                    width: Math.max(6, parent.width * (modelData.ratio || 0))
+                                                    height: parent.height
+                                                    radius: 2
+                                                    color: modelData.categoryColor
+                                                }
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: rowMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                win.selectedApp = modelData
+                                                detailPopup.open()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.preferredHeight: 24 }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // PAGE 1: 计划 (Plan — 3月省考 + 本科毕业论文 + Keep Checklists)
+                // ============================================================
+                Item {
+                    ScrollView {
+                        anchors.fill: parent
+                        contentWidth: availableWidth
+                        clip: true
+
+                        ColumnLayout {
+                            width: Math.min(780, parent.width - 48)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 18
+
+                            Item { Layout.preferredHeight: 8 }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Label {
+                                        text: backend.planTitle.length > 0 ? backend.planTitle : qsTr("阶段计划")
+                                        font.pixelSize: 24
+                                        font.bold: true
+                                        color: theme.foreground
+                                    }
+                                    Label {
+                                        visible: backend.planGuardrail.length > 0
+                                        text: backend.planGuardrail
+                                        font.pixelSize: 12
+                                        color: win.mutedColor
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Button {
+                                    text: qsTr("导入 Keep/Gemini")
+                                    Material.roundedScale: theme.radius
+                                    focusPolicy: Qt.NoFocus
+                                    onClicked: importDialog.open()
+                                }
+
+                                Button {
+                                    id: addTaskBtn
+                                    text: qsTr("+ 新建任务")
+                                    highlighted: true
+                                    Material.roundedScale: theme.radius
+                                    focusPolicy: Qt.NoFocus
+                                    onClicked: addTaskDialog.open()
+                                    contentItem: Label {
+                                        text: addTaskBtn.text
+                                        font: addTaskBtn.font
+                                        color: theme.accentForeground
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: backend.planGroups.length === 0
+                                text: qsTr("还没有阶段计划任务，点右上角「导入 Keep/Gemini」或「+ 新建任务」开始。")
+                                color: win.mutedColor
+                                font.pixelSize: 13
+                                Layout.topMargin: 16
+                            }
+
+                            Repeater {
+                                model: backend.planGroups
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: grpCol.implicitHeight + 28
+                                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                                    color: win.surfaceColor
+                                    border.color: win.borderColor
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: grpCol
+                                        anchors.fill: parent
+                                        anchors.margins: 16
+                                        spacing: 12
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Label {
+                                                text: modelData.groupName
+                                                font.pixelSize: 15
+                                                font.bold: true
+                                                color: theme.foreground
+                                            }
+                                            Rectangle {
+                                                visible: modelData.daysLeftText.length > 0
+                                                implicitWidth: dlLbl.implicitWidth + 14
+                                                implicitHeight: 22
+                                                radius: 11
+                                                color: theme.accent
+                                                Label {
+                                                    id: dlLbl
+                                                    anchors.centerIn: parent
+                                                    text: modelData.daysLeftText
+                                                    font.pixelSize: 11
+                                                    color: theme.accentForeground
+                                                }
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            Label {
+                                                text: qsTr("%1 / %2 已完成").arg(modelData.doneCount).arg(modelData.totalCount)
+                                                font.pixelSize: 12
+                                                color: win.mutedColor
+                                            }
+                                        }
+
+                                        Repeater {
+                                            model: modelData.tasks
+                                            delegate: ColumnLayout {
+                                                id: taskItemCol
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 1
+                                                    color: win.borderColor
+                                                    opacity: 0.45
+                                                }
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 10
+
+                                                    Rectangle {
+                                                        implicitWidth: 18
+                                                        implicitHeight: 18
+                                                        radius: 5
+                                                        color: taskItemCol.modelData.done ? theme.accent : "transparent"
+                                                        border.color: taskItemCol.modelData.done ? theme.accent : win.mutedColor
+                                                        border.width: 1.5
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: taskItemCol.modelData.done ? "✓" : ""
+                                                            font.pixelSize: 11
+                                                            color: theme.accentForeground
+                                                        }
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.toggleTaskStatus(taskItemCol.modelData.id)
+                                                        }
+                                                    }
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: taskItemCol.modelData.title
+                                                        font.pixelSize: 14
+                                                        font.strikeout: taskItemCol.modelData.done
+                                                        color: taskItemCol.modelData.done ? win.mutedColor : theme.foreground
+                                                        wrapMode: Text.Wrap
+                                                    }
+
+                                                    Label {
+                                                        text: qsTr("%1 分/天").arg(taskItemCol.modelData.targetDailyMin)
+                                                        font.pixelSize: 11
+                                                        color: win.mutedColor
+                                                    }
+
+                                                    ToolButton {
+                                                        text: "×"
+                                                        focusPolicy: Qt.NoFocus
+                                                        onClicked: backend.deletePlanTask(taskItemCol.modelData.id)
+                                                    }
+                                                }
+
+                                                // Keep-style sub-checklist items
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.leftMargin: 28
+                                                    spacing: 4
+
+                                                    Repeater {
+                                                        model: taskItemCol.modelData.checklist
+                                                        delegate: RowLayout {
+                                                            required property var modelData
+                                                            Layout.fillWidth: true
+                                                            spacing: 8
+
+                                                            Rectangle {
+                                                                implicitWidth: 15
+                                                                implicitHeight: 15
+                                                                radius: 4
+                                                                color: modelData.done ? theme.accent : "transparent"
+                                                                border.color: modelData.done ? theme.accent : win.mutedColor
+                                                                border.width: 1.2
+                                                                Label {
+                                                                    anchors.centerIn: parent
+                                                                    text: modelData.done ? "✓" : ""
+                                                                    font.pixelSize: 10
+                                                                    color: theme.accentForeground
+                                                                }
+                                                                MouseArea {
+                                                                    anchors.fill: parent
+                                                                    cursorShape: Qt.PointingHandCursor
+                                                                    onClicked: backend.toggleChecklistItem(taskItemCol.modelData.id, modelData.id)
+                                                                }
+                                                            }
+
+                                                            Label {
+                                                                Layout.fillWidth: true
+                                                                text: modelData.text
+                                                                font.pixelSize: 12
+                                                                font.strikeout: modelData.done
+                                                                color: modelData.done ? win.mutedColor : theme.foreground
+                                                                wrapMode: Text.Wrap
+                                                            }
+                                                        }
+                                                    }
+
+                                                    TextField {
+                                                        id: chkField
+                                                        Layout.fillWidth: true
+                                                        placeholderText: qsTr("+ 添加一条具体小待办（回车保存）")
+                                                        font.pixelSize: 12
+                                                        background: Rectangle {
+                                                            color: "transparent"
+                                                            border.color: chkField.activeFocus ? theme.accent : "transparent"
+                                                            border.width: 1
+                                                            radius: 4
+                                                        }
+                                                        onAccepted: {
+                                                            if (text.trim().length > 0) {
+                                                                backend.addChecklistItem(taskItemCol.modelData.id, text)
+                                                                text = ""
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.preferredHeight: 24 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
+    // DETAIL POPUP: App module timeline + per-device + session list
+    // ============================================================
+    Popup {
+        id: detailPopup
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(640, win.width - 48)
+        height: Math.min(540, win.height - 64)
+        modal: true
+        focus: true
+        padding: 20
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: win.selectedApp ? win.selectedApp.label : ""
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: theme.foreground
+                }
+                Label {
+                    text: win.selectedApp ? win.selectedApp.durationLabel : ""
+                    font.pixelSize: 16
+                    font.bold: true
+                    color: theme.accent
+                }
+                ToolButton {
+                    text: "×"
+                    focusPolicy: Qt.NoFocus
+                    onClicked: detailPopup.close()
+                }
+            }
+
+            // Per-device breakdown pills
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: win.selectedApp && win.selectedApp.devices && win.selectedApp.devices.length > 0
+                Repeater {
+                    model: win.selectedApp ? win.selectedApp.devices : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        implicitWidth: dPillLbl.implicitWidth + 16
+                        implicitHeight: 24
+                        radius: 12
+                        color: win.surfaceColor
+                        border.color: win.borderColor
+                        Label {
+                            id: dPillLbl
+                            anchors.centerIn: parent
+                            text: modelData.deviceName + " · " + modelData.durationLabel
+                            font.pixelSize: 11
+                            color: theme.foreground
+                        }
+                    }
+                }
+            }
+
+            // 24h mini timeline bar
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label {
+                    text: qsTr("今日分布时间轴（04:00 – 次日 04:00）")
+                    font.pixelSize: 11
+                    color: win.mutedColor
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 18
+                    radius: 4
+                    color: win.surfaceColor
+                    border.color: win.borderColor
+                    clip: true
+
+                    Repeater {
+                        model: win.selectedApp ? win.selectedApp.segments : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property real daySpan: Math.max(1, backend.dayEndAt - backend.dayStartAt)
+                            x: Math.max(0, ((modelData.startedAt - backend.dayStartAt) / daySpan) * parent.width)
+                            width: Math.max(3, ((modelData.endedAt - modelData.startedAt) / daySpan) * parent.width)
+                            y: 2
+                            height: parent.height - 4
+                            radius: 2
+                            color: win.selectedApp ? win.selectedApp.categoryColor : theme.accent
+                        }
+                    }
+                }
+            }
+
+            Label {
+                text: qsTr("使用明细（%1 条）").arg(win.selectedApp && win.selectedApp.segments ? win.selectedApp.segments.length : 0)
+                font.pixelSize: 12
+                font.bold: true
+                color: win.mutedColor
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                model: win.selectedApp ? win.selectedApp.segments : []
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    implicitHeight: 38
+                    radius: 6
+                    color: win.surfaceColor
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 10
+                        Label {
+                            text: modelData.rangeLabel
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: theme.foreground
+                        }
+                        Label {
+                            text: modelData.deviceName
+                            font.pixelSize: 11
+                            color: theme.accent
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.title
+                            font.pixelSize: 11
+                            color: win.mutedColor
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            text: modelData.durationLabel
+                            font.pixelSize: 12
+                            color: theme.foreground
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
+    // ADD TASK DIALOG
+    // ============================================================
+    Dialog {
+        id: addTaskDialog
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("新建计划任务")
+        onOpened: taskTitleField.forceActiveFocus()
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+        contentItem: ColumnLayout {
+            implicitWidth: 420
+            spacing: 12
+            TextField {
+                id: taskTitleField
+                Layout.fillWidth: true
+                placeholderText: qsTr("任务标题（如：资料分析 2 篇 + 速算）")
+            }
+            TextField {
+                id: taskGroupField
+                Layout.fillWidth: true
+                placeholderText: qsTr("目标分组（如：3月省考 / 本科毕业论文）")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                TextField {
+                    id: taskDeadlineField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("截止日期（如：2026-03-15，可选）")
+                }
+                TextField {
+                    id: taskMinField
+                    Layout.preferredWidth: 110
+                    text: "60"
+                    placeholderText: qsTr("每日分钟")
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("取消")
+                    onClicked: addTaskDialog.close()
+                }
+                Button {
+                    id: saveTaskBtn
+                    text: qsTr("保存")
+                    highlighted: true
+                    onClicked: {
+                        backend.createPlanTask(taskTitleField.text, taskGroupField.text, taskDeadlineField.text, parseInt(taskMinField.text) || 60)
+                        taskTitleField.text = ""
+                        addTaskDialog.close()
+                    }
+                    contentItem: Label {
+                        text: saveTaskBtn.text
+                        font: saveTaskBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
+    // IMPORT KEEP / GEMINI DIALOG
+    // ============================================================
+    Dialog {
+        id: importDialog
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("从 Gemini / Google Keep 导入计划")
+        onOpened: importArea.forceActiveFocus()
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+        contentItem: ColumnLayout {
+            implicitWidth: 500
+            spacing: 12
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 220
+                TextArea {
+                    id: importArea
+                    wrapMode: TextArea.Wrap
+                    placeholderText: qsTr("粘贴 Gemini 整理的 Markdown 或 Google Keep 清单…")
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                CheckBox {
+                    id: replaceModeChk
+                    text: qsTr("覆盖现有任务")
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("取消")
+                    onClicked: importDialog.close()
+                }
+                Button {
+                    id: doImportBtn
+                    text: qsTr("导入")
+                    highlighted: true
+                    onClicked: {
+                        backend.importPlanMarkdown(importArea.text, replaceModeChk.checked ? "replace" : "append")
+                        importArea.text = ""
+                        importDialog.close()
+                    }
+                    contentItem: Label {
+                        text: doImportBtn.text
+                        font: doImportBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
+    // SETTINGS & CLOUD SYNC DIALOG
+    // ============================================================
+    Dialog {
+        id: settingsDialog
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("设置与私人云同步")
+        onOpened: {
+            cloudUrlField.text = backend.remoteSyncUrl
+            cloudTokField.text = ""
+            cloudUrlField.forceActiveFocus()
+        }
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+        contentItem: ColumnLayout {
+            implicitWidth: 440
+            spacing: 12
+            Label {
+                text: backend.remoteSyncStatus
+                font.pixelSize: 12
+                color: win.mutedColor
+            }
+            TextField {
+                id: cloudUrlField
+                Layout.fillWidth: true
+                placeholderText: qsTr("云服务器地址（如 http://47.120.78.130:7468）")
+            }
+            TextField {
+                id: cloudTokField
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: backend.remoteHasToken ? qsTr("已保存 Token（留空保持不变）") : qsTr("粘贴服务器生成的 hg_... Token")
+            }
+            Label {
+                visible: backend.remoteLastError.length > 0
+                text: qsTr("上次同步出错：") + backend.remoteLastError
+                color: "#D9534F"
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    text: qsTr("全量重同步")
+                    onClicked: {
+                        backend.syncNow(true)
+                        settingsDialog.close()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("关闭")
+                    onClicked: settingsDialog.close()
+                }
+                Button {
+                    id: saveCloudBtn
+                    text: qsTr("保存并同步")
+                    highlighted: true
+                    onClicked: {
+                        backend.saveRemoteSync(cloudUrlField.text, cloudTokField.text)
+                        settingsDialog.close()
+                    }
+                    contentItem: Label {
+                        text: saveCloudBtn.text
+                        font: saveCloudBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
+    // KEYBOARD SHORTCUTS POPUP (?)
+    // ============================================================
+    Popup {
+        id: helpPopup
+        objectName: "help"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 24
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+
+        ColumnLayout {
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Repeater {
+                model: [
+                    { keys: "1 / 2", action: qsTr("切换 今日 / 计划") },
+                    { keys: "[ / ]", action: qsTr("切换前一天 / 后一天") },
+                    { keys: "R", action: qsTr("立即双向同步") },
+                    { keys: "Space", action: qsTr("暂停 / 恢复记录") },
+                    { keys: ",", action: qsTr("打开设置与云同步") },
+                    { keys: "?", action: qsTr("显示或隐藏快捷键") },
+                    { keys: "Q", action: qsTr("退出") }
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    spacing: 24
+                    Label {
+                        Layout.preferredWidth: 72
+                        text: modelData.keys
+                        color: theme.accent
+                        font.bold: true
+                    }
+                    Label { text: modelData.action }
+                }
+            }
+        }
+    }
+}

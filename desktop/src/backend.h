@@ -1,0 +1,149 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+class Backend : public QObject {
+    Q_OBJECT
+
+    Q_PROPERTY(QString date READ date NOTIFY changed)
+    Q_PROPERTY(QString dateLabel READ dateLabel NOTIFY changed)
+    Q_PROPERTY(bool isToday READ isToday NOTIFY changed)
+    Q_PROPERTY(bool loading READ loading NOTIFY changed)
+    Q_PROPERTY(bool syncing READ syncing NOTIFY changed)
+    Q_PROPERTY(bool reachable READ reachable NOTIFY changed)
+    Q_PROPERTY(bool paused READ paused NOTIFY changed)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(QString remoteSyncUrl READ remoteSyncUrl NOTIFY changed)
+    Q_PROPERTY(bool remoteHasToken READ remoteHasToken NOTIFY changed)
+    Q_PROPERTY(QString remoteSyncStatus READ remoteSyncStatus NOTIFY changed)
+    Q_PROPERTY(QString remoteLastError READ remoteLastError NOTIFY changed)
+
+    Q_PROPERTY(qint64 activeMs READ activeMs NOTIFY changed)
+    Q_PROPERTY(QString activeLabel READ activeLabel NOTIFY changed)
+    Q_PROPERTY(qint64 dayStartAt READ dayStartAt NOTIFY changed)
+    Q_PROPERTY(qint64 dayEndAt READ dayEndAt NOTIFY changed)
+    Q_PROPERTY(QString selectedDeviceId READ selectedDeviceId NOTIFY changed)
+    Q_PROPERTY(QVariantList deviceTotals READ deviceTotals NOTIFY changed)
+    Q_PROPERTY(QVariantList appModules READ appModules NOTIFY changed)
+    Q_PROPERTY(QVariantMap offlineGap READ offlineGap NOTIFY changed)
+
+    Q_PROPERTY(QString planTitle READ planTitle NOTIFY changed)
+    Q_PROPERTY(QString planGuardrail READ planGuardrail NOTIFY changed)
+    Q_PROPERTY(QVariantList planGroups READ planGroups NOTIFY changed)
+    Q_PROPERTY(QVariantList todayFocusTasks READ todayFocusTasks NOTIFY changed)
+    Q_PROPERTY(int totalTaskCount READ totalTaskCount NOTIFY changed)
+    Q_PROPERTY(int doneTaskCount READ doneTaskCount NOTIFY changed)
+
+public:
+    explicit Backend(QObject *parent = nullptr);
+
+    QString date() const { return m_date; }
+    QString dateLabel() const;
+    bool isToday() const;
+    bool loading() const { return m_loading; }
+    bool syncing() const { return m_syncing; }
+    bool reachable() const { return m_reachable; }
+    bool paused() const { return m_paused; }
+    QString statusText() const { return m_statusText; }
+    QString remoteSyncUrl() const { return m_remoteSyncUrl; }
+    bool remoteHasToken() const { return m_remoteHasToken; }
+    QString remoteSyncStatus() const { return m_remoteSyncStatus; }
+    QString remoteLastError() const { return m_remoteLastError; }
+
+    qint64 activeMs() const { return m_activeMs; }
+    QString activeLabel() const { return formatDuration(m_activeMs); }
+    qint64 dayStartAt() const { return m_dayStartAt; }
+    qint64 dayEndAt() const { return m_dayEndAt; }
+    QString selectedDeviceId() const { return m_selectedDeviceId; }
+    QVariantList deviceTotals() const { return m_deviceTotals; }
+    QVariantList appModules() const { return m_filteredAppModules; }
+    QVariantMap offlineGap() const { return m_offlineGap; }
+
+    QString planTitle() const { return m_planTitle; }
+    QString planGuardrail() const { return m_planGuardrail; }
+    QVariantList planGroups() const { return m_planGroups; }
+    QVariantList todayFocusTasks() const { return m_todayFocusTasks; }
+    int totalTaskCount() const { return m_totalTaskCount; }
+    int doneTaskCount() const { return m_doneTaskCount; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void stepDate(int deltaDays);
+    Q_INVOKABLE void goToday();
+    Q_INVOKABLE void selectDevice(const QString &deviceId);
+    Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void syncNow(bool full = false);
+    Q_INVOKABLE void toggleTaskStatus(const QString &taskId);
+    Q_INVOKABLE void toggleChecklistItem(const QString &taskId, const QString &itemId);
+    Q_INVOKABLE void addChecklistItem(const QString &taskId, const QString &text);
+    Q_INVOKABLE void createPlanTask(const QString &title, const QString &groupName, const QString &deadline, int targetDailyMin);
+    Q_INVOKABLE void deletePlanTask(const QString &taskId);
+    Q_INVOKABLE void importPlanMarkdown(const QString &text, const QString &mode);
+    Q_INVOKABLE void logOfflineGap(const QString &category, const QString &title);
+    Q_INVOKABLE void saveRemoteSync(const QString &url, const QString &token);
+    Q_INVOKABLE void setWindowActive(bool active);
+    Q_INVOKABLE static QString formatDuration(qint64 ms);
+    Q_INVOKABLE static QString formatClock(qint64 epochMs);
+
+    // Helpers used by unit tests to inject JSON without a live HTTP server.
+    void applyTimelineJson(const QJsonObject &obj);
+    void applyPlanJson(const QJsonObject &obj);
+    void applySettingsJson(const QJsonObject &obj);
+
+signals:
+    void changed();
+
+private:
+    static QString physiologicalToday();
+    static QString categoryLabel(const QString &cat);
+    static QString categoryColor(const QString &cat);
+    static QString daysLeftText(const QString &deadline);
+
+    void setStatusMessage(const QString &msg);
+    void rebuildFilteredModules();
+    void fetchTimeline();
+    void fetchPlan();
+    void fetchStatus();
+    void fetchSettings();
+    void sendJson(const QByteArray &method, const QString &path, const QJsonObject &body, std::function<void(bool, const QJsonObject &, const QString &)> cb);
+
+    QString m_baseUrl;
+    QNetworkAccessManager m_nam;
+    QTimer m_pollTimer;
+    QTimer m_toastTimer;
+    bool m_windowActive = true;
+
+    QString m_date;
+    bool m_loading = false;
+    bool m_syncing = false;
+    bool m_reachable = true;
+    bool m_paused = false;
+    QString m_statusText;
+    QString m_remoteSyncUrl;
+    bool m_remoteHasToken = false;
+    QString m_remoteSyncStatus;
+    QString m_remoteLastError;
+
+    qint64 m_activeMs = 0;
+    qint64 m_dayStartAt = 0;
+    qint64 m_dayEndAt = 0;
+    QString m_selectedDeviceId;
+    QVariantList m_deviceTotals;
+    QVariantList m_rawAppModules;
+    QVariantList m_filteredAppModules;
+    QVariantMap m_offlineGap;
+
+    QString m_planTitle;
+    QString m_planGuardrail;
+    QJsonArray m_rawTasks;
+    QVariantList m_planGroups;
+    QVariantList m_todayFocusTasks;
+    int m_totalTaskCount = 0;
+    int m_doneTaskCount = 0;
+};

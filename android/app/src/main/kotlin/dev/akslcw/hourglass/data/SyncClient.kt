@@ -194,4 +194,82 @@ object SyncClient {
       }
     }
   }
+
+  private suspend fun planRequest(
+    context: Context,
+    method: String,
+    path: String,
+    payload: JSONObject? = null,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    val prefs = PrefsStore(context)
+    val cfg = prefs.loadPairing() ?: return@withContext Result.failure(IllegalStateException("尚未连接云端主机"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接到同步主机"))
+    try {
+      val conn = (URL("$activeUrl$path").openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        if (payload != null) {
+          doOutput = true
+          setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+      }
+      try {
+        if (payload != null) {
+          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+          return@withContext Result.failure(IllegalStateException("请求失败（HTTP $code）"))
+        }
+      } finally {
+        conn.disconnect()
+      }
+      pullMergedSummary(activeUrl, cfg.token, prefs, System.currentTimeMillis())
+      Result.success(Unit)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun togglePlanTaskStatus(context: Context, taskId: String, nextStatus: String): Result<Unit> =
+    planRequest(context, "PATCH", "/sync/v1/plan/tasks/$taskId", JSONObject().put("status", nextStatus))
+
+  suspend fun updatePlanTaskChecklist(context: Context, taskId: String, items: List<PlanChecklistItem>): Result<Unit> {
+    val arr = JSONArray()
+    for (c in items) {
+      arr.put(JSONObject().put("id", c.id).put("text", c.text).put("done", c.done))
+    }
+    return planRequest(context, "PATCH", "/sync/v1/plan/tasks/$taskId", JSONObject().put("checklist", arr))
+  }
+
+  suspend fun createPlanTask(
+    context: Context,
+    title: String,
+    groupName: String,
+    deadline: String,
+    targetDailyMin: Int,
+  ): Result<Unit> = planRequest(
+    context,
+    "POST",
+    "/sync/v1/plan/tasks",
+    JSONObject()
+      .put("title", title.trim())
+      .put("groupName", groupName.trim())
+      .put("deadline", deadline.trim())
+      .put("targetDailyMin", targetDailyMin.coerceAtLeast(10)),
+  )
+
+  suspend fun deletePlanTask(context: Context, taskId: String): Result<Unit> =
+    planRequest(context, "DELETE", "/sync/v1/plan/tasks/$taskId")
+
+  suspend fun importPlanMarkdown(context: Context, text: String, replace: Boolean): Result<Unit> =
+    planRequest(
+      context,
+      "POST",
+      "/sync/v1/plan/import",
+      JSONObject().put("text", text).put("mode", if (replace) "replace" else "append"),
+    )
 }

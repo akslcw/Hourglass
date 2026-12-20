@@ -234,7 +234,7 @@ BarWidget {
   function openWebApp() {
     root.popupOpen = false
     if (root.bar) {
-      root.bar.run("xdg-open http://127.0.0.1:" + root.apiPort)
+      root.bar.run("hyprctl dispatch focuswindow class:^hourglass-app$ || ~/.local/bin/hourglass-app")
     }
   }
 

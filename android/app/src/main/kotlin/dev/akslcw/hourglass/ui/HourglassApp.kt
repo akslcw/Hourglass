@@ -86,9 +86,11 @@ import dev.akslcw.hourglass.data.LocalLifeEntry
 import dev.akslcw.hourglass.data.MergedAppModule
 import dev.akslcw.hourglass.data.MergedCategoryTotal
 import dev.akslcw.hourglass.data.MergedDeviceTotal
+import dev.akslcw.hourglass.data.MergedPlanTask
 import dev.akslcw.hourglass.data.MergedSession
 import dev.akslcw.hourglass.data.MergedSummary
 import dev.akslcw.hourglass.data.PairingConfig
+import dev.akslcw.hourglass.data.PlanChecklistItem
 import dev.akslcw.hourglass.data.PrefsStore
 import dev.akslcw.hourglass.data.SyncClient
 import dev.akslcw.hourglass.data.SyncOutcome
@@ -219,6 +221,7 @@ private fun HourglassAppContent() {
   var bannerIsError by remember { mutableStateOf(false) }
 
   var showManualDialog by remember { mutableStateOf(false) }
+  var showSettingsSheet by remember { mutableStateOf(false) }
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
@@ -251,6 +254,22 @@ private fun HourglassAppContent() {
       todayTotalMs = 0L
       todayApps = emptyList()
       localModules = emptyList()
+    }
+  }
+
+  fun runPlanAction(successMsg: String? = null, block: suspend () -> Result<Unit>) {
+    scope.launch {
+      syncing = true
+      val res = block()
+      syncing = false
+      res.onSuccess {
+        bannerIsError = false
+        if (successMsg != null) bannerMsg = successMsg
+        refreshLocal()
+      }.onFailure { err ->
+        bannerIsError = true
+        bannerMsg = err.message ?: "操作失败"
+      }
     }
   }
 
@@ -357,7 +376,13 @@ private fun HourglassAppContent() {
             onToggleScope = { scopeAllDevices = it },
             onToggleShowAll = { showAllApps = !showAllApps },
             onTapSyncPill = {
-              if (pairing == null) selectedTab = 1 else triggerSync()
+              if (pairing == null) showSettingsSheet = true else triggerSync()
+            },
+            onOpenSettings = { showSettingsSheet = true },
+            onOpenPlanTab = { selectedTab = 1 },
+            onTogglePlanTask = { task ->
+              val next = if (task.status == "done") "active" else "done"
+              runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
             },
             onRequestUsageAccess = {
               context.startActivity(
@@ -372,30 +397,40 @@ private fun HourglassAppContent() {
             },
           )
         } else {
-          SyncTab(
+          PlanTab(
             pairing = pairing,
-            hasUsageAccess = hasUsageAccess,
-            lastSyncedAt = lastSyncedAt,
-            lastStatus = lastStatus,
+            plan = mergedSummary?.plan,
             syncing = syncing,
             bannerMsg = bannerMsg,
             bannerIsError = bannerIsError,
-            excludedPackages = excludedPkgs,
-            todayApps = todayApps,
+            onOpenSettings = { showSettingsSheet = true },
             onSyncNow = { triggerSync() },
-            onScanQr = ::launchQrScan,
-            onPasteCode = { showManualDialog = true },
-            onRestoreExcluded = { pkg ->
-              prefs.toggleExcludedPackage(pkg)
-              refreshLocal()
+            onToggleTask = { task ->
+              val next = if (task.status == "done") "active" else "done"
+              runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
             },
-            onUnpair = {
-              SyncWorker.cancel(context)
-              prefs.clearPairing()
-              bannerIsError = false
-              bannerMsg = "已解除配对"
-              refreshLocal()
+            onUpdateChecklist = { task, items ->
+              runPlanAction { SyncClient.updatePlanTaskChecklist(context, task.id, items) }
             },
+            onCreateTask = { title, group, deadline, mins ->
+              runPlanAction("已添加计划任务") {
+                SyncClient.createPlanTask(context, title, group, deadline, mins)
+              }
+            },
+            onDeleteTask = { task ->
+              runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
+            },
+            onImportMarkdown = { text, replace ->
+              runPlanAction("已导入计划") { SyncClient.importPlanMarkdown(context, text, replace) }
+            },
+            surfaceColor = SurfaceIvory,
+            surfaceWarmColor = SurfacePill,
+            hairlineColor = HairlineWarm,
+            inkPrimary = InkEspresso,
+            inkSecondary = InkStone,
+            inkMuted = InkSand,
+            accentColor = SandAccent,
+            warnColor = OchreWarn,
           )
         }
       }
@@ -403,13 +438,64 @@ private fun HourglassAppContent() {
       // Floating Capsule Bottom Dock
       FloatingCapsuleDock(
         selectedTab = selectedTab,
-        needsSyncSetup = pairing == null,
+        needsSyncSetup = false,
         onSelect = { selectedTab = it },
         modifier = Modifier
           .align(Alignment.BottomCenter)
           .navigationBarsPadding()
           .padding(bottom = 16.dp),
       )
+    }
+  }
+
+  // Settings & Cloud Sync Sheet (tucked cleanly behind top-right gear icon)
+  if (showSettingsSheet) {
+    val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { showSettingsSheet = false },
+      sheetState = settingsSheetState,
+      containerColor = CanvasSand,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 22.dp)
+          .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+      ) {
+        SyncTab(
+          pairing = pairing,
+          hasUsageAccess = hasUsageAccess,
+          lastSyncedAt = lastSyncedAt,
+          lastStatus = lastStatus,
+          syncing = syncing,
+          bannerMsg = bannerMsg,
+          bannerIsError = bannerIsError,
+          excludedPackages = excludedPkgs,
+          todayApps = todayApps,
+          onSyncNow = { triggerSync() },
+          onScanQr = {
+            showSettingsSheet = false
+            launchQrScan()
+          },
+          onPasteCode = {
+            showSettingsSheet = false
+            showManualDialog = true
+          },
+          onRestoreExcluded = { pkg ->
+            prefs.toggleExcludedPackage(pkg)
+            refreshLocal()
+          },
+          onUnpair = {
+            SyncWorker.cancel(context)
+            prefs.clearPairing()
+            bannerIsError = false
+            bannerMsg = "已解除配对"
+            refreshLocal()
+          },
+        )
+      }
     }
   }
 
@@ -772,6 +858,9 @@ private fun TodayTab(
   onToggleScope: (Boolean) -> Unit,
   onToggleShowAll: () -> Unit,
   onTapSyncPill: () -> Unit,
+  onOpenSettings: () -> Unit,
+  onOpenPlanTab: () -> Unit,
+  onTogglePlanTask: (MergedPlanTask) -> Unit,
   onRequestUsageAccess: () -> Unit,
   onPickLifePreset: (LifePreset) -> Unit,
   onTapModule: (MergedAppModule) -> Unit,
@@ -804,30 +893,51 @@ private fun TodayTab(
       lastSyncedAt > 0L -> SageOk to "已同步 ${formatClock(lastSyncedAt)}"
       else -> OchreWarn to "待同步"
     }
-    Surface(
-      modifier = Modifier
-        .clip(RoundedCornerShape(999.dp))
-        .clickable { onTapSyncPill() },
-      shape = RoundedCornerShape(999.dp),
-      color = SurfaceIvory,
-      border = BorderStroke(1.dp, HairlineWarm),
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      Surface(
+        modifier = Modifier
+          .clip(RoundedCornerShape(999.dp))
+          .clickable { onTapSyncPill() },
+        shape = RoundedCornerShape(999.dp),
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, HairlineWarm),
       ) {
-        Box(
-          modifier = Modifier
-            .size(6.dp)
-            .clip(CircleShape)
-            .background(dotColor),
-        )
+        Row(
+          modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(6.dp)
+              .clip(CircleShape)
+              .background(dotColor),
+          )
+          Text(
+            text = pillText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = InkStone,
+          )
+        }
+      }
+
+      Surface(
+        modifier = Modifier
+          .clip(CircleShape)
+          .clickable { onOpenSettings() },
+        shape = CircleShape,
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, HairlineWarm),
+      ) {
         Text(
-          text = pillText,
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Medium,
+          text = "⚙",
+          fontSize = 15.sp,
           color = InkStone,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
       }
     }
@@ -1045,6 +1155,18 @@ private fun TodayTab(
       }
     }
   }
+
+  // 1.5 Today Focus Tasks (unified with Plan tab)
+  TodayFocusStrip(
+    plan = mergedSummary?.plan,
+    onToggleTask = onTogglePlanTask,
+    onOpenPlanTab = onOpenPlanTab,
+    surfaceColor = SurfaceIvory,
+    hairlineColor = HairlineWarm,
+    inkPrimary = InkEspresso,
+    inkMuted = InkSand,
+    accentColor = SandAccent,
+  )
 
   // 2. Quick Offline Life Strip
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1669,7 +1791,7 @@ private fun FloatingCapsuleDock(
         onClick = { onSelect(0) },
       )
       DockItem(
-        label = "同步",
+        label = "计划",
         active = selectedTab == 1,
         showDot = needsSyncSetup,
         onClick = { onSelect(1) },
@@ -1896,6 +2018,9 @@ private fun TodayTabPreviewBody() {
           onToggleScope = {},
           onToggleShowAll = {},
           onTapSyncPill = {},
+          onOpenSettings = {},
+          onOpenPlanTab = {},
+          onTogglePlanTask = {},
           onRequestUsageAccess = {},
           onPickLifePreset = {},
           onTapModule = {},

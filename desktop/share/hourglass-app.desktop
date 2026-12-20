@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=沙漏 Hourglass
+Name[en]=Hourglass
+Comment=跨设备时间节奏与阶段计划
+Comment[en]=Cross-device time rhythm and stage plans
+Exec=hourglass-app
+Icon=hourglass-app
+Terminal=false
+Categories=Utility;Office;
+StartupWMClass=hourglass-app

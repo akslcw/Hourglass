@@ -1,0 +1,722 @@
+#include "backend.h"
+
+#include <QDate>
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QUrl>
+#include <QUuid>
+#include <algorithm>
+
+Backend::Backend(QObject *parent)
+    : QObject(parent),
+      m_baseUrl(qEnvironmentVariable("HOURGLASS_API_URL", "http://127.0.0.1:7468")),
+      m_date(physiologicalToday()) {
+    while (m_baseUrl.endsWith('/'))
+        m_baseUrl.chop(1);
+
+    m_pollTimer.setInterval(30000);
+    connect(&m_pollTimer, &QTimer::timeout, this, [this] {
+        if (m_windowActive)
+            refresh();
+    });
+
+    m_toastTimer.setSingleShot(true);
+    m_toastTimer.setInterval(3200);
+    connect(&m_toastTimer, &QTimer::timeout, this, [this] {
+        if (!m_statusText.isEmpty()) {
+            m_statusText.clear();
+            emit changed();
+        }
+    });
+
+    if (!qEnvironmentVariableIsSet("HOURGLASS_NO_AUTO_FETCH")) {
+        QTimer::singleShot(0, this, &Backend::refresh);
+        m_pollTimer.start();
+    }
+}
+
+QString Backend::physiologicalToday() {
+    QDateTime now = QDateTime::currentDateTime();
+    if (now.time().hour() < 4)
+        now = now.addDays(-1);
+    return now.date().toString(Qt::ISODate);
+}
+
+bool Backend::isToday() const {
+    return m_date == physiologicalToday();
+}
+
+QString Backend::dateLabel() const {
+    const QDate d = QDate::fromString(m_date, Qt::ISODate);
+    const QDate today = QDate::fromString(physiologicalToday(), Qt::ISODate);
+    if (!d.isValid())
+        return m_date;
+    const QString md = QStringLiteral("%1月%2日").arg(d.month()).arg(d.day());
+    const qint64 diff = d.daysTo(today);
+    if (diff == 0)
+        return QStringLiteral("今天 · ") + md;
+    if (diff == 1)
+        return QStringLiteral("昨天 · ") + md;
+    if (diff == 2)
+        return QStringLiteral("前天 · ") + md;
+    return md;
+}
+
+QString Backend::formatDuration(qint64 ms) {
+    if (ms <= 0)
+        return QStringLiteral("0 分");
+    const qint64 totalMin = (ms + 30000) / 60000;
+    if (totalMin <= 0)
+        return QStringLiteral("<1 分");
+    const qint64 h = totalMin / 60;
+    const qint64 m = totalMin % 60;
+    if (h > 0 && m > 0)
+        return QStringLiteral("%1 小时 %2 分").arg(h).arg(m);
+    if (h > 0)
+        return QStringLiteral("%1 小时").arg(h);
+    return QStringLiteral("%1 分").arg(m);
+}
+
+QString Backend::formatClock(qint64 epochMs) {
+    if (epochMs <= 0)
+        return QStringLiteral("--:--");
+    return QDateTime::fromMSecsSinceEpoch(epochMs).toString(QStringLiteral("HH:mm"));
+}
+
+QString Backend::categoryLabel(const QString &cat) {
+    if (cat == "work") return QStringLiteral("工作");
+    if (cat == "study") return QStringLiteral("学习");
+    if (cat == "leisure") return QStringLiteral("娱乐");
+    if (cat == "social") return QStringLiteral("社交");
+    if (cat == "tools") return QStringLiteral("工具");
+    if (cat == "meal") return QStringLiteral("饮食");
+    if (cat == "sleep") return QStringLiteral("睡眠");
+    if (cat == "exercise") return QStringLiteral("运动");
+    if (cat == "commute") return QStringLiteral("通勤");
+    return QStringLiteral("其他");
+}
+
+QString Backend::categoryColor(const QString &cat) {
+    if (cat == "work") return QStringLiteral("#C86B3C");
+    if (cat == "study") return QStringLiteral("#3B7A57");
+    if (cat == "leisure") return QStringLiteral("#A8556B");
+    if (cat == "social") return QStringLiteral("#4C78A8");
+    if (cat == "tools") return QStringLiteral("#8C7B6B");
+    return QStringLiteral("#7A756E");
+}
+
+QString Backend::daysLeftText(const QString &deadline) {
+    if (deadline.trimmed().isEmpty())
+        return QString();
+    const QDate target = QDate::fromString(deadline.trimmed(), Qt::ISODate);
+    if (!target.isValid())
+        return deadline;
+    const qint64 days = QDate::currentDate().daysTo(target);
+    if (days > 0)
+        return QStringLiteral("距目标 %1 天").arg(days);
+    if (days == 0)
+        return QStringLiteral("就在今天");
+    return QStringLiteral("已过 %1 天").arg(-days);
+}
+
+void Backend::setStatusMessage(const QString &msg) {
+    m_statusText = msg;
+    if (!msg.isEmpty())
+        m_toastTimer.start();
+    emit changed();
+}
+
+void Backend::setWindowActive(bool active) {
+    m_windowActive = active;
+    if (active && !qEnvironmentVariableIsSet("HOURGLASS_NO_AUTO_FETCH"))
+        refresh();
+}
+
+void Backend::refresh() {
+    m_loading = true;
+    emit changed();
+    fetchStatus();
+    fetchTimeline();
+    fetchPlan();
+    fetchSettings();
+}
+
+void Backend::stepDate(int deltaDays) {
+    QDate d = QDate::fromString(m_date, Qt::ISODate);
+    if (!d.isValid())
+        d = QDate::fromString(physiologicalToday(), Qt::ISODate);
+    d = d.addDays(deltaDays);
+    const QDate today = QDate::fromString(physiologicalToday(), Qt::ISODate);
+    if (d > today)
+        d = today;
+    m_date = d.toString(Qt::ISODate);
+    emit changed();
+    refresh();
+}
+
+void Backend::goToday() {
+    m_date = physiologicalToday();
+    emit changed();
+    refresh();
+}
+
+void Backend::selectDevice(const QString &deviceId) {
+    if (m_selectedDeviceId == deviceId)
+        m_selectedDeviceId.clear();
+    else
+        m_selectedDeviceId = deviceId;
+    rebuildFilteredModules();
+    emit changed();
+}
+
+void Backend::sendJson(const QByteArray &method, const QString &path, const QJsonObject &body,
+                       std::function<void(bool, const QJsonObject &, const QString &)> cb) {
+    QNetworkRequest req(QUrl(m_baseUrl + path));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(10000);
+
+    QNetworkReply *reply = nullptr;
+    if (method == "GET") {
+        reply = m_nam.get(req);
+    } else if (method == "DELETE") {
+        reply = m_nam.deleteResource(req);
+    } else {
+        const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        reply = m_nam.sendCustomRequest(req, method, payload);
+    }
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cb = std::move(cb)] {
+        reply->deleteLater();
+        const QByteArray raw = reply->readAll();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            const QString errMsg = obj.value("error").toString().isEmpty()
+                ? reply->errorString()
+                : obj.value("error").toString();
+            cb(false, obj, errMsg);
+            return;
+        }
+        cb(true, obj, QString());
+    });
+}
+
+void Backend::fetchStatus() {
+    sendJson("GET", QStringLiteral("/api/status"), {}, [this](bool ok, const QJsonObject &obj, const QString &) {
+        m_reachable = ok;
+        if (ok) {
+            const qint64 pausedUntil = static_cast<qint64>(obj.value("pausedUntil").toDouble(0));
+            m_paused = pausedUntil > QDateTime::currentMSecsSinceEpoch();
+        }
+        emit changed();
+    });
+}
+
+void Backend::fetchTimeline() {
+    sendJson("GET", QStringLiteral("/api/timeline?date=") + m_date, {},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_loading = false;
+                 m_reachable = ok;
+                 if (ok) {
+                     applyTimelineJson(obj);
+                 } else {
+                     setStatusMessage(QStringLiteral("无法连接本机引擎：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::fetchPlan() {
+    sendJson("GET", QStringLiteral("/api/plan?date=") + m_date, {},
+             [this](bool ok, const QJsonObject &obj, const QString &) {
+                 if (ok) {
+                     applyPlanJson(obj);
+                     emit changed();
+                 }
+             });
+}
+
+void Backend::fetchSettings() {
+    sendJson("GET", QStringLiteral("/api/settings"), {},
+             [this](bool ok, const QJsonObject &obj, const QString &) {
+                 if (ok) {
+                     applySettingsJson(obj);
+                     emit changed();
+                 }
+             });
+}
+
+void Backend::applyTimelineJson(const QJsonObject &obj) {
+    m_activeMs = static_cast<qint64>(obj.value("activeMs").toDouble(0));
+    m_dayStartAt = static_cast<qint64>(obj.value("dayStartAt").toDouble(0));
+    m_dayEndAt = static_cast<qint64>(obj.value("dayEndAt").toDouble(0));
+
+    m_deviceTotals.clear();
+    const QJsonArray devs = obj.value("deviceTotals").toArray();
+    for (const QJsonValue &v : devs) {
+        const QJsonObject d = v.toObject();
+        const QString plat = d.value("platform").toString();
+        QString name = d.value("deviceName").toString().trimmed();
+        if (name.isEmpty())
+            name = plat.startsWith("android") ? QStringLiteral("Android") : QStringLiteral("本机");
+        const qint64 dur = static_cast<qint64>(d.value("durationMs").toDouble(0));
+        m_deviceTotals.append(QVariantMap{
+            {"deviceId", d.value("deviceId").toString()},
+            {"deviceName", name},
+            {"platform", plat},
+            {"durationMs", dur},
+            {"durationLabel", formatDuration(dur)},
+        });
+    }
+
+    m_rawAppModules.clear();
+    const QJsonArray apps = obj.value("appSummaries").toArray();
+    for (const QJsonValue &v : apps) {
+        const QJsonObject a = v.toObject();
+        const QString cat = a.value("category").toString("other");
+        QVariantList devList;
+        for (const QJsonValue &dv : a.value("devices").toArray()) {
+            const QJsonObject d = dv.toObject();
+            const qint64 dur = static_cast<qint64>(d.value("durationMs").toDouble(0));
+            const QString plat = d.value("platform").toString();
+            QString name = d.value("deviceName").toString().trimmed();
+            if (name.isEmpty())
+                name = plat.startsWith("android") ? QStringLiteral("Android") : QStringLiteral("本机");
+            devList.append(QVariantMap{
+                {"deviceId", d.value("deviceId").toString()},
+                {"deviceName", name},
+                {"platform", plat},
+                {"durationMs", dur},
+                {"durationLabel", formatDuration(dur)},
+            });
+        }
+        QVariantList segList;
+        for (const QJsonValue &sv : a.value("segments").toArray()) {
+            const QJsonObject s = sv.toObject();
+            const qint64 st = static_cast<qint64>(s.value("startedAt").toDouble(0));
+            const qint64 en = static_cast<qint64>(s.value("endedAt").toDouble(0));
+            const qint64 dur = static_cast<qint64>(s.value("durationMs").toDouble(0));
+            const QString plat = s.value("devicePlatform").toString();
+            QString dname = s.value("deviceName").toString().trimmed();
+            if (dname.isEmpty())
+                dname = plat.startsWith("android") ? QStringLiteral("Android") : QStringLiteral("本机");
+            segList.append(QVariantMap{
+                {"id", s.value("id").toString()},
+                {"startedAt", st},
+                {"endedAt", en},
+                {"durationMs", dur},
+                {"durationLabel", formatDuration(dur)},
+                {"rangeLabel", formatClock(st) + QStringLiteral("–") + formatClock(en)},
+                {"deviceId", s.value("deviceId").toString()},
+                {"deviceName", dname},
+                {"title", s.value("title").toString()},
+            });
+        }
+        const qint64 total = static_cast<qint64>(a.value("totalMs").toDouble(0));
+        m_rawAppModules.append(QVariantMap{
+            {"key", a.value("key").toString()},
+            {"label", a.value("label").toString()},
+            {"category", cat},
+            {"categoryLabel", categoryLabel(cat)},
+            {"categoryColor", categoryColor(cat)},
+            {"totalMs", total},
+            {"durationLabel", formatDuration(total)},
+            {"sessionCount", a.value("sessionCount").toInt(segList.size())},
+            {"devices", devList},
+            {"segments", segList},
+        });
+    }
+
+    // Find latest offline gap for gentle quick-log prompt.
+    m_offlineGap.clear();
+    const QJsonArray segs = obj.value("segments").toArray();
+    for (int i = segs.size() - 1; i >= 0; --i) {
+        const QJsonObject s = segs[i].toObject();
+        if (s.value("kind").toString() == "offline") {
+            const qint64 st = static_cast<qint64>(s.value("startedAt").toDouble(0));
+            const qint64 en = static_cast<qint64>(s.value("endedAt").toDouble(0));
+            const qint64 dur = static_cast<qint64>(s.value("durationMs").toDouble(0));
+            if (dur >= 15 * 60000) {
+                m_offlineGap = QVariantMap{
+                    {"id", s.value("id").toString()},
+                    {"startedAt", st},
+                    {"endedAt", en},
+                    {"durationMs", dur},
+                    {"durationLabel", formatDuration(dur)},
+                    {"rangeLabel", formatClock(st) + QStringLiteral("–") + formatClock(en)},
+                };
+                break;
+            }
+        }
+    }
+
+    rebuildFilteredModules();
+}
+
+void Backend::rebuildFilteredModules() {
+    QVariantList out;
+    qint64 maxDur = 1;
+    for (const QVariant &v : m_rawAppModules) {
+        QVariantMap item = v.toMap();
+        if (!m_selectedDeviceId.isEmpty()) {
+            const QVariantList segs = item.value("segments").toList();
+            QVariantList devSegs;
+            qint64 dur = 0;
+            for (const QVariant &sv : segs) {
+                const QVariantMap sm = sv.toMap();
+                if (sm.value("deviceId").toString() == m_selectedDeviceId) {
+                    devSegs.append(sm);
+                    dur += sm.value("durationMs").toLongLong();
+                }
+            }
+            if (devSegs.isEmpty())
+                continue;
+            const QVariantList devs = item.value("devices").toList();
+            QVariantList filteredDevs;
+            for (const QVariant &dv : devs) {
+                const QVariantMap dm = dv.toMap();
+                if (dm.value("deviceId").toString() == m_selectedDeviceId) {
+                    dur = dm.value("durationMs").toLongLong();
+                    filteredDevs.append(dm);
+                    break;
+                }
+            }
+            item["totalMs"] = dur;
+            item["durationLabel"] = formatDuration(dur);
+            item["sessionCount"] = devSegs.size();
+            item["segments"] = devSegs;
+            item["devices"] = filteredDevs;
+        }
+        maxDur = std::max(maxDur, item.value("totalMs").toLongLong());
+        out.append(item);
+    }
+
+    std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value("totalMs").toLongLong() > b.toMap().value("totalMs").toLongLong();
+    });
+    for (QVariant &v : out) {
+        QVariantMap m = v.toMap();
+        m["ratio"] = static_cast<double>(m.value("totalMs").toLongLong()) / static_cast<double>(maxDur);
+        v = m;
+    }
+    m_filteredAppModules = out;
+}
+
+void Backend::applyPlanJson(const QJsonObject &obj) {
+    const QJsonObject plan = obj.value("plan").toObject();
+    m_planTitle = plan.value("title").toString(QStringLiteral("阶段计划"));
+    m_planGuardrail = plan.value("guardrail").toString();
+    m_rawTasks = obj.value("tasks").toArray();
+
+    m_planGroups.clear();
+    m_todayFocusTasks.clear();
+    m_totalTaskCount = 0;
+    m_doneTaskCount = 0;
+
+    QStringList groupOrder;
+    QMap<QString, QVariantList> byGroup;
+    QMap<QString, QString> groupDeadline;
+
+    for (const QJsonValue &v : m_rawTasks) {
+        const QJsonObject t = v.toObject();
+        const QString id = t.value("id").toString();
+        QString grp = t.value("groupName").toString().trimmed();
+        if (grp.isEmpty())
+            grp = QStringLiteral("阶段任务");
+        const QString deadline = t.value("deadline").toString().trimmed();
+        const QString status = t.value("status").toString("active");
+        const bool done = (status == "done");
+        m_totalTaskCount++;
+        if (done)
+            m_doneTaskCount++;
+
+        QVariantList chkList;
+        int chkDone = 0;
+        for (const QJsonValue &cv : t.value("checklist").toArray()) {
+            const QJsonObject c = cv.toObject();
+            const bool cd = c.value("done").toBool();
+            if (cd) chkDone++;
+            chkList.append(QVariantMap{
+                {"id", c.value("id").toString()},
+                {"text", c.value("text").toString()},
+                {"done", cd},
+            });
+        }
+
+        const QVariantMap taskMap{
+            {"id", id},
+            {"code", t.value("code").toString()},
+            {"groupName", grp},
+            {"deadline", deadline},
+            {"daysLeftText", daysLeftText(deadline)},
+            {"title", t.value("title").toString()},
+            {"targetDailyMin", t.value("targetDailyMin").toInt(60)},
+            {"status", status},
+            {"done", done},
+            {"checklist", chkList},
+            {"checklistDone", chkDone},
+            {"checklistTotal", chkList.size()},
+        };
+
+        if (!byGroup.contains(grp))
+            groupOrder.append(grp);
+        byGroup[grp].append(taskMap);
+        if (!deadline.isEmpty() && groupDeadline[grp].isEmpty())
+            groupDeadline[grp] = deadline;
+
+        if (!done && m_todayFocusTasks.size() < 3)
+            m_todayFocusTasks.append(taskMap);
+    }
+
+    for (const QString &g : groupOrder) {
+        const QVariantList &tasks = byGroup[g];
+        int gDone = 0;
+        for (const QVariant &tv : tasks) {
+            if (tv.toMap().value("done").toBool())
+                gDone++;
+        }
+        const QString dl = groupDeadline.value(g);
+        m_planGroups.append(QVariantMap{
+            {"groupName", g},
+            {"deadline", dl},
+            {"daysLeftText", daysLeftText(dl)},
+            {"doneCount", gDone},
+            {"totalCount", tasks.size()},
+            {"tasks", tasks},
+        });
+    }
+}
+
+void Backend::applySettingsJson(const QJsonObject &obj) {
+    const QJsonObject rs = obj.value("remoteSync").toObject();
+    m_remoteSyncUrl = rs.value("url").toString();
+    m_remoteHasToken = rs.value("hasToken").toBool();
+    m_remoteLastError = rs.value("lastError").toString();
+    const qint64 lastAt = static_cast<qint64>(rs.value("lastSyncAt").toDouble(0));
+    if (m_remoteSyncUrl.isEmpty() || !m_remoteHasToken) {
+        m_remoteSyncStatus = QStringLiteral("未配置云端");
+    } else if (!m_remoteLastError.isEmpty()) {
+        m_remoteSyncStatus = QStringLiteral("同步异常");
+    } else if (lastAt <= 0) {
+        m_remoteSyncStatus = QStringLiteral("等待首次同步");
+    } else {
+        const qint64 agoSec = (QDateTime::currentMSecsSinceEpoch() - lastAt) / 1000;
+        if (agoSec < 90)
+            m_remoteSyncStatus = QStringLiteral("云端已同步 · 刚刚");
+        else if (agoSec < 3600)
+            m_remoteSyncStatus = QStringLiteral("云端已同步 · %1 分钟前").arg(agoSec / 60);
+        else
+            m_remoteSyncStatus = QStringLiteral("云端已同步 · ") + formatClock(lastAt);
+    }
+}
+
+void Backend::togglePause() {
+    if (m_paused) {
+        sendJson("POST", QStringLiteral("/api/resume"), {}, [this](bool ok, const QJsonObject &, const QString &err) {
+            if (ok) {
+                m_paused = false;
+                setStatusMessage(QStringLiteral("已恢复记录"));
+                fetchStatus();
+            } else {
+                setStatusMessage(err);
+            }
+        });
+    } else {
+        sendJson("POST", QStringLiteral("/api/pause"), {{"minutes", 30}},
+                 [this](bool ok, const QJsonObject &, const QString &err) {
+                     if (ok) {
+                         m_paused = true;
+                         setStatusMessage(QStringLiteral("已暂停记录 30 分钟"));
+                         fetchStatus();
+                     } else {
+                         setStatusMessage(err);
+                     }
+                 });
+    }
+}
+
+void Backend::syncNow(bool full) {
+    if (m_syncing)
+        return;
+    m_syncing = true;
+    emit changed();
+    const QString path = full ? QStringLiteral("/api/sync/now?full=1") : QStringLiteral("/api/sync/now");
+    sendJson("POST", path, {}, [this, full](bool ok, const QJsonObject &obj, const QString &err) {
+        m_syncing = false;
+        if (ok) {
+            const int pushed = obj.value("pushed").toInt();
+            const int pulled = obj.value("pulled").toInt();
+            setStatusMessage(QStringLiteral("%1同步完成：上传 %2 条，拉取 %3 条")
+                                 .arg(full ? QStringLiteral("全量") : QStringLiteral("双向"))
+                                 .arg(pushed)
+                                 .arg(pulled));
+            refresh();
+        } else {
+            setStatusMessage(QStringLiteral("同步失败：") + err);
+            fetchSettings();
+        }
+        emit changed();
+    });
+}
+
+void Backend::toggleTaskStatus(const QString &taskId) {
+    QString nextStatus = QStringLiteral("done");
+    for (const QJsonValue &v : m_rawTasks) {
+        const QJsonObject t = v.toObject();
+        if (t.value("id").toString() == taskId) {
+            nextStatus = (t.value("status").toString() == "done") ? QStringLiteral("active") : QStringLiteral("done");
+            break;
+        }
+    }
+    sendJson("PATCH", QStringLiteral("/api/plan/tasks/") + taskId, {{"status", nextStatus}},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(err);
+                 }
+             });
+}
+
+void Backend::toggleChecklistItem(const QString &taskId, const QString &itemId) {
+    QJsonArray updated;
+    bool found = false;
+    for (const QJsonValue &v : m_rawTasks) {
+        const QJsonObject t = v.toObject();
+        if (t.value("id").toString() != taskId)
+            continue;
+        for (const QJsonValue &cv : t.value("checklist").toArray()) {
+            QJsonObject c = cv.toObject();
+            if (c.value("id").toString() == itemId) {
+                c["done"] = !c.value("done").toBool();
+                found = true;
+            }
+            updated.append(c);
+        }
+        break;
+    }
+    if (!found)
+        return;
+    sendJson("PATCH", QStringLiteral("/api/plan/tasks/") + taskId, {{"checklist", updated}},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok)
+                     fetchPlan();
+                 else
+                     setStatusMessage(err);
+             });
+}
+
+void Backend::addChecklistItem(const QString &taskId, const QString &text) {
+    const QString clean = text.trimmed();
+    if (clean.isEmpty())
+        return;
+    QJsonArray updated;
+    for (const QJsonValue &v : m_rawTasks) {
+        const QJsonObject t = v.toObject();
+        if (t.value("id").toString() != taskId)
+            continue;
+        updated = t.value("checklist").toArray();
+        break;
+    }
+    updated.append(QJsonObject{
+        {"id", QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)},
+        {"text", clean},
+        {"done", false},
+    });
+    sendJson("PATCH", QStringLiteral("/api/plan/tasks/") + taskId, {{"checklist", updated}},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok)
+                     fetchPlan();
+                 else
+                     setStatusMessage(err);
+             });
+}
+
+void Backend::createPlanTask(const QString &title, const QString &groupName, const QString &deadline, int targetDailyMin) {
+    const QString clean = title.trimmed();
+    if (clean.isEmpty())
+        return;
+    sendJson("POST", QStringLiteral("/api/plan/tasks"),
+             QJsonObject{
+                 {"title", clean},
+                 {"groupName", groupName.trimmed()},
+                 {"deadline", deadline.trimmed()},
+                 {"targetDailyMin", targetDailyMin > 0 ? targetDailyMin : 60},
+             },
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已添加计划任务"));
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(err);
+                 }
+             });
+}
+
+void Backend::deletePlanTask(const QString &taskId) {
+    sendJson("DELETE", QStringLiteral("/api/plan/tasks/") + taskId, {},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已删除任务"));
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(err);
+                 }
+             });
+}
+
+void Backend::importPlanMarkdown(const QString &text, const QString &mode) {
+    if (text.trimmed().isEmpty())
+        return;
+    sendJson("POST", QStringLiteral("/api/plan/import"),
+             QJsonObject{{"text", text}, {"mode", mode == "replace" ? "replace" : "append"}},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 if (ok) {
+                     const int count = obj.value("imported").toInt();
+                     setStatusMessage(QStringLiteral("已导入 %1 条计划任务").arg(count));
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(QStringLiteral("导入失败：") + err);
+                 }
+             });
+}
+
+void Backend::logOfflineGap(const QString &category, const QString &title) {
+    if (m_offlineGap.isEmpty())
+        return;
+    sendJson("POST", QStringLiteral("/api/life-entries"),
+             QJsonObject{
+                 {"startedAt", m_offlineGap.value("startedAt").toLongLong()},
+                 {"endedAt", m_offlineGap.value("endedAt").toLongLong()},
+                 {"category", category},
+                 {"title", title},
+             },
+             [this, title](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已记入：") + title);
+                     fetchTimeline();
+                 } else {
+                     setStatusMessage(err);
+                 }
+             });
+}
+
+void Backend::saveRemoteSync(const QString &url, const QString &token) {
+    QJsonObject rs;
+    rs["url"] = url.trimmed();
+    if (!token.trimmed().isEmpty())
+        rs["token"] = token.trimmed();
+    sendJson("PUT", QStringLiteral("/api/settings"), QJsonObject{{"remoteSync", rs}},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 if (ok) {
+                     applySettingsJson(obj);
+                     emit changed();
+                     syncNow(false);
+                 } else {
+                     setStatusMessage(QStringLiteral("保存失败：") + err);
+                 }
+             });
+}
