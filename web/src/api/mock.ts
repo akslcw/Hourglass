@@ -638,6 +638,7 @@ export function createMockApi(): Api {
       activePlan = { id: 'plan-q4', title: input.title, guardrail: input.guardrail }
       return delay(buildPlan(date ?? todayKey()))
     },
+    importPlan: (_input) => delay(buildPlan(todayKey())),
     createPlanTask: (input) => {
       const code = input.code?.trim() || `T${planTasks.length + 1}`
       const t: StoredTask = {

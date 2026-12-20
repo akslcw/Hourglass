@@ -163,20 +163,30 @@ type StagePlan struct {
 	Deleted     bool   `json:"-"`
 }
 
+// ChecklistItem is a lightweight Keep-style daily todo item attached to a PlanTask.
+type ChecklistItem struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	Done bool   `json:"done"`
+}
+
 // PlanTask is an executable subtask under a StagePlan.
 type PlanTask struct {
-	ID             string `json:"id"`
-	PlanID         string `json:"planId"`
-	Code           string `json:"code"`
-	Title          string `json:"title"`
-	TargetDailyMin int    `json:"targetDailyMin"`
-	MatchPattern   string `json:"matchPattern"`
-	Status         string `json:"status"`
-	SortOrder      int    `json:"sortOrder"`
-	DeviceID       string `json:"-"`
-	TZOffsetMin    int    `json:"-"`
-	UpdatedAt      int64  `json:"-"`
-	Deleted        bool   `json:"-"`
+	ID             string          `json:"id"`
+	PlanID         string          `json:"planId"`
+	Code           string          `json:"code"`
+	GroupName      string          `json:"groupName"`
+	Deadline       string          `json:"deadline"`
+	Title          string          `json:"title"`
+	TargetDailyMin int             `json:"targetDailyMin"`
+	MatchPattern   string          `json:"matchPattern"`
+	Status         string          `json:"status"`
+	SortOrder      int             `json:"sortOrder"`
+	Checklist      []ChecklistItem `json:"checklist"`
+	DeviceID       string          `json:"-"`
+	TZOffsetMin    int             `json:"-"`
+	UpdatedAt      int64           `json:"-"`
+	Deleted        bool            `json:"-"`
 }
 
 // AssistantNote stores generated assistant content (e.g. daily reviews).

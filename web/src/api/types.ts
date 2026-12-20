@@ -126,15 +126,24 @@ export interface StagePlan {
 
 export type PlanTaskStatus = 'active' | 'done'
 
+export interface ChecklistItem {
+  id: string
+  text: string
+  done: boolean
+}
+
 export interface PlanTaskView {
   id: string
   planId: string
   code: string
+  groupName?: string
+  deadline?: string
   title: string
   targetDailyMin: number
   matchPattern: string
   status: PlanTaskStatus
   sortOrder: number
+  checklist?: ChecklistItem[]
   todayMs: number
   weekMs: number
   segmentsToday: number
@@ -152,17 +161,23 @@ export interface PlanResponse {
 export interface PlanTaskInput {
   title: string
   code?: string
+  groupName?: string
+  deadline?: string
   targetDailyMin?: number
   matchPattern?: string
+  checklist?: ChecklistItem[]
 }
 
 export interface PlanTaskPatch {
   title?: string
   code?: string
+  groupName?: string
+  deadline?: string
   targetDailyMin?: number
   matchPattern?: string
   status?: PlanTaskStatus
   sortOrder?: number
+  checklist?: ChecklistItem[]
 }
 
 export interface BindTimelineInput {
@@ -283,6 +298,7 @@ export interface Api {
   bindTimeline(input: BindTimelineInput): Promise<{ ok: boolean; updated: number }>
   plan(date: string): Promise<PlanResponse>
   savePlan(input: { title: string; guardrail: string }, date?: string): Promise<PlanResponse>
+  importPlan(input: { text: string; mode?: 'replace' | 'append' }): Promise<PlanResponse>
   createPlanTask(input: PlanTaskInput): Promise<PlanTaskView>
   updatePlanTask(id: string, patch: PlanTaskPatch): Promise<PlanTaskView>
   deletePlanTask(id: string): Promise<void>

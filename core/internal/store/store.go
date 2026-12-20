@@ -227,6 +227,15 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("life_entries", "task_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("plan_tasks", "group_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("plan_tasks", "deadline", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("plan_tasks", "checklist_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
 	return nil
 }
 

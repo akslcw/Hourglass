@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -583,14 +584,36 @@ VALUES(?,?,?,?,1,?,?,0)`,
 	return p, tx.Commit()
 }
 
+func decodeChecklist(raw string) []model.ChecklistItem {
+	if strings.TrimSpace(raw) == "" {
+		return []model.ChecklistItem{}
+	}
+	var out []model.ChecklistItem
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []model.ChecklistItem{}
+	}
+	return out
+}
+
+func encodeChecklist(items []model.ChecklistItem) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 // ListPlanTasks returns non-deleted tasks for planID sorted by sort_order, code, id.
 func (s *Store) ListPlanTasks(planID string) ([]model.PlanTask, error) {
 	if planID == "" {
 		return []model.PlanTask{}, nil
 	}
 	rows, err := s.db.Query(`
-SELECT id, plan_id, device_id, code, title, target_daily_min, match_pattern,
-       status, sort_order, tz_offset_min, updated_at, deleted
+SELECT id, plan_id, device_id, code, group_name, deadline, title, target_daily_min, match_pattern,
+       status, sort_order, checklist_json, tz_offset_min, updated_at, deleted
 FROM plan_tasks
 WHERE plan_id=? AND deleted=0
 ORDER BY sort_order ASC, code ASC, id ASC`, planID)
@@ -603,12 +626,14 @@ ORDER BY sort_order ASC, code ASC, id ASC`, planID)
 	for rows.Next() {
 		var t model.PlanTask
 		var delI int
+		var chkRaw string
 		if err := rows.Scan(
-			&t.ID, &t.PlanID, &t.DeviceID, &t.Code, &t.Title, &t.TargetDailyMin,
-			&t.MatchPattern, &t.Status, &t.SortOrder, &t.TZOffsetMin, &t.UpdatedAt, &delI,
+			&t.ID, &t.PlanID, &t.DeviceID, &t.Code, &t.GroupName, &t.Deadline, &t.Title, &t.TargetDailyMin,
+			&t.MatchPattern, &t.Status, &t.SortOrder, &chkRaw, &t.TZOffsetMin, &t.UpdatedAt, &delI,
 		); err != nil {
 			return nil, err
 		}
+		t.Checklist = decodeChecklist(chkRaw)
 		t.Deleted = delI != 0
 		out = append(out, t)
 	}
@@ -635,17 +660,19 @@ func (s *Store) ListActivePlanTasks() (*model.StagePlan, []model.PlanTask, error
 func (s *Store) GetPlanTask(id string) (model.PlanTask, error) {
 	var t model.PlanTask
 	var delI int
+	var chkRaw string
 	err := s.db.QueryRow(`
-SELECT id, plan_id, device_id, code, title, target_daily_min, match_pattern,
-       status, sort_order, tz_offset_min, updated_at, deleted
+SELECT id, plan_id, device_id, code, group_name, deadline, title, target_daily_min, match_pattern,
+       status, sort_order, checklist_json, tz_offset_min, updated_at, deleted
 FROM plan_tasks
 WHERE id=? AND deleted=0`, id).Scan(
-		&t.ID, &t.PlanID, &t.DeviceID, &t.Code, &t.Title, &t.TargetDailyMin,
-		&t.MatchPattern, &t.Status, &t.SortOrder, &t.TZOffsetMin, &t.UpdatedAt, &delI,
+		&t.ID, &t.PlanID, &t.DeviceID, &t.Code, &t.GroupName, &t.Deadline, &t.Title, &t.TargetDailyMin,
+		&t.MatchPattern, &t.Status, &t.SortOrder, &chkRaw, &t.TZOffsetMin, &t.UpdatedAt, &delI,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
+	t.Checklist = decodeChecklist(chkRaw)
 	t.Deleted = delI != 0
 	return t, err
 }
@@ -743,17 +770,22 @@ VALUES(?,?,?,?,1,?,?,0)`,
 		t.Status = model.TaskStatusActive
 	}
 	t.Title = strings.TrimSpace(t.Title)
+	t.GroupName = strings.TrimSpace(t.GroupName)
+	t.Deadline = strings.TrimSpace(t.Deadline)
 	t.MatchPattern = strings.TrimSpace(t.MatchPattern)
+	if t.Checklist == nil {
+		t.Checklist = []model.ChecklistItem{}
+	}
 	t.TZOffsetMin = tz
 	t.UpdatedAt = nowMillis
 
 	_, err = tx.Exec(`
 INSERT INTO plan_tasks(
-  id, plan_id, device_id, code, title, target_daily_min, match_pattern,
-  status, sort_order, tz_offset_min, updated_at, deleted
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)`,
-		t.ID, t.PlanID, t.DeviceID, t.Code, t.Title, t.TargetDailyMin,
-		t.MatchPattern, t.Status, t.SortOrder, t.TZOffsetMin, t.UpdatedAt,
+  id, plan_id, device_id, code, group_name, deadline, title, target_daily_min, match_pattern,
+  status, sort_order, checklist_json, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+		t.ID, t.PlanID, t.DeviceID, t.Code, t.GroupName, t.Deadline, t.Title, t.TargetDailyMin,
+		t.MatchPattern, t.Status, t.SortOrder, encodeChecklist(t.Checklist), t.TZOffsetMin, t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
@@ -768,10 +800,13 @@ INSERT INTO plan_tasks(
 type PlanTaskPatch struct {
 	Title          *string
 	Code           *string
+	GroupName      *string
+	Deadline       *string
 	TargetDailyMin *int
 	MatchPattern   *string
 	Status         *string
 	SortOrder      *int
+	Checklist      *[]model.ChecklistItem
 }
 
 // UpdatePlanTask applies a partial patch to an existing plan task.
@@ -786,6 +821,12 @@ func (s *Store) UpdatePlanTask(id string, p PlanTaskPatch) (model.PlanTask, erro
 	if p.Code != nil {
 		t.Code = strings.TrimSpace(*p.Code)
 	}
+	if p.GroupName != nil {
+		t.GroupName = strings.TrimSpace(*p.GroupName)
+	}
+	if p.Deadline != nil {
+		t.Deadline = strings.TrimSpace(*p.Deadline)
+	}
 	if p.TargetDailyMin != nil {
 		t.TargetDailyMin = *p.TargetDailyMin
 	}
@@ -797,6 +838,12 @@ func (s *Store) UpdatePlanTask(id string, p PlanTaskPatch) (model.PlanTask, erro
 	}
 	if p.SortOrder != nil {
 		t.SortOrder = *p.SortOrder
+	}
+	if p.Checklist != nil {
+		t.Checklist = *p.Checklist
+		if t.Checklist == nil {
+			t.Checklist = []model.ChecklistItem{}
+		}
 	}
 	now := time.Now()
 	t.UpdatedAt = now.UnixMilli()
@@ -810,9 +857,9 @@ func (s *Store) UpdatePlanTask(id string, p PlanTaskPatch) (model.PlanTask, erro
 
 	_, err = tx.Exec(`
 UPDATE plan_tasks
-SET code=?, title=?, target_daily_min=?, match_pattern=?, status=?, sort_order=?, tz_offset_min=?, updated_at=?
+SET code=?, group_name=?, deadline=?, title=?, target_daily_min=?, match_pattern=?, status=?, sort_order=?, checklist_json=?, tz_offset_min=?, updated_at=?
 WHERE id=? AND deleted=0`,
-		t.Code, t.Title, t.TargetDailyMin, t.MatchPattern, t.Status, t.SortOrder, t.TZOffsetMin, t.UpdatedAt, id,
+		t.Code, t.GroupName, t.Deadline, t.Title, t.TargetDailyMin, t.MatchPattern, t.Status, t.SortOrder, encodeChecklist(t.Checklist), t.TZOffsetMin, t.UpdatedAt, id,
 	)
 	if err != nil {
 		return t, err
@@ -821,6 +868,16 @@ WHERE id=? AND deleted=0`,
 		return t, err
 	}
 	return t, tx.Commit()
+}
+
+// DeleteAllPlanTasks tombstones all non-deleted tasks under planID (used by replace-mode import).
+func (s *Store) DeleteAllPlanTasks(planID string) error {
+	if planID == "" {
+		return nil
+	}
+	now := nowMs()
+	_, err := s.db.Exec(`UPDATE plan_tasks SET deleted=1, updated_at=? WHERE plan_id=? AND deleted=0`, now, planID)
+	return err
 }
 
 // DeletePlanTask tombstones a plan task.

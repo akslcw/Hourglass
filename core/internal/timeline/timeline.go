@@ -114,17 +114,20 @@ type Trends struct {
 
 // PlanTaskView enriches a PlanTask with today and 7-day execution metrics.
 type PlanTaskView struct {
-	ID             string `json:"id"`
-	PlanID         string `json:"planId"`
-	Code           string `json:"code"`
-	Title          string `json:"title"`
-	TargetDailyMin int    `json:"targetDailyMin"`
-	MatchPattern   string `json:"matchPattern"`
-	Status         string `json:"status"`
-	SortOrder      int    `json:"sortOrder"`
-	TodayMs        int64  `json:"todayMs"`
-	WeekMs         int64  `json:"weekMs"`
-	SegmentsToday  int    `json:"segmentsToday"`
+	ID             string                `json:"id"`
+	PlanID         string                `json:"planId"`
+	Code           string                `json:"code"`
+	GroupName      string                `json:"groupName"`
+	Deadline       string                `json:"deadline"`
+	Title          string                `json:"title"`
+	TargetDailyMin int                   `json:"targetDailyMin"`
+	MatchPattern   string                `json:"matchPattern"`
+	Status         string                `json:"status"`
+	SortOrder      int                   `json:"sortOrder"`
+	Checklist      []model.ChecklistItem `json:"checklist"`
+	TodayMs        int64                 `json:"todayMs"`
+	WeekMs         int64                 `json:"weekMs"`
+	SegmentsToday  int                   `json:"segmentsToday"`
 }
 
 // PlanView matches GET /api/plan?date=YYYY-MM-DD.
@@ -331,15 +334,22 @@ func LoadPlan(s *store.Store, dateStr string, now time.Time, openSpan *model.Spa
 		if t.Status == model.TaskStatusActive {
 			todayPlannedMs += int64(t.TargetDailyMin) * 60_000
 		}
+		chk := t.Checklist
+		if chk == nil {
+			chk = []model.ChecklistItem{}
+		}
 		taskViews = append(taskViews, PlanTaskView{
 			ID:             t.ID,
 			PlanID:         t.PlanID,
 			Code:           t.Code,
+			GroupName:      t.GroupName,
+			Deadline:       t.Deadline,
 			Title:          t.Title,
 			TargetDailyMin: t.TargetDailyMin,
 			MatchPattern:   t.MatchPattern,
 			Status:         t.Status,
 			SortOrder:      t.SortOrder,
+			Checklist:      chk,
 			TodayMs:        todayMsByTask[t.ID],
 			WeekMs:         weekMsByTask[t.ID],
 			SegmentsToday:  segsTodayByTask[t.ID],

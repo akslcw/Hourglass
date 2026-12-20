@@ -62,6 +62,7 @@ func (srv *Server) routes() {
 
 	m.HandleFunc("GET /api/plan", srv.handleGetPlan)
 	m.HandleFunc("PUT /api/plan", srv.handlePutPlan)
+	m.HandleFunc("POST /api/plan/import", srv.handleImportPlan)
 	m.HandleFunc("POST /api/plan/tasks", srv.handleCreatePlanTask)
 	m.HandleFunc("PATCH /api/plan/tasks/{id}", srv.handleUpdatePlanTask)
 	m.HandleFunc("DELETE /api/plan/tasks/{id}", srv.handleDeletePlanTask)
@@ -250,12 +251,15 @@ func (srv *Server) handlePutPlan(w http.ResponseWriter, r *http.Request) {
 
 func (srv *Server) handleCreatePlanTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title          string `json:"title"`
-		Code           string `json:"code"`
-		TargetDailyMin *int   `json:"targetDailyMin"`
-		MatchPattern   string `json:"matchPattern"`
-		Status         string `json:"status"`
-		SortOrder      *int   `json:"sortOrder"`
+		Title          string                `json:"title"`
+		Code           string                `json:"code"`
+		GroupName      string                `json:"groupName"`
+		Deadline       string                `json:"deadline"`
+		TargetDailyMin *int                  `json:"targetDailyMin"`
+		MatchPattern   string                `json:"matchPattern"`
+		Status         string                `json:"status"`
+		SortOrder      *int                  `json:"sortOrder"`
+		Checklist      []model.ChecklistItem `json:"checklist"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -291,10 +295,13 @@ func (srv *Server) handleCreatePlanTask(w http.ResponseWriter, r *http.Request) 
 	created, err := srv.store.CreatePlanTask(model.PlanTask{
 		Title:          title,
 		Code:           strings.TrimSpace(body.Code),
+		GroupName:      strings.TrimSpace(body.GroupName),
+		Deadline:       strings.TrimSpace(body.Deadline),
 		TargetDailyMin: targetMin,
 		MatchPattern:   strings.TrimSpace(body.MatchPattern),
 		Status:         status,
 		SortOrder:      sortOrder,
+		Checklist:      body.Checklist,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -312,12 +319,15 @@ func (srv *Server) handleCreatePlanTask(w http.ResponseWriter, r *http.Request) 
 func (srv *Server) handleUpdatePlanTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Title          *string `json:"title"`
-		Code           *string `json:"code"`
-		TargetDailyMin *int    `json:"targetDailyMin"`
-		MatchPattern   *string `json:"matchPattern"`
-		Status         *string `json:"status"`
-		SortOrder      *int    `json:"sortOrder"`
+		Title          *string                `json:"title"`
+		Code           *string                `json:"code"`
+		GroupName      *string                `json:"groupName"`
+		Deadline       *string                `json:"deadline"`
+		TargetDailyMin *int                   `json:"targetDailyMin"`
+		MatchPattern   *string                `json:"matchPattern"`
+		Status         *string                `json:"status"`
+		SortOrder      *int                   `json:"sortOrder"`
+		Checklist      *[]model.ChecklistItem `json:"checklist"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -343,10 +353,13 @@ func (srv *Server) handleUpdatePlanTask(w http.ResponseWriter, r *http.Request) 
 	updated, err := srv.store.UpdatePlanTask(id, store.PlanTaskPatch{
 		Title:          body.Title,
 		Code:           body.Code,
+		GroupName:      body.GroupName,
+		Deadline:       body.Deadline,
 		TargetDailyMin: body.TargetDailyMin,
 		MatchPattern:   body.MatchPattern,
 		Status:         body.Status,
 		SortOrder:      body.SortOrder,
+		Checklist:      body.Checklist,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "plan task not found")

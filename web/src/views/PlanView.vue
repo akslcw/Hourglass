@@ -1,11 +1,45 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage } from '../api'
-import type { PlanResponse, PlanTaskView } from '../api/types'
+import type { ChecklistItem, PlanResponse, PlanTaskView } from '../api/types'
 import { markReachable, markUnreachable, showToast, useAppState } from '../composables/useAppState'
 import { formatDuration, formatDurationShort } from '../lib/format'
 
 const { selectedDate } = useAppState()
+
+const GEMINI_PROMPT = `请把我现有的备考与论文计划（Google Keep 笔记内容见下方）重新整理成「沙漏 Hourglass」可直接导入的标准 Markdown 格式。
+
+请严格遵守以下格式规范（不要添加多余开场白或代码块外解释）：
+1. 第一行用 \`# 阶段主题：...\` 概括当前阶段核心目标；
+2. 第二行用 \`> 红线：...\` 写一句最核心的防偏航底线；
+3. 用 \`## 目标：目标名 | 截止：YYYY-MM-DD\` 分组每个大目标（例如 3月省考、本科毕业论文）；
+4. 每个大目标下拆出 2~4 个可执行的时间模块，格式：
+   \`### 模块名称 | 每日：XX分钟 | 关键词：词1,词2,词3\`
+   （关键词填我在电脑/手机学习该模块时常打开的 App、网站或文档关键词，用英文逗号分隔，方便沙漏自动归账）；
+5. 每个模块下面列出 2~4 条具体、今天或本周就能勾掉的小待办，格式：
+   \`- [ ] 具体待办内容\`
+
+示例：
+# 阶段主题：3月省考 + 本科毕业论文
+> 红线：晚间减少刷抖音与社交，优先保底行测与论文核心推进
+
+## 目标：3月省考 | 截止：2027-03-15
+### 行测刷题 | 每日：120分钟 | 关键词：粉笔,行测,言语,资料分析,判断推理
+- [ ] 完成一套资料分析真题（20道）并复盘错题
+- [ ] 整理判断推理高频考点笔记
+
+### 申论积累 | 每日：60分钟 | 关键词：申论,人民日报,半月谈
+- [ ] 精读1篇评论员文章并摘抄结构与金句
+
+## 目标：本科毕业论文 | 截止：2027-05-01
+### 文献与实验 | 每日：60分钟 | 关键词：知网,cnki,zotero,arxiv,pdf
+- [ ] 精读2篇核心参考论文并记录实验指标
+
+### 正文撰写 | 每日：60分钟 | 关键词：wps,word,latex,overleaf,论文,毕设
+- [ ] 完成第三章方法论初稿 800 字
+
+下面是我目前在 Google Keep 里的原始计划内容，请帮我优化、去重、补齐合理每日时长后按上述格式输出：
+（把你的 Keep 计划粘贴在这里）`
 
 const planData = ref<PlanResponse | null>(null)
 const loading = ref(true)
@@ -14,10 +48,21 @@ const planTitle = ref('')
 const planGuardrail = ref('')
 const saving = ref(false)
 
+// Import drawer state
+const importing = ref(false)
+const importText = ref('')
+const importBusy = ref(false)
+
+// Add task state
 const addingTask = ref(false)
+const taskGroup = ref('')
+const taskDeadline = ref('')
 const taskTitle = ref('')
 const taskTargetMin = ref(60)
 const taskPattern = ref('')
+
+// Inline checklist draft per task id
+const chkDrafts = reactive<Record<string, string>>({})
 
 async function loadPlan() {
   loading.value = true
@@ -41,6 +86,79 @@ const completionPct = computed(() => {
   if (goal <= 0) return 0
   return Math.min(100, Math.round(((planData.value?.todayInvestedMs ?? 0) / goal) * 100))
 })
+
+interface GoalGroup {
+  name: string
+  deadline: string
+  daysLeft: number | null
+  todayMs: number
+  plannedMs: number
+  tasks: PlanTaskView[]
+}
+
+function calcDaysLeft(deadline?: string): number | null {
+  if (!deadline || !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return null
+  const [y, m, d] = deadline.split('-').map(Number)
+  const target = new Date(y, m - 1, d).getTime()
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  return Math.ceil((target - today) / 86_400_000)
+}
+
+const groupedTasks = computed<GoalGroup[]>(() => {
+  const tasks = planData.value?.tasks ?? []
+  const order: string[] = []
+  const map = new Map<string, GoalGroup>()
+  for (const t of tasks) {
+    const key = t.groupName?.trim() || '阶段任务'
+    if (!map.has(key)) {
+      order.push(key)
+      map.set(key, {
+        name: key,
+        deadline: t.deadline?.trim() || '',
+        daysLeft: calcDaysLeft(t.deadline?.trim()),
+        todayMs: 0,
+        plannedMs: 0,
+        tasks: [],
+      })
+    }
+    const g = map.get(key)!
+    if (!g.deadline && t.deadline?.trim()) {
+      g.deadline = t.deadline.trim()
+      g.daysLeft = calcDaysLeft(g.deadline)
+    }
+    g.todayMs += t.todayMs
+    if (t.status === 'active') g.plannedMs += t.targetDailyMin * 60_000
+    g.tasks.push(t)
+  }
+  return order.map((k) => map.get(k)!)
+})
+
+async function copyGeminiPrompt() {
+  try {
+    await navigator.clipboard.writeText(GEMINI_PROMPT)
+    showToast('已复制 Gemini 整理提示词，直接发给 Gemini 即可', 'ok')
+  } catch {
+    showToast('复制失败，请检查剪贴板权限', 'error')
+  }
+}
+
+async function runImport(mode: 'replace' | 'append') {
+  if (!importText.value.trim() || importBusy.value) return
+  importBusy.value = true
+  try {
+    planData.value = await api.importPlan({ text: importText.value, mode })
+    planTitle.value = planData.value.plan?.title ?? ''
+    planGuardrail.value = planData.value.plan?.guardrail ?? ''
+    importText.value = ''
+    importing.value = false
+    showToast(mode === 'replace' ? '已平移并替换当前阶段计划' : '已追加导入到阶段计划', 'ok')
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    importBusy.value = false
+  }
+}
 
 async function savePlan() {
   if (!planTitle.value.trim()) {
@@ -70,6 +188,8 @@ async function addTask() {
   saving.value = true
   try {
     await api.createPlanTask({
+      groupName: taskGroup.value.trim(),
+      deadline: taskDeadline.value.trim(),
       title: taskTitle.value.trim(),
       targetDailyMin: Math.max(5, Math.round(Number(taskTargetMin.value) || 60)),
       matchPattern: taskPattern.value.trim(),
@@ -96,6 +216,42 @@ async function toggleDone(t: PlanTaskView) {
   }
 }
 
+async function updateChecklist(t: PlanTaskView, next: ChecklistItem[]) {
+  t.checklist = next
+  try {
+    await api.updatePlanTask(t.id, { checklist: next })
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+    await loadPlan()
+  }
+}
+
+function toggleCheckItem(t: PlanTaskView, itemId: string) {
+  const cur = t.checklist ?? []
+  const next = cur.map((it) => (it.id === itemId ? { ...it, done: !it.done } : it))
+  void updateChecklist(t, next)
+}
+
+function addCheckItem(t: PlanTaskView) {
+  const text = (chkDrafts[t.id] ?? '').trim()
+  if (!text) return
+  chkDrafts[t.id] = ''
+  const cur = t.checklist ?? []
+  const next: ChecklistItem[] = [
+    ...cur,
+    { id: `chk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text, done: false },
+  ]
+  void updateChecklist(t, next)
+}
+
+function removeCheckItem(t: PlanTaskView, itemId: string) {
+  const cur = t.checklist ?? []
+  void updateChecklist(
+    t,
+    cur.filter((it) => it.id !== itemId),
+  )
+}
+
 async function removeTask(t: PlanTaskView) {
   try {
     await api.deletePlanTask(t.id)
@@ -104,9 +260,12 @@ async function removeTask(t: PlanTaskView) {
       action: async () => {
         await api.createPlanTask({
           code: t.code,
+          groupName: t.groupName,
+          deadline: t.deadline,
           title: t.title,
           targetDailyMin: t.targetDailyMin,
           matchPattern: t.matchPattern,
+          checklist: t.checklist,
         })
         await loadPlan()
       },
@@ -133,9 +292,14 @@ function taskPct(t: PlanTaskView): number {
         <template v-if="!editingPlan">
           <div class="goal-head">
             <span class="goal-label">当前阶段计划</span>
-            <button type="button" class="btn btn-soft btn-sm" @click="editingPlan = true">
-              {{ planData?.plan ? '编辑' : '设定目标' }}
-            </button>
+            <div class="head-actions">
+              <button type="button" class="btn btn-soft btn-sm" @click="importing = !importing">
+                {{ importing ? '收起导入' : '从 Keep / Gemini 导入' }}
+              </button>
+              <button type="button" class="btn btn-soft btn-sm" @click="editingPlan = true">
+                {{ planData?.plan ? '编辑' : '设定目标' }}
+              </button>
+            </div>
           </div>
 
           <h1 class="goal-title">{{ planData?.plan?.title || '给自己定一个这一阶段想突破的目标' }}</h1>
@@ -159,14 +323,14 @@ function taskPct(t: PlanTaskView): number {
           </div>
         </template>
 
-        <form v-else class="goal-form" @submit.prevent="savePlan" @keydown.esc="editingPlan = false">
+        <form v-else class="edit-form" @submit.prevent="savePlan">
           <label class="field">
-            <span>阶段目标</span>
-            <input v-model="planTitle" type="text" class="input" placeholder="如：两周内独立交付核心功能并读完 3 篇论文" />
+            <span>阶段主题</span>
+            <input v-model="planTitle" type="text" class="input" placeholder="例如：3月省考 + 本科毕业论文" />
           </label>
           <label class="field">
-            <span>给自己的戒律（导师会据此提醒你）</span>
-            <input v-model="planGuardrail" type="text" class="input" placeholder="如：午后不刷短视频，23:30 前合盖休息" />
+            <span>底线与防偏航原则（可选）</span>
+            <input v-model="planGuardrail" type="text" class="input" placeholder="例如：晚间减少刷抖音，优先保底行测与论文" />
           </label>
           <div class="form-actions">
             <button type="button" class="btn btn-ghost btn-sm" @click="editingPlan = false">取消</button>
@@ -175,19 +339,69 @@ function taskPct(t: PlanTaskView): number {
         </form>
       </section>
 
-      <!-- Subtasks Section -->
+      <!-- One-click Import Card (Keep / Gemini Markdown) -->
+      <section v-if="importing" class="app-card import-card">
+        <div class="import-head">
+          <div>
+            <h2>从 Google Keep / Gemini 一键平移计划</h2>
+            <p class="muted" style="margin: 4px 0 0; font-size: 13px">
+              先点右侧复制提示词发给 Gemini 整理你的 Keep 计划，再把结果直接粘贴到下方即可自动拆出目标、倒计时、匹配词与待办勾选。
+            </p>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" @click="copyGeminiPrompt">复制 Gemini 提示词</button>
+        </div>
+
+        <textarea
+          v-model="importText"
+          class="textarea import-textarea"
+          rows="8"
+          placeholder="把 Gemini 整理好的 Markdown 计划（或 Google Keep 清单）粘贴到这里…"
+        ></textarea>
+
+        <div class="form-actions">
+          <button type="button" class="btn btn-ghost btn-sm" @click="importing = false">取消</button>
+          <button
+            type="button"
+            class="btn btn-soft btn-sm"
+            :disabled="importBusy || !importText.trim()"
+            @click="runImport('append')"
+          >
+            追加到现有计划
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="importBusy || !importText.trim()"
+            @click="runImport('replace')"
+          >
+            {{ importBusy ? '导入中…' : '替换当前计划' }}
+          </button>
+        </div>
+      </section>
+
+      <!-- Tasks Header -->
       <section class="tasks-section">
-        <div class="sec-head">
-          <h2 class="sec-title">拆解的子任务</h2>
+        <div class="section-head">
+          <h2>目标与拆解</h2>
           <button type="button" class="btn btn-primary btn-sm" @click="addingTask = !addingTask">
-            {{ addingTask ? '收起' : '+ 添加子任务' }}
+            {{ addingTask ? '收起' : '+ 新增模块' }}
           </button>
         </div>
 
-        <form v-if="addingTask" class="app-card add-task-card" @submit.prevent="addTask" @keydown.esc="addingTask = false">
+        <form v-if="addingTask" class="app-card add-task-form" @submit.prevent="addTask">
+          <div class="two-col">
+            <label class="field">
+              <span>所属大目标（可选）</span>
+              <input v-model="taskGroup" type="text" class="input" placeholder="例如：3月省考、本科毕业论文" />
+            </label>
+            <label class="field">
+              <span>截止日期（可选）</span>
+              <input v-model="taskDeadline" type="date" class="input tabular" />
+            </label>
+          </div>
           <label class="field">
-            <span>子任务名称</span>
-            <input v-model="taskTitle" type="text" class="input" placeholder="如：分布式论文精读、晚间 5km 跑步" />
+            <span>模块名称</span>
+            <input v-model="taskTitle" type="text" class="input" placeholder="例如：行测刷题、论文正文撰写" />
           </label>
           <div class="two-col">
             <label class="field">
@@ -195,8 +409,8 @@ function taskPct(t: PlanTaskView): number {
               <input v-model.number="taskTargetMin" type="number" min="5" max="720" class="input tabular" />
             </label>
             <label class="field">
-              <span>自动归类关键词（可选）</span>
-              <input v-model="taskPattern" type="text" class="input" placeholder="命中窗口名自动计入此任务" />
+              <span>自动匹配关键词（逗号分隔）</span>
+              <input v-model="taskPattern" type="text" class="input" placeholder="例如：粉笔,行测,资料分析" />
             </label>
           </div>
           <div class="form-actions">
@@ -205,41 +419,75 @@ function taskPct(t: PlanTaskView): number {
           </div>
         </form>
 
-        <div v-if="!planData?.tasks.length && !addingTask" class="app-card empty-state">
-          <strong>还没有拆解子任务</strong>
-          <p class="muted">把阶段目标拆成 2–3 个具体事项，时间轴上的记录就能自动汇总到进度里。</p>
+        <div v-if="!planData?.tasks.length" class="app-card empty-state">
+          <strong>还没有拆解计划模块</strong>
+          <p class="muted">点右上角「从 Keep / Gemini 导入」可 5 秒把备考与论文计划整套搬进来，也可以手动新增。</p>
         </div>
 
-        <div v-else class="task-cards">
-          <article v-for="t in planData?.tasks" :key="t.id" class="app-card task-card" :class="{ done: t.status === 'done' }">
-            <div class="task-top">
-              <div class="task-id-group">
-                <span class="code-pill">{{ t.code }}</span>
-                <strong class="task-name">{{ t.title }}</strong>
+        <!-- Grouped Goal Blocks with Countdown + Keep-Style Checklist -->
+        <div v-else class="group-stack">
+          <div v-for="group in groupedTasks" :key="group.name" class="goal-group">
+            <div class="group-head">
+              <div class="group-title-wrap">
+                <h3>{{ group.name }}</h3>
+                <span v-if="group.daysLeft !== null" class="countdown-pill tabular">
+                  {{ group.daysLeft > 0 ? `剩 ${group.daysLeft} 天` : group.daysLeft === 0 ? '就是今天' : '已过截止' }}
+                </span>
+                <span v-if="group.deadline" class="muted tabular" style="font-size: 12px">{{ group.deadline }}</span>
               </div>
-              <div class="task-right tabular">
-                <strong>{{ formatDurationShort(t.todayMs) }}</strong>
-                <span class="muted"> / {{ formatDurationShort(t.targetDailyMin * 60_000) }}</span>
-              </div>
-            </div>
-
-            <div class="progress-track" aria-hidden="true">
-              <div class="progress-fill" :style="{ width: `${taskPct(t)}%` }"></div>
-            </div>
-
-            <div class="task-foot">
-              <span class="muted tabular">
-                近 7 天累计 {{ formatDurationShort(t.weekMs) }}
-                <template v-if="t.matchPattern"> · 自动匹配「{{ t.matchPattern }}」</template>
+              <span class="group-progress muted tabular">
+                今日 {{ formatDurationShort(group.todayMs) }} / {{ formatDurationShort(group.plannedMs) }}
               </span>
-              <div class="task-btns">
-                <button type="button" class="btn btn-ghost btn-sm" @click="toggleDone(t)">
-                  {{ t.status === 'done' ? '重新激活' : '标为完成' }}
-                </button>
-                <button type="button" class="btn btn-ghost btn-sm text-danger" @click="removeTask(t)">删除</button>
-              </div>
             </div>
-          </article>
+
+            <div class="task-list">
+              <article v-for="t in group.tasks" :key="t.id" class="app-card task-card" :class="{ 'is-done': t.status === 'done' }">
+                <div class="task-top">
+                  <div class="task-title-wrap">
+                    <span class="task-code tabular">{{ t.code }}</span>
+                    <strong>{{ t.title }}</strong>
+                  </div>
+                  <div class="task-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" @click="toggleDone(t)">
+                      {{ t.status === 'done' ? '恢复' : '完成' }}
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm text-danger" @click="removeTask(t)">删除</button>
+                  </div>
+                </div>
+
+                <div class="task-progress-row tabular">
+                  <div class="progress-track">
+                    <div class="progress-fill" :style="{ width: `${taskPct(t)}%` }"></div>
+                  </div>
+                  <span class="progress-text">
+                    今日 {{ formatDurationShort(t.todayMs) }} / {{ t.targetDailyMin }}m · 近7天 {{ formatDurationShort(t.weekMs) }}
+                  </span>
+                </div>
+
+                <div v-if="t.matchPattern" class="task-pattern muted">自动匹配：{{ t.matchPattern }}</div>
+
+                <!-- Keep-style Daily Checklist -->
+                <div class="checklist-box">
+                  <div v-for="item in t.checklist ?? []" :key="item.id" class="chk-row" :class="{ 'is-checked': item.done }">
+                    <button type="button" class="chk-toggle" :aria-pressed="item.done" @click="toggleCheckItem(t, item.id)">
+                      <span class="chk-box">{{ item.done ? '✓' : '' }}</span>
+                      <span class="chk-text">{{ item.text }}</span>
+                    </button>
+                    <button type="button" class="chk-del" aria-label="删除待办" @click="removeCheckItem(t, item.id)">×</button>
+                  </div>
+
+                  <form class="chk-add-form" @submit.prevent="addCheckItem(t)">
+                    <input
+                      v-model="chkDrafts[t.id]"
+                      type="text"
+                      class="chk-input"
+                      placeholder="+ 记一条具体小待办（回车添加）"
+                    />
+                  </form>
+                </div>
+              </article>
+            </div>
+          </div>
         </div>
       </section>
     </template>
@@ -250,18 +498,30 @@ function taskPct(t: PlanTaskView): number {
 .plan-page {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
 .goal-hero {
   background: var(--hero-bg);
   padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .goal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .goal-label {
@@ -271,33 +531,35 @@ function taskPct(t: PlanTaskView): number {
 }
 
 .goal-title {
-  margin: 10px 0 0;
-  font-size: 22px;
+  margin: 0;
+  font-size: 24px;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.3;
 }
 
 .goal-guardrail {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 14px;
   color: var(--ink-secondary);
 }
 
 .goal-stats {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
   display: flex;
-  gap: 28px;
   flex-wrap: wrap;
+  gap: 24px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .g-stat {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12.5px;
+}
+
+.g-stat span {
+  font-size: 12px;
 }
 
 .g-stat strong {
@@ -305,42 +567,76 @@ function taskPct(t: PlanTaskView): number {
   font-weight: 700;
 }
 
-.sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.sec-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-}
-
-.goal-form,
-.add-task-card {
+.import-card {
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.add-task-card {
-  padding: 18px;
-  margin-bottom: 12px;
+.import-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.import-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.import-textarea {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.tasks-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.edit-form,
+.add-task-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.add-task-form {
+  padding: 18px 20px;
 }
 
 .two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 12px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
+  gap: 6px;
+}
+
+.field span {
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-secondary);
 }
@@ -351,58 +647,108 @@ function taskPct(t: PlanTaskView): number {
   gap: 8px;
 }
 
-.task-cards {
+.group-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 22px;
+}
+
+.goal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 4px;
+}
+
+.group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.group-title-wrap h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.countdown-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.group-progress {
+  font-size: 12.5px;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .task-card {
-  padding: 18px 20px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
-.task-card.done {
-  opacity: 0.65;
+.task-card.is-done {
+  opacity: 0.6;
 }
 
 .task-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
-.task-id-group {
+.task-title-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
-.code-pill {
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-size: 12px;
+.task-code {
+  font-size: 11.5px;
   font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
 }
 
-.task-name {
-  font-size: 15.5px;
-  font-weight: 600;
+.task-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
-.task-right {
-  font-size: 14px;
-  white-space: nowrap;
+.task-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .progress-track {
-  height: 8px;
+  flex: 1;
+  height: 7px;
   border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   overflow: hidden;
@@ -412,24 +758,110 @@ function taskPct(t: PlanTaskView): number {
   height: 100%;
   border-radius: var(--radius-pill);
   background: var(--accent);
-  transition: width 240ms ease;
+  transition: width 220ms ease;
 }
 
-.task-foot {
+.progress-text {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.task-pattern {
+  font-size: 12px;
+}
+
+.checklist-box {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chk-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
+  gap: 8px;
 }
 
-.task-btns {
+.chk-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.chk-box {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
   display: inline-flex;
-  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  color: var(--btn-primary-ink);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-@media (max-width: 640px) {
+.chk-row.is-checked .chk-box {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.chk-row.is-checked .chk-text {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.chk-del {
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.chk-del:hover {
+  background: var(--surface-subtle);
+  color: var(--danger-text);
+}
+
+.chk-add-form {
+  margin-top: 2px;
+}
+
+.chk-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.chk-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.chk-input:focus {
+  outline: none;
+}
+
+@media (max-width: 600px) {
   .two-col {
     grid-template-columns: 1fr;
   }

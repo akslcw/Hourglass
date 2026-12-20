@@ -78,6 +78,7 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     bindTimeline: (input) => r('POST', '/api/timeline/bind', input),
     plan: (date) => r('GET', `/api/plan?date=${q(date)}`),
     savePlan: (input, date) => r('PUT', date ? `/api/plan?date=${q(date)}` : '/api/plan', input),
+    importPlan: (input) => r('POST', '/api/plan/import', input),
     createPlanTask: (input) => r('POST', '/api/plan/tasks', input),
     updatePlanTask: (id, patch) => r('PATCH', `/api/plan/tasks/${q(id)}`, patch),
     deletePlanTask: async (id) => {
