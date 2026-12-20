@@ -27,17 +27,18 @@ ApplicationWindow {
     readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#F3EFE9" : "#1D1B19")
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#E2DCD3" : "#2E2A26")
     readonly property color mutedColor: theme.colors.muted || Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.58)
-    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || activeFocusItem instanceof TextInput
+    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || aiPopup.opened || activeFocusItem instanceof TextInput
 
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.currentTab = 0 }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.currentTab = 1 }
+    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { backend.loadReview(); aiPopup.open() } }
     Shortcut { sequence: "["; enabled: !win.typing; onActivated: backend.stepDate(-1) }
     Shortcut { sequence: "]"; enabled: !win.typing && !backend.isToday; onActivated: backend.stepDate(1) }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.syncNow(false) }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePause() }
     Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
-    Shortcut { sequence: "Escape"; enabled: detailPopup.opened || helpPopup.opened || settingsDialog.opened || addTaskDialog.opened || importDialog.opened; onActivated: { detailPopup.close(); helpPopup.close(); settingsDialog.close(); addTaskDialog.close(); importDialog.close(); } }
+    Shortcut { sequence: "Escape"; enabled: detailPopup.opened || helpPopup.opened || settingsDialog.opened || addTaskDialog.opened || importDialog.opened || aiPopup.opened; onActivated: { detailPopup.close(); helpPopup.close(); settingsDialog.close(); addTaskDialog.close(); importDialog.close(); aiPopup.close(); } }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
     Item {
@@ -180,6 +181,31 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: backend.togglePause()
+                            }
+                        }
+
+                        Rectangle {
+                            implicitWidth: aiBtnLbl.implicitWidth + 16
+                            implicitHeight: 28
+                            radius: Math.min(8, theme.radius > 0 ? theme.radius : 8)
+                            color: win.surfaceColor
+                            border.color: theme.accent
+                            border.width: 1
+                            Label {
+                                id: aiBtnLbl
+                                anchors.centerIn: parent
+                                text: qsTr("✦ AI")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.accent
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    backend.loadReview()
+                                    aiPopup.open()
+                                }
                             }
                         }
 
@@ -1211,6 +1237,161 @@ ApplicationWindow {
     }
 
     // ============================================================
+    // AI REVIEW & CHAT POPUP (A)
+    // ============================================================
+    Popup {
+        id: aiPopup
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(680, win.width - 48)
+        height: Math.min(580, win.height - 64)
+        modal: true
+        focus: true
+        padding: 20
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("✦ AI 复盘与助手")
+                    font.pixelSize: 17
+                    font.bold: true
+                    color: theme.foreground
+                }
+                Button {
+                    id: genRevBtn
+                    text: backend.aiBusy ? qsTr("思考中…") : (backend.reviewText.length > 0 ? qsTr("重新生成复盘") : qsTr("生成今日复盘"))
+                    enabled: !backend.aiBusy
+                    highlighted: true
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    onClicked: backend.generateReview()
+                    contentItem: Label {
+                        text: genRevBtn.text
+                        font: genRevBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                ToolButton {
+                    text: "×"
+                    focusPolicy: Qt.NoFocus
+                    onClicked: aiPopup.close()
+                }
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: revCol.implicitHeight + 24
+                        radius: Math.min(10, theme.radius > 0 ? theme.radius : 10)
+                        color: win.surfaceColor
+                        border.color: win.borderColor
+
+                        ColumnLayout {
+                            id: revCol
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 6
+                            Label {
+                                text: backend.reviewModel.length > 0 ? qsTr("今日跨设备复盘 · ") + backend.reviewModel : qsTr("今日跨设备复盘")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: win.mutedColor
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: backend.reviewText.length > 0 ? backend.reviewText : qsTr("今天还没有生成复盘。点击右上角「生成今日复盘」，AI 会结合三端时长与省考/论文进度给出总结与明日建议。")
+                                font.pixelSize: 13
+                                color: backend.reviewText.length > 0 ? theme.foreground : win.mutedColor
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: backend.aiChatMessages
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool isUser: modelData.role === "user"
+                            Layout.fillWidth: true
+                            implicitHeight: msgLbl.implicitHeight + 18
+                            radius: 8
+                            color: isUser ? theme.accent : win.surfaceColor
+
+                            Label {
+                                id: msgLbl
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                text: modelData.content
+                                font.pixelSize: 13
+                                color: isUser ? theme.accentForeground : theme.foreground
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: aiInput
+                    Layout.fillWidth: true
+                    enabled: !backend.aiBusy
+                    placeholderText: qsTr("随手问一句，比如：今天省考进度够吗？明天怎么排？")
+                    onAccepted: {
+                        if (text.trim().length > 0) {
+                            backend.sendChatMessage(text)
+                            text = ""
+                        }
+                    }
+                }
+                Button {
+                    id: sendAiBtn
+                    text: qsTr("发送")
+                    enabled: !backend.aiBusy && aiInput.text.trim().length > 0
+                    highlighted: true
+                    Material.roundedScale: theme.radius
+                    onClicked: {
+                        backend.sendChatMessage(aiInput.text)
+                        aiInput.text = ""
+                    }
+                    contentItem: Label {
+                        text: sendAiBtn.text
+                        font: sendAiBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================
     // KEYBOARD SHORTCUTS POPUP (?)
     // ============================================================
     Popup {
@@ -1234,6 +1415,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "1 / 2", action: qsTr("切换 今日 / 计划") },
+                    { keys: "A", action: qsTr("打开 AI 复盘与助手") },
                     { keys: "[ / ]", action: qsTr("切换前一天 / 后一天") },
                     { keys: "R", action: qsTr("立即双向同步") },
                     { keys: "Space", action: qsTr("暂停 / 恢复记录") },

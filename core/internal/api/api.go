@@ -139,6 +139,9 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /sync/v1/plan/import", srv.withSyncBearer(srv.handleImportPlan))
 	m.HandleFunc("GET /sync/v1/android/latest", srv.handleAndroidLatest)
 	m.HandleFunc("GET /sync/v1/android/apk", srv.handleAndroidAPK)
+	m.HandleFunc("GET /sync/v1/assistant/review", srv.withSyncBearer(srv.handleGetReview))
+	m.HandleFunc("POST /sync/v1/assistant/review", srv.withSyncBearer(srv.handlePostReview))
+	m.HandleFunc("POST /sync/v1/assistant/chat", srv.withSyncBearer(srv.handleChat))
 
 	// Unknown /api/* and /sync/* return JSON 404 instead of SPA index.html
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -901,6 +904,7 @@ func (srv *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, rev)
 }
 

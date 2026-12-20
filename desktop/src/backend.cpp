@@ -175,7 +175,7 @@ void Backend::sendJson(const QByteArray &method, const QString &path, const QJso
                        std::function<void(bool, const QJsonObject &, const QString &)> cb) {
     QNetworkRequest req(QUrl(m_baseUrl + path));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setTransferTimeout(10000);
+    req.setTransferTimeout(60000);
 
     QNetworkReply *reply = nullptr;
     if (method == "GET") {
@@ -743,4 +743,72 @@ void Backend::loginRemoteSync(const QString &url, const QString &password) {
                  }
                  emit changed();
              });
+}
+
+void Backend::loadReview() {
+    sendJson("GET", QStringLiteral("/api/assistant/review?date=") + m_date, {},
+             [this](bool ok, const QJsonObject &obj, const QString &) {
+                 if (ok) {
+                     m_reviewText = obj.value("content").toString();
+                     m_reviewModel = obj.value("model").toString();
+                 } else {
+                     m_reviewText.clear();
+                     m_reviewModel.clear();
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::generateReview() {
+    if (m_aiBusy)
+        return;
+    m_aiBusy = true;
+    emit changed();
+    sendJson("POST", QStringLiteral("/api/assistant/review"), QJsonObject{{"date", m_date}},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_aiBusy = false;
+                 if (ok) {
+                     m_reviewText = obj.value("content").toString();
+                     m_reviewModel = obj.value("model").toString();
+                     setStatusMessage(QStringLiteral("今日复盘已生成并同步云端"));
+                 } else {
+                     setStatusMessage(QStringLiteral("生成复盘失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::sendChatMessage(const QString &text) {
+    const QString clean = text.trimmed();
+    if (clean.isEmpty() || m_aiBusy)
+        return;
+    m_aiChatMessages.append(QVariantMap{{"role", "user"}, {"content", clean}});
+    m_aiBusy = true;
+    emit changed();
+
+    QJsonArray msgs;
+    for (const QVariant &v : m_aiChatMessages) {
+        const QVariantMap m = v.toMap();
+        msgs.append(QJsonObject{
+            {"role", m.value("role").toString()},
+            {"content", m.value("content").toString()},
+        });
+    }
+    sendJson("POST", QStringLiteral("/api/assistant/chat"), QJsonObject{{"messages", msgs}},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_aiBusy = false;
+                 if (ok) {
+                     const QString reply = obj.value("reply").toString();
+                     if (!reply.isEmpty())
+                         m_aiChatMessages.append(QVariantMap{{"role", "assistant"}, {"content", reply}});
+                 } else {
+                     setStatusMessage(QStringLiteral("AI 回复失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::clearChat() {
+    m_aiChatMessages.clear();
+    emit changed();
 }

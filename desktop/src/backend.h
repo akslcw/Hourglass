@@ -41,6 +41,11 @@ class Backend : public QObject {
     Q_PROPERTY(int totalTaskCount READ totalTaskCount NOTIFY changed)
     Q_PROPERTY(int doneTaskCount READ doneTaskCount NOTIFY changed)
 
+    Q_PROPERTY(QString reviewText READ reviewText NOTIFY changed)
+    Q_PROPERTY(QString reviewModel READ reviewModel NOTIFY changed)
+    Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY changed)
+    Q_PROPERTY(QVariantList aiChatMessages READ aiChatMessages NOTIFY changed)
+
 public:
     explicit Backend(QObject *parent = nullptr);
 
@@ -73,6 +78,11 @@ public:
     int totalTaskCount() const { return m_totalTaskCount; }
     int doneTaskCount() const { return m_doneTaskCount; }
 
+    QString reviewText() const { return m_reviewText; }
+    QString reviewModel() const { return m_reviewModel; }
+    bool aiBusy() const { return m_aiBusy; }
+    QVariantList aiChatMessages() const { return m_aiChatMessages; }
+
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void stepDate(int deltaDays);
     Q_INVOKABLE void goToday();
@@ -88,6 +98,10 @@ public:
     Q_INVOKABLE void logOfflineGap(const QString &category, const QString &title);
     Q_INVOKABLE void saveRemoteSync(const QString &url, const QString &token);
     Q_INVOKABLE void loginRemoteSync(const QString &url, const QString &password);
+    Q_INVOKABLE void loadReview();
+    Q_INVOKABLE void generateReview();
+    Q_INVOKABLE void sendChatMessage(const QString &text);
+    Q_INVOKABLE void clearChat();
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
     Q_INVOKABLE static QString formatClock(qint64 epochMs);
@@ -147,4 +161,9 @@ private:
     QVariantList m_todayFocusTasks;
     int m_totalTaskCount = 0;
     int m_doneTaskCount = 0;
+
+    QString m_reviewText;
+    QString m_reviewModel;
+    bool m_aiBusy = false;
+    QVariantList m_aiChatMessages;
 };

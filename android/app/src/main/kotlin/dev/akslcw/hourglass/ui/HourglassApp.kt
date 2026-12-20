@@ -225,6 +225,7 @@ private fun HourglassAppContent() {
 
   var showManualDialog by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var showAiSheet by remember { mutableStateOf(false) }
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
@@ -476,6 +477,7 @@ private fun HourglassAppContent() {
               if (pairing == null) showSettingsSheet = true else triggerSync()
             },
             onOpenSettings = { showSettingsSheet = true },
+            onOpenAi = { showAiSheet = true },
             onOpenPlanTab = { selectedTab = 1 },
             onTogglePlanTask = { task ->
               val next = if (task.status == "done") "active" else "done"
@@ -541,6 +543,25 @@ private fun HourglassAppContent() {
           .align(Alignment.BottomCenter)
           .navigationBarsPadding()
           .padding(bottom = 16.dp),
+      )
+    }
+  }
+
+  // AI Mentor & Review Sheet
+  if (showAiSheet) {
+    val aiSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { showAiSheet = false },
+      sheetState = aiSheetState,
+      containerColor = CanvasSand,
+    ) {
+      AiMentorSheetContent(
+        surfaceColor = SurfaceIvory,
+        hairlineColor = HairlineWarm,
+        inkPrimary = InkEspresso,
+        inkMuted = InkSand,
+        accentColor = SandAccent,
+        warnColor = OchreWarn,
       )
     }
   }
@@ -974,6 +995,7 @@ private fun TodayTab(
   onToggleShowAll: () -> Unit,
   onTapSyncPill: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenAi: () -> Unit = {},
   onOpenPlanTab: () -> Unit,
   onTogglePlanTask: (MergedPlanTask) -> Unit,
   onRequestUsageAccess: () -> Unit,
@@ -1045,6 +1067,20 @@ private fun TodayTab(
             fontWeight = FontWeight.Medium,
             color = InkStone,
           )
+        }
+      }
+
+      Surface(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(CircleShape)
+          .clickable { onOpenAi() },
+        shape = CircleShape,
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, SandAccent.copy(alpha = 0.55f)),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(text = "✦", fontSize = 14.sp, color = SandAccent, fontWeight = FontWeight.Bold)
         }
       }
 

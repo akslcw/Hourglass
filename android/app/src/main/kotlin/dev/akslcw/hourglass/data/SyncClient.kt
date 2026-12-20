@@ -334,4 +334,100 @@ object SyncClient {
       "/sync/v1/plan/import",
       JSONObject().put("text", text).put("mode", if (replace) "replace" else "append"),
     )
+
+  suspend fun getAiReview(context: Context): Result<Pair<String, String>?> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/assistant/review").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+      }
+      try {
+        if (conn.responseCode == 404) return@withContext Result.success(null)
+        if (conn.responseCode !in 200..299) return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
+        val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        Result.success(obj.optString("content") to obj.optString("model"))
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun generateAiReview(context: Context): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/assistant/review").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = 60_000
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write("{}") }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(text) }.getOrNull()
+        if (code !in 200..299) {
+          val msg = obj?.optString("error")?.takeIf { it.isNotBlank() } ?: "生成失败（HTTP $code）"
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+        Result.success((obj?.optString("content").orEmpty()) to (obj?.optString("model").orEmpty()))
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun chatWithAi(context: Context, history: List<Pair<String, String>>): Result<String> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    val arr = JSONArray()
+    for ((role, content) in history) {
+      arr.put(JSONObject().put("role", role).put("content", content))
+    }
+    try {
+      val conn = (URL("$activeUrl/sync/v1/assistant/chat").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = 60_000
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+          it.write(JSONObject().put("messages", arr).toString())
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(text) }.getOrNull()
+        if (code !in 200..299) {
+          val msg = obj?.optString("error")?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP $code）"
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+        Result.success(obj?.optString("reply").orEmpty())
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
 }
