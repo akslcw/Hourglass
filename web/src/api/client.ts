@@ -98,7 +98,7 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     resume: () => r('POST', '/api/resume'),
     settings: () => r('GET', '/api/settings'),
     saveSettings: (s) => r('PUT', '/api/settings', s),
-    syncNow: () => r('POST', '/api/sync/now', {}),
+    syncNow: (full) => r('POST', full ? '/api/sync/now?full=1' : '/api/sync/now', {}),
     login: (password) => r('POST', '/api/auth/login', { password }),
     devices: () => r('GET', '/api/devices'),
     createDevice: (input) => r('POST', '/api/devices', input),

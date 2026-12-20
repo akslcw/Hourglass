@@ -130,3 +130,87 @@ func TestSyncHTTPPushPullAndAuth(t *testing.T) {
 		t.Fatalf("peer2 page 1 expected 1 change + more=true, got %+v", pullResp)
 	}
 }
+
+func TestSyncPlanTasksAndDeviceMetadata(t *testing.T) {
+	srvStore, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvStore.Close()
+	_, _ = srvStore.EnsureSelfDevice("cloud-vps", "linux_server")
+
+	tok, hash, err := GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = srvStore.AddDevice("omarchy-peer", "linux_hyprland", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	Register(mux, srvStore)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// Desktop store with plan_tasks (group_name, deadline, checklist) + DeleteAllPlanTasks + local device metadata
+	deskStore, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deskStore.Close()
+	selfDev, _ := deskStore.EnsureSelfDevice("omarchy", "linux_hyprland")
+	_ = deskStore.SetSetting(SettingRemoteURL, ts.URL)
+	_ = deskStore.SetSetting(SettingRemoteToken, tok)
+
+	plan, err := deskStore.UpsertActiveStagePlan("3月省考与论文", "睡前不刷视频")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := deskStore.CreatePlanTask(model.PlanTask{
+		Title:          "行测资料分析",
+		GroupName:      "3月省考",
+		Deadline:       "2026-03-15",
+		TargetDailyMin: 90,
+		Checklist:      []model.ChecklistItem{{ID: "c1", Text: "速算20题", Done: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewClient(deskStore)
+	pushed, _, err := client.SyncOnce(t.Context())
+	if err != nil {
+		t.Fatalf("SyncOnce 1 failed: %v", err)
+	}
+	if pushed < 2 {
+		t.Fatalf("expected >=2 pushed (plan + task), got %d", pushed)
+	}
+
+	// Verify server received device metadata AND full plan_task fields
+	if got := srvStore.DeviceNames()[selfDev.ID]; got != "omarchy" {
+		t.Fatalf("server missing synced device name for %s: got %q", selfDev.ID, got)
+	}
+	_, srvTasks, err := srvStore.ListActivePlanTasks()
+	if err != nil || len(srvTasks) != 1 {
+		t.Fatalf("server ListActivePlanTasks = %v, err=%v", srvTasks, err)
+	}
+	if srvTasks[0].GroupName != "3月省考" || srvTasks[0].Deadline != "2026-03-15" || len(srvTasks[0].Checklist) != 1 || !srvTasks[0].Checklist[0].Done {
+		t.Fatalf("server plan_task lost fields during sync: %+v", srvTasks[0])
+	}
+
+	// Verify DeleteAllPlanTasks propagates deletion to server
+	if err := deskStore.DeleteAllPlanTasks(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.SyncOnce(t.Context()); err != nil {
+		t.Fatalf("SyncOnce 2 failed: %v", err)
+	}
+	_, srvTasksAfter, err := srvStore.ListActivePlanTasks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(srvTasksAfter) != 0 {
+		t.Fatalf("expected task %s deleted on server after DeleteAllPlanTasks, still got %+v", t1.ID, srvTasksAfter)
+	}
+}

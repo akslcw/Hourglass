@@ -98,11 +98,11 @@ async function saveRemoteSync() {
   }
 }
 
-async function triggerRemoteSync() {
+async function triggerRemoteSync(full = false) {
   remoteBusy.value = true
   try {
-    const res = await api.syncNow()
-    showToast(`双向同步完成：上传 ${res.pushed} 条，拉取 ${res.pulled} 条`, 'ok')
+    const res = await api.syncNow(full)
+    showToast(`${full ? '全量' : '双向'}同步完成：上传 ${res.pushed} 条，拉取 ${res.pulled} 条`, 'ok')
     await loadDevices()
   } catch (e) {
     showToast(errorMessage(e), 'error')
@@ -314,9 +314,18 @@ onMounted(() => {
             type="button"
             class="btn btn-soft btn-sm"
             :disabled="remoteBusy"
-            @click="triggerRemoteSync"
+            @click="triggerRemoteSync(false)"
           >
             立即双向同步
+          </button>
+          <button
+            v-if="remoteUrl && remoteHasToken"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="remoteBusy"
+            @click="triggerRemoteSync(true)"
+          >
+            全量重同步
           </button>
         </div>
         <p v-if="remoteLastError" class="text-danger" style="margin: 0; font-size: 12.5px">

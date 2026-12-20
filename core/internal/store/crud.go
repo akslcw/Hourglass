@@ -870,14 +870,46 @@ WHERE id=? AND deleted=0`,
 	return t, tx.Commit()
 }
 
-// DeleteAllPlanTasks tombstones all non-deleted tasks under planID (used by replace-mode import).
+// DeleteAllPlanTasks tombstones all non-deleted tasks under planID (used by replace-mode import)
+// and logs each deletion to change_log so peers remove them on sync.
 func (s *Store) DeleteAllPlanTasks(planID string) error {
 	if planID == "" {
 		return nil
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM plan_tasks WHERE plan_id=? AND deleted=0`, planID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil
+	}
+
 	now := nowMs()
-	_, err := s.db.Exec(`UPDATE plan_tasks SET deleted=1, updated_at=? WHERE plan_id=? AND deleted=0`, now, planID)
-	return err
+	if _, err := tx.Exec(`UPDATE plan_tasks SET deleted=1, updated_at=? WHERE plan_id=? AND deleted=0`, now, planID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := logChange(tx, "plan_tasks", id, s.SelfID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // DeletePlanTask tombstones a plan task.

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -393,9 +394,10 @@ type DeviceInfo struct {
 	LastSeenAt *int64 `json:"lastSeenAt"`
 }
 
-// ListDevices returns all devices ordered with self first.
+// ListDevices returns self and paired peer devices (excluding passive synced-only metadata rows)
+// ordered with self first.
 func (s *Store) ListDevices() ([]DeviceInfo, error) {
-	rows, err := s.db.Query(`SELECT id,name,platform,is_self,created_at,last_seen_at FROM devices ORDER BY is_self DESC, created_at ASC`)
+	rows, err := s.db.Query(`SELECT id,name,platform,is_self,created_at,last_seen_at FROM devices WHERE is_self=1 OR (token_hash IS NOT NULL AND token_hash != '') ORDER BY is_self DESC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -463,4 +465,45 @@ func (s *Store) DeviceNames() map[string]string {
 		}
 	}
 	return m
+}
+
+// ListDeviceMetas returns safe public metadata (id, name, platform) for all known devices.
+func (s *Store) ListDeviceMetas() []model.Device {
+	rows, err := s.db.Query(`SELECT id,name,platform FROM devices ORDER BY is_self DESC, created_at ASC`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []model.Device
+	for rows.Next() {
+		var d model.Device
+		if rows.Scan(&d.ID, &d.Name, &d.Platform) == nil && d.ID != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// UpsertDeviceMeta records or updates a remote device's display name and platform
+// without touching is_self or token_hash, so synced spans always resolve to human-readable names.
+func (s *Store) UpsertDeviceMeta(id, name, platform string) error {
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	platform = strings.TrimSpace(platform)
+	if id == "" || id == s.SelfID {
+		return nil
+	}
+	if name == "" && platform == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`
+INSERT INTO devices(id, name, platform, is_self, created_at)
+VALUES(?, ?, ?, 0, ?)
+ON CONFLICT(id) DO UPDATE SET
+  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
+  platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE devices.platform END
+WHERE devices.is_self = 0`,
+		id, name, platform, nowMs(),
+	)
+	return err
 }

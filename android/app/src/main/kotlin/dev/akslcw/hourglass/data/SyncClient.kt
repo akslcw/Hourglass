@@ -16,8 +16,8 @@ sealed class SyncOutcome {
 }
 
 object SyncClient {
-  private const val CONNECT_TIMEOUT_MS = 2500
-  private const val READ_TIMEOUT_MS = 6000
+  private const val CONNECT_TIMEOUT_MS = 6000
+  private const val READ_TIMEOUT_MS = 15000
   private const val LOOKBACK_OVERLAP_MS = 5 * 60_000L
   private const val MAX_CATCHUP_MS = 7L * 24 * 60 * 60 * 1000L
   private const val BATCH_SIZE = 200
@@ -58,7 +58,7 @@ object SyncClient {
 
     val ping = pingHost(cfg.urls)
     val activeUrl = ping.getOrNull()?.first
-      ?: return@withContext SyncOutcome.Offline("电脑未开机或不在同一局域网，已保留待同步记录")
+      ?: return@withContext SyncOutcome.Offline("无法连接到同步主机，已保留待同步记录")
 
     val now = System.currentTimeMillis()
     val prevCursor = prefs.lastSyncedAt()
@@ -125,7 +125,18 @@ object SyncClient {
     for (chunk in allChanges.chunked(BATCH_SIZE)) {
       val changes = JSONArray()
       chunk.forEach { changes.put(it) }
-      val payload = JSONObject().put("changes", changes).toString()
+      val payload = JSONObject()
+        .put("changes", changes)
+        .put(
+          "devices",
+          JSONArray().put(
+            JSONObject()
+              .put("id", cfg.deviceId)
+              .put("name", cfg.deviceName)
+              .put("platform", cfg.platform),
+          ),
+        )
+        .toString()
 
       try {
         val conn = (URL("$activeUrl/sync/v1/push").openConnection() as HttpURLConnection).apply {
@@ -174,7 +185,7 @@ object SyncClient {
       try {
         if (conn.responseCode in 200..299) {
           val body = conn.inputStream.bufferedReader().use { it.readText() }
-          if (body.length in 10..512_000) {
+          if (body.length in 10..4_000_000) {
             prefs.saveMergedSummary(body, nowMs)
           }
         }

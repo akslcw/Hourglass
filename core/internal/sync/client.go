@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akslcw/hourglass/internal/model"
 	"github.com/akslcw/hourglass/internal/store"
 )
 
@@ -100,14 +101,22 @@ func (c *Client) SyncOnce(ctx context.Context) (pushed, pulled int, err error) {
 	}
 
 	// 1. Push local changes in batches (skipping rows that originated from remote pull).
+	// Always send local device metadata on the first batch so the server knows device names.
+	localDevices := c.store.ListDeviceMetas()
 	pushCursor := c.getCursor(SettingRemotePushCursor)
-	for batch := 0; batch < 10; batch++ {
+	sentDevices := false
+	for batch := 0; batch < 100; batch++ {
 		changes, nextCursor, more, err := c.store.PullSyncChanges(remoteOriginTag, pushCursor, 200)
 		if err != nil {
 			return recordErr(fmt.Errorf("read local changes: %w", err))
 		}
-		if len(changes) > 0 {
-			acc, err := c.pushBatch(ctx, baseURL, token, changes)
+		if len(changes) > 0 || (!sentDevices && len(localDevices) > 0) {
+			var devsToSend []model.Device
+			if !sentDevices {
+				devsToSend = localDevices
+				sentDevices = true
+			}
+			acc, err := c.pushBatch(ctx, baseURL, token, changes, devsToSend)
 			if err != nil {
 				return recordErr(err)
 			}
@@ -124,10 +133,13 @@ func (c *Client) SyncOnce(ctx context.Context) (pushed, pulled int, err error) {
 
 	// 2. Pull remote changes from phone/tablet/server Web UI.
 	pullCursor := c.getCursor(SettingRemotePullCursor)
-	for batch := 0; batch < 10; batch++ {
-		changes, nextCursor, more, err := c.pullBatch(ctx, baseURL, token, pullCursor)
+	for batch := 0; batch < 100; batch++ {
+		changes, remoteDevices, nextCursor, more, err := c.pullBatch(ctx, baseURL, token, pullCursor)
 		if err != nil {
 			return recordErr(err)
+		}
+		for _, d := range remoteDevices {
+			_ = c.store.UpsertDeviceMeta(d.ID, d.Name, d.Platform)
 		}
 		for _, ch := range changes {
 			applied, err := c.store.ApplySyncChange(remoteOriginTag, ch)
@@ -153,8 +165,12 @@ func (c *Client) SyncOnce(ctx context.Context) (pushed, pulled int, err error) {
 	return pushed, pulled, nil
 }
 
-func (c *Client) pushBatch(ctx context.Context, baseURL, token string, changes []store.SyncChange) (int, error) {
-	payload, err := json.Marshal(map[string]any{"changes": changes})
+func (c *Client) pushBatch(ctx context.Context, baseURL, token string, changes []store.SyncChange, devices []model.Device) (int, error) {
+	bodyMap := map[string]any{"changes": changes}
+	if len(devices) > 0 {
+		bodyMap["devices"] = devices
+	}
+	payload, err := json.Marshal(bodyMap)
 	if err != nil {
 		return 0, err
 	}
@@ -181,32 +197,33 @@ func (c *Client) pushBatch(ctx context.Context, baseURL, token string, changes [
 	return out.Accepted, nil
 }
 
-func (c *Client) pullBatch(ctx context.Context, baseURL, token string, since int64) ([]store.SyncChange, int64, bool, error) {
+func (c *Client) pullBatch(ctx context.Context, baseURL, token string, since int64) ([]store.SyncChange, []model.Device, int64, bool, error) {
 	u := fmt.Sprintf("%s/sync/v1/pull?since=%d&limit=500", baseURL, since)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, since, false, err
+		return nil, nil, since, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, since, false, fmt.Errorf("pull failed: %w", err)
+		return nil, nil, since, false, fmt.Errorf("pull failed: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, since, false, fmt.Errorf("pull HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, nil, since, false, fmt.Errorf("pull HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var out struct {
 		Changes []store.SyncChange `json:"changes"`
+		Devices []model.Device     `json:"devices"`
 		Cursor  int64              `json:"cursor"`
 		More    bool               `json:"more"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&out); err != nil {
-		return nil, since, false, fmt.Errorf("decode pull response: %w", err)
+		return nil, nil, since, false, fmt.Errorf("decode pull response: %w", err)
 	}
-	return out.Changes, out.Cursor, out.More, nil
+	return out.Changes, out.Devices, out.Cursor, out.More, nil
 }

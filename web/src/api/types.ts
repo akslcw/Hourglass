@@ -323,7 +323,7 @@ export interface Api {
   resume(): Promise<Status>
   settings(): Promise<Settings>
   saveSettings(s: SettingsUpdate): Promise<Settings>
-  syncNow(): Promise<{ ok: boolean; pushed: number; pulled: number }>
+  syncNow(full?: boolean): Promise<{ ok: boolean; pushed: number; pulled: number }>
   login(password: string): Promise<{ ok: boolean }>
   devices(): Promise<DevicesResponse>
   createDevice(input: { name: string; platform: string }): Promise<CreateDeviceResponse>

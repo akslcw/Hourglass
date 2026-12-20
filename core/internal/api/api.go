@@ -663,6 +663,10 @@ func (srv *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "当前处于云端中转模式，无需向上游同步")
 		return
 	}
+	if r.URL.Query().Get("full") == "1" {
+		_ = srv.store.DeleteSetting(hgsync.SettingRemotePushCursor)
+		_ = srv.store.DeleteSetting(hgsync.SettingRemotePullCursor)
+	}
 	pushed, pulled, err := srv.syncTrigger()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -792,21 +796,31 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.RemoteSync != nil {
+		resetCursors := false
 		if body.RemoteSync.URL != nil {
 			u := strings.TrimRight(strings.TrimSpace(*body.RemoteSync.URL), "/")
+			prev, _ := srv.store.GetSetting(hgsync.SettingRemoteURL)
 			_ = srv.store.SetSetting(hgsync.SettingRemoteURL, u)
-			if u == "" {
-				_ = srv.store.DeleteSetting(hgsync.SettingRemotePushCursor)
-				_ = srv.store.DeleteSetting(hgsync.SettingRemotePullCursor)
+			if u == "" || u != strings.TrimRight(strings.TrimSpace(prev), "/") {
+				resetCursors = true
 			}
 		}
 		if body.RemoteSync.Token != nil {
 			tok := strings.TrimSpace(*body.RemoteSync.Token)
+			prev, _ := srv.store.GetSetting(hgsync.SettingRemoteToken)
 			if tok == "" {
 				_ = srv.store.DeleteSetting(hgsync.SettingRemoteToken)
+				resetCursors = true
 			} else {
 				_ = srv.store.SetSetting(hgsync.SettingRemoteToken, tok)
+				if tok != strings.TrimSpace(prev) {
+					resetCursors = true
+				}
 			}
+		}
+		if resetCursors {
+			_ = srv.store.DeleteSetting(hgsync.SettingRemotePushCursor)
+			_ = srv.store.DeleteSetting(hgsync.SettingRemotePullCursor)
 		}
 	}
 	writeJSON(w, http.StatusOK, srv.buildSettings())

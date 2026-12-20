@@ -68,6 +68,7 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Changes []store.SyncChange `json:"changes"`
+		Devices []model.Device     `json:"devices"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024*1024))
 	dec.UseNumber()
@@ -76,13 +77,24 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, d := range req.Devices {
+		_ = h.store.UpsertDeviceMeta(d.ID, d.Name, d.Platform)
+	}
+
 	userRules, _ := h.store.ListRules()
 
 	accepted := 0
 	for _, ch := range req.Changes {
 		if ch.Table == "activity_spans" && ch.Row != nil {
+			if rowString(ch.Row, "device_id") == "" {
+				ch.Row["device_id"] = dev.ID
+			}
 			if skip := applyRulesToSyncedSpan(ch.Row, userRules); skip {
 				continue
+			}
+		} else if ch.Table == "life_entries" && ch.Row != nil {
+			if rowString(ch.Row, "device_id") == "" {
+				ch.Row["device_id"] = dev.ID
 			}
 		}
 		applied, err := h.store.ApplySyncChange(dev.ID, ch)
@@ -174,6 +186,7 @@ func (h *handler) handlePull(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changes": changes,
+		"devices": h.store.ListDeviceMetas(),
 		"cursor":  cursor,
 		"more":    more,
 	})

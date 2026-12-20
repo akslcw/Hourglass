@@ -36,9 +36,9 @@ var syncTableCols = map[string][]string{
 		"tz_offset_min", "updated_at", "deleted",
 	},
 	"plan_tasks": {
-		"id", "plan_id", "device_id", "code", "title", "target_daily_min",
-		"match_pattern", "status", "sort_order", "tz_offset_min",
-		"updated_at", "deleted",
+		"id", "plan_id", "device_id", "code", "group_name", "deadline",
+		"title", "target_daily_min", "match_pattern", "status", "sort_order",
+		"checklist_json", "tz_offset_min", "updated_at", "deleted",
 	},
 }
 
@@ -263,20 +263,27 @@ ON CONFLICT(id) DO UPDATE SET
 		if statusVal == "" {
 			statusVal = "active"
 		}
+		chkJSON := asString(ch.Row["checklist_json"])
+		if chkJSON == "" {
+			chkJSON = "[]"
+		}
 		_, err = tx.Exec(`
 INSERT INTO plan_tasks(
-  id, plan_id, device_id, code, title, target_daily_min, match_pattern,
-  status, sort_order, tz_offset_min, updated_at, deleted
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+  id, plan_id, device_id, code, group_name, deadline, title, target_daily_min, match_pattern,
+  status, sort_order, checklist_json, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   plan_id=excluded.plan_id,
   device_id=excluded.device_id,
   code=excluded.code,
+  group_name=excluded.group_name,
+  deadline=excluded.deadline,
   title=excluded.title,
   target_daily_min=excluded.target_daily_min,
   match_pattern=excluded.match_pattern,
   status=excluded.status,
   sort_order=excluded.sort_order,
+  checklist_json=excluded.checklist_json,
   tz_offset_min=excluded.tz_offset_min,
   updated_at=excluded.updated_at,
   deleted=excluded.deleted`,
@@ -284,11 +291,14 @@ ON CONFLICT(id) DO UPDATE SET
 			asString(ch.Row["plan_id"]),
 			asString(ch.Row["device_id"]),
 			asString(ch.Row["code"]),
+			asString(ch.Row["group_name"]),
+			asString(ch.Row["deadline"]),
 			asString(ch.Row["title"]),
 			targetMin,
 			asString(ch.Row["match_pattern"]),
 			statusVal,
 			asInt64(ch.Row["sort_order"]),
+			chkJSON,
 			asInt64(ch.Row["tz_offset_min"]),
 			incomingUpdatedAt,
 			asInt64(ch.Row["deleted"]),
