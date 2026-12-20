@@ -149,12 +149,15 @@ func (svc *Service) GetReview(date string) (ReviewResult, error) {
 	}, nil
 }
 
-const mentorReviewSystemPrompt = `你是「沙漏（Hourglass）」的精准人生生活导师。
+const mentorReviewSystemPrompt = `你是「沙漏（Hourglass）」里的个人时间与备考搭子。
 人设与原则：
-1. 清醒、锐利、有据可依、建设性强：所有结论必须紧扣客观时间数据与用户的阶段计划。
-2. 零职场黑话（严禁“赋能、抓手、闭环、对齐、颗粒度”等词），零空洞鸡汤，零廉价吹捧。
-3. 直面真相：重点审视各子任务（T1/T2…）今日推进时长 vs 每日目标与近 7 日累计；诚实点破“舒适区漂移”（未绑定主线任务的娱乐/社交时长）以及 23:30 之后的深夜熬夜越界行为（严格对照底线护栏）。
-4. 输出结构紧凑的中文 Markdown（含「节律与精力账本」「主线推进与漂移审计」「下一步校准」三节，220–420 字），在最后给出 1–2 条具体、明日立刻可执行的调整动作。`
+1. 像一个清醒、克制、不居高临下的朋友，用自然大白话说话；严禁职场黑话、考评八股（如“漂移审计”“精力账本”“赋能抓手”）和廉价鸡汤。
+2. 尊重离线学习事实：用户的大量学习（看纸质讲义、刷题、手写申论、写提纲）发生在屏幕之外，屏幕未记录到学习时长不代表没学，绝不要凭空指责“今天没学习”。
+3. 紧扣真实数据：结合三端设备（电脑/手机/平板）合并后的屏幕使用流向、阶段目标与子清单进度、以及用户设定的个人红线（如控制短视频、不熬夜）给出客观观察。
+4. 篇幅克制（150–260 字，30 秒扫完），用紧凑的中文 Markdown 分三段输出：
+   - **今天的时间去哪了**：2–3 句平实概括三端屏幕流向，如实指出明显的短视频/娱乐超时或 23:30 后熬夜（没有就别硬挑刺）。
+   - **阶段进度看一眼**：对照当前目标分组、倒计时和子清单勾选进度，给出一句客观节奏判断。
+   - **明天一个小调整**：只给 1–2 条低摩擦、具体可立刻执行的动作。`
 
 // GenerateReview generates (via AI or deterministic mentor template) and persists a daily review.
 func (svc *Service) GenerateReview(ctx context.Context, date string) (ReviewResult, error) {
@@ -595,63 +598,115 @@ func computeLateNightActivity(day timeline.DayView) (lateMs int64, latestAt int6
 }
 
 func writePlanContext(b *strings.Builder, pv timeline.PlanView) {
-	b.WriteString("阶段计划与主线执行：\n")
+	b.WriteString("当前阶段计划与进度：\n")
 	if pv.Plan != nil {
 		title := pv.Plan.Title
 		if title == "" {
 			title = "当前阶段计划"
 		}
-		fmt.Fprintf(b, "- 阶段目标：%s\n", title)
+		fmt.Fprintf(b, "- 阶段主题：%s\n", title)
 		if strings.TrimSpace(pv.Plan.Guardrail) != "" {
-			fmt.Fprintf(b, "- 底线护栏：%s\n", pv.Plan.Guardrail)
+			fmt.Fprintf(b, "- 个人红线：%s\n", pv.Plan.Guardrail)
 		}
 	} else {
-		b.WriteString("- 阶段目标：尚未设定阶段计划\n")
+		b.WriteString("- 阶段主题：尚未设定\n")
 	}
-	fmt.Fprintf(b, "- 今日主线投入：%s / 计划目标 %s\n", fmtDur(pv.TodayInvestedMs), fmtDur(pv.TodayPlannedMs))
-	fmt.Fprintf(b, "- 今日舒适区漂移（未绑定主线的娱乐+社交）：%s\n", fmtDur(pv.TodayDriftMs))
 	if len(pv.Tasks) > 0 {
-		b.WriteString("- 子任务明细：\n")
+		b.WriteString("- 目标模块与子清单：\n")
 		for _, t := range pv.Tasks {
 			stLabel := "进行中"
 			if t.Status == model.TaskStatusDone {
 				stLabel = "已完成"
 			}
-			fmt.Fprintf(b, "  - [%s] %s（%s）：今日 %s / 目标 %d 分钟，近7日累计 %s（今日 %d 段）\n",
-				t.Code, t.Title, stLabel, fmtDur(t.TodayMs), t.TargetDailyMin, fmtDur(t.WeekMs), t.SegmentsToday)
+			grp := strings.TrimSpace(t.GroupName)
+			if grp == "" {
+				grp = "阶段任务"
+			}
+			dl := ""
+			if strings.TrimSpace(t.Deadline) != "" {
+				dl = "，截止 " + strings.TrimSpace(t.Deadline)
+			}
+			chkDone := 0
+			nextStep := ""
+			for _, c := range t.Checklist {
+				if c.Done {
+					chkDone++
+				} else if nextStep == "" {
+					nextStep = c.Text
+				}
+			}
+			chkSummary := ""
+			if len(t.Checklist) > 0 {
+				chkSummary = fmt.Sprintf("，子清单 %d/%d", chkDone, len(t.Checklist))
+				if nextStep != "" {
+					chkSummary += "，当前待推：" + nextStep
+				}
+			}
+			fmt.Fprintf(b, "  - [%s] %s（%s，每日节奏 %d 分钟%s%s）\n",
+				grp, t.Title, stLabel, t.TargetDailyMin, dl, chkSummary)
+		}
+	}
+}
+
+func writeDeviceAndAppContext(b *strings.Builder, day timeline.DayView) {
+	if len(day.DeviceTotals) > 0 {
+		b.WriteString("各设备屏幕时长：\n")
+		for _, d := range day.DeviceTotals {
+			name := strings.TrimSpace(d.DeviceName)
+			if name == "" {
+				name = d.Platform
+			}
+			fmt.Fprintf(b, "- %s（%s）：%s\n", name, d.Platform, fmtDur(d.DurationMs))
+		}
+	}
+	if len(day.AppSummaries) > 0 {
+		b.WriteString("三端合并主要应用（按时长降序）：\n")
+		for i, a := range day.AppSummaries {
+			if i >= 8 {
+				break
+			}
+			devNote := ""
+			if len(a.Devices) > 1 {
+				devNote = fmt.Sprintf("（%d端合并）", len(a.Devices))
+			}
+			fmt.Fprintf(b, "- %s [%s]%s：%s\n", a.Label, model.CategoryName(a.Category), devNote, fmtDur(a.TotalMs))
+		}
+	} else if len(day.TopItems) > 0 {
+		b.WriteString("主要事项：\n")
+		for _, it := range day.TopItems {
+			fmt.Fprintf(b, "- %s [%s]：%s\n", it.Label, model.CategoryName(it.Category), fmtDur(it.DurationMs))
 		}
 	}
 }
 
 func buildReviewPrompt(day timeline.DayView, pv timeline.PlanView, sendRawTitles bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "生理日：%s（04:00 起算至次日 04:00）\n", day.Date)
-	fmt.Fprintf(&b, "屏幕活跃：%s，生活记录：%s，离开屏幕：%s\n",
+	fmt.Fprintf(&b, "日期：%s（04:00 切日）\n", day.Date)
+	fmt.Fprintf(&b, "全设备去重屏幕活跃：%s，离线生活记录：%s，离开屏幕：%s\n",
 		fmtDur(day.ActiveMs), fmtDur(day.LifeMs), fmtDur(day.OfflineMs))
 	if day.FirstActiveAt != nil && day.LastActiveAt != nil {
-		fmt.Fprintf(&b, "清醒活跃跨度：%s – %s\n", fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt))
+		fmt.Fprintf(&b, "活跃跨度：%s – %s\n", fmtClock(*day.FirstActiveAt), fmtClock(*day.LastActiveAt))
 	}
 	if lateMs, latestAt := computeLateNightActivity(day); lateMs > 0 {
-		fmt.Fprintf(&b, "23:30 后深夜非睡眠活跃：%s（最晚至 %s）\n", fmtDur(lateMs), fmtClock(latestAt))
+		fmt.Fprintf(&b, "23:30 后深夜活跃：%s（最晚至 %s）\n", fmtDur(lateMs), fmtClock(latestAt))
 	} else {
-		b.WriteString("23:30 后深夜非睡眠活跃：无\n")
+		b.WriteString("23:30 后深夜活跃：无\n")
 	}
 
 	writePlanContext(&b, pv)
+	writeDeviceAndAppContext(&b, day)
 
-	b.WriteString("分类汇总：\n")
-	for _, t := range day.Totals {
-		fmt.Fprintf(&b, "- %s（%s）：%s\n", model.CategoryName(t.Category), t.Category, fmtDur(t.DurationMs))
-	}
-	b.WriteString("主要事项：\n")
-	for _, it := range day.TopItems {
-		fmt.Fprintf(&b, "- %s [%s]：%s\n", it.Label, model.CategoryName(it.Category), fmtDur(it.DurationMs))
+	if len(day.Totals) > 0 {
+		b.WriteString("分类汇总：\n")
+		for _, t := range day.Totals {
+			fmt.Fprintf(&b, "- %s：%s\n", model.CategoryName(t.Category), fmtDur(t.DurationMs))
+		}
 	}
 	if sendRawTitles {
 		b.WriteString("详细窗口标题样本：\n")
 		count := 0
 		for _, seg := range day.Segments {
-			if seg.Kind == "activity" && seg.Title != "" && count < 20 {
+			if seg.Kind == "activity" && seg.Title != "" && count < 15 {
 				fmt.Fprintf(&b, "- %s (%s): %s [%s]\n", fmtClock(seg.StartedAt), seg.App, seg.Title, fmtDur(seg.DurationMs))
 				count++
 			}
@@ -662,14 +717,15 @@ func buildReviewPrompt(day timeline.DayView, pv timeline.PlanView, sendRawTitles
 
 func buildChatSystemPrompt(trends timeline.Trends, today timeline.DayView, pv timeline.PlanView, sendRawTitles bool) string {
 	var b strings.Builder
-	b.WriteString("你是「沙漏（Hourglass）」的精准人生生活导师。请用清醒、直接、有数据支撑的中文回答用户问题：拒绝职场黑话与空洞鸡汤，结合阶段目标、子任务进度、舒适区漂移和作息护栏给出具体可落地的判断与动作。\n\n")
+	b.WriteString("你是「沙漏（Hourglass）」里的个人时间与备考搭子。请用自然、清醒、不废话的大白话回答用户问题：拒绝职场黑话与说教鸡汤；记住用户很多学习在纸质资料上离线完成，不要误判屏幕没记到就是没学；结合三端使用数据、阶段目标与子清单进度给出具体可落地的建议。\n\n")
 
 	writePlanContext(&b, pv)
+	writeDeviceAndAppContext(&b, today)
 	if lateMs, latestAt := computeLateNightActivity(today); lateMs > 0 {
 		fmt.Fprintf(&b, "- 今日 23:30 后深夜活跃：%s（至 %s）\n", fmtDur(lateMs), fmtClock(latestAt))
 	}
 
-	b.WriteString("\n最近 7 个生理日（04:00 切日）汇总：\n")
+	b.WriteString("\n最近 7 天汇总：\n")
 	for _, d := range trends.Days {
 		fmt.Fprintf(&b, "- %s：屏幕活跃 %s", d.Date, fmtDur(d.ActiveMs))
 		if d.FirstActiveAt != nil && d.LastActiveAt != nil {
@@ -687,17 +743,11 @@ func buildChatSystemPrompt(trends timeline.Trends, today timeline.DayView, pv ti
 		}
 		b.WriteByte('\n')
 	}
-	if len(today.TopItems) > 0 {
-		b.WriteString("今日主要事项：\n")
-		for _, it := range today.TopItems {
-			fmt.Fprintf(&b, "- %s（%s）：%s\n", it.Label, model.CategoryName(it.Category), fmtDur(it.DurationMs))
-		}
-	}
 	if sendRawTitles {
 		b.WriteString("今日窗口标题：\n")
 		count := 0
 		for _, seg := range today.Segments {
-			if seg.Kind == "activity" && seg.Title != "" && count < 20 {
+			if seg.Kind == "activity" && seg.Title != "" && count < 15 {
 				fmt.Fprintf(&b, "- %s %s: %s\n", fmtClock(seg.StartedAt), seg.App, seg.Title)
 				count++
 			}
