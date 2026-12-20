@@ -9,13 +9,22 @@ const { showToast } = useAppState()
 
 const loading = ref(true)
 const lanSyncEnabled = ref(false)
+const cloudMode = ref(false)
 const lanUrls = ref<string[]>([])
 const devices = ref<DeviceInfo[]>([])
 const toggleBusy = ref(false)
 
+// Remote cloud relay sync (for desktop pushing/pulling with personal VPS)
+const remoteUrl = ref('')
+const remoteTokenInput = ref('')
+const remoteHasToken = ref(false)
+const remoteLastSyncAt = ref(0)
+const remoteLastError = ref('')
+const remoteBusy = ref(false)
+
 const showAddForm = ref(false)
 const newDeviceName = ref('')
-const newDevicePlatform = ref<'android' | 'android_tablet'>('android')
+const newDevicePlatform = ref<'android' | 'android_tablet' | 'linux_hyprland'>('android')
 const adding = ref(false)
 
 const pairing = ref<CreateDeviceResponse | null>(null)
@@ -23,6 +32,7 @@ const qrDataUrl = ref('')
 
 const PLATFORM_LABELS: Record<string, string> = {
   linux_hyprland: 'Linux 电脑',
+  linux_server: '云端服务器',
   windows: 'Windows 电脑',
   android: 'Android 手机',
   android_tablet: 'Android 平板',
@@ -45,14 +55,69 @@ function formatLastSeen(ts: number | null): string {
 async function loadDevices() {
   loading.value = true
   try {
-    const res = await api.devices()
+    const [res, st] = await Promise.all([api.devices(), api.settings()])
     lanSyncEnabled.value = res.lanSyncEnabled
+    cloudMode.value = !!res.cloudMode
     lanUrls.value = res.lanUrls ?? []
     devices.value = res.devices ?? []
+    if (st.remoteSync) {
+      remoteUrl.value = st.remoteSync.url
+      remoteHasToken.value = st.remoteSync.hasToken
+      remoteLastSyncAt.value = st.remoteSync.lastSyncAt
+      remoteLastError.value = st.remoteSync.lastError
+    }
   } catch (e) {
     showToast(errorMessage(e), 'error')
   } finally {
     loading.value = false
+  }
+}
+
+async function saveRemoteSync() {
+  remoteBusy.value = true
+  try {
+    const payload: { url?: string; token?: string } = { url: remoteUrl.value.trim() }
+    if (remoteTokenInput.value.trim()) {
+      payload.token = remoteTokenInput.value.trim()
+    }
+    const updated = await api.saveSettings({ remoteSync: payload })
+    remoteTokenInput.value = ''
+    if (updated.remoteSync) {
+      remoteUrl.value = updated.remoteSync.url
+      remoteHasToken.value = updated.remoteSync.hasToken
+    }
+    showToast('云端同步配置已保存', 'ok')
+    if (remoteUrl.value && remoteHasToken.value) {
+      await triggerRemoteSync()
+    }
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    remoteBusy.value = false
+  }
+}
+
+async function triggerRemoteSync() {
+  remoteBusy.value = true
+  try {
+    const res = await api.syncNow()
+    showToast(`双向同步完成：上传 ${res.pushed} 条，拉取 ${res.pulled} 条`, 'ok')
+    await loadDevices()
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+    await loadDevices()
+  } finally {
+    remoteBusy.value = false
+  }
+}
+
+async function copyTokenOnly() {
+  if (!pairing.value) return
+  try {
+    await navigator.clipboard.writeText(pairing.value.token)
+    showToast('已复制设备 Token（hg_...）', 'ok')
+  } catch {
+    showToast('复制失败', 'error')
   }
 }
 
@@ -126,11 +191,11 @@ onMounted(() => {
 <template>
   <section class="app-card sec-card" aria-label="多设备同步">
     <div class="sec-top">
-      <h2>多设备同步（局域网）</h2>
-      <span class="status-chip">{{ lanSyncEnabled ? '局域网已开启' : '仅本机' }}</span>
+      <h2>{{ cloudMode ? '云端同步中心 · 已配对设备' : '多设备同步（局域网 / 云端）' }}</h2>
+      <span class="status-chip">{{ cloudMode ? '云端中转模式' : lanSyncEnabled ? '局域网已开启' : '仅本机' }}</span>
     </div>
 
-    <label class="switch-row" for="lan-sync-toggle">
+    <label v-if="!cloudMode" class="switch-row" for="lan-sync-toggle">
       <input
         id="lan-sync-toggle"
         type="checkbox"
@@ -161,7 +226,8 @@ onMounted(() => {
         </p>
         <div class="pairing-actions">
           <button type="button" class="btn btn-soft btn-sm" @click="copyPairingCode">复制配对码</button>
-          <button type="button" class="btn btn-ghost btn-sm" @click="pairing = null; qrDataUrl = ''">我已扫完</button>
+          <button type="button" class="btn btn-soft btn-sm" @click="copyTokenOnly">复制 Token</button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="pairing = null; qrDataUrl = ''">我已保存</button>
         </div>
       </div>
     </div>
@@ -198,6 +264,7 @@ onMounted(() => {
       <select v-model="newDevicePlatform" class="select" aria-label="设备类型">
         <option value="android">Android 手机</option>
         <option value="android_tablet">Android 平板</option>
+        <option value="linux_hyprland">Linux 电脑</option>
       </select>
       <button type="submit" class="btn btn-primary btn-sm" :disabled="adding || !newDeviceName.trim()">
         {{ adding ? '生成中…' : '生成二维码' }}
@@ -207,9 +274,56 @@ onMounted(() => {
 
     <div v-else>
       <button type="button" class="btn btn-soft btn-sm" @click="showAddForm = true">
-        + 添加 Android 手机 / 平板
+        + 添加设备（手机 / 平板 / 电脑）
       </button>
     </div>
+
+    <!-- Desktop -> Personal Cloud Server Bidirectional Sync -->
+    <template v-if="!cloudMode">
+      <div class="cloud-divider"></div>
+      <div class="sec-top">
+        <h3 class="sub-h3">连接我的私人云服务器</h3>
+        <span class="muted" style="font-size: 12px">
+          {{ remoteLastSyncAt ? formatLastSeen(remoteLastSyncAt) : remoteHasToken ? '已配置，等待同步' : '未配置' }}
+        </span>
+      </div>
+      <p class="muted" style="margin: 0; font-size: 12.5px; line-height: 1.55">
+        在你的服务器运行 <code>hourglass serve</code> 后，在服务器网页端添加一个「Linux 电脑」设备，把服务器地址和生成的 Token 填在这里，电脑每分钟自动与云端双向同步。
+      </p>
+      <form class="cloud-form" @submit.prevent="saveRemoteSync">
+        <input
+          v-model="remoteUrl"
+          type="url"
+          class="input"
+          placeholder="服务器地址，如 https://hg.你的域名 或 http://IP:7468"
+          aria-label="云服务器地址"
+        />
+        <input
+          v-model="remoteTokenInput"
+          type="password"
+          class="input"
+          :placeholder="remoteHasToken ? '已保存 Token（留空保持不变）' : '粘贴服务器生成的 hg_... Token'"
+          aria-label="同步 Token"
+        />
+        <div class="pairing-actions">
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="remoteBusy">
+            {{ remoteBusy ? '处理中…' : '保存并同步' }}
+          </button>
+          <button
+            v-if="remoteUrl && remoteHasToken"
+            type="button"
+            class="btn btn-soft btn-sm"
+            :disabled="remoteBusy"
+            @click="triggerRemoteSync"
+          >
+            立即双向同步
+          </button>
+        </div>
+        <p v-if="remoteLastError" class="text-danger" style="margin: 0; font-size: 12.5px">
+          上次同步出错：{{ remoteLastError }}
+        </p>
+      </form>
+    </template>
   </section>
 </template>
 
@@ -370,5 +484,23 @@ onMounted(() => {
 .add-dev-form .input {
   flex: 1;
   min-width: 160px;
+}
+
+.cloud-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 0;
+}
+
+.sub-h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.cloud-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 </style>

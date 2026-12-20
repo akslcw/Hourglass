@@ -173,6 +173,22 @@ func (srv *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (srv *Server) syncURLsForRequest(r *http.Request) []string {
+	urls := detectLANURLs(listenPortFromRequest(r))
+	if srv.cloudMode {
+		if pub := publicOriginFromRequest(r); pub != "" {
+			out := []string{pub}
+			for _, u := range urls {
+				if u != pub {
+					out = append(out, u)
+				}
+			}
+			return out
+		}
+	}
+	return urls
+}
+
 func (srv *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	devs, err := srv.store.ListDevices()
 	if err != nil {
@@ -180,8 +196,9 @@ func (srv *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"lanSyncEnabled": srv.lanSyncEnabled(),
-		"lanUrls":        detectLANURLs(listenPortFromRequest(r)),
+		"lanSyncEnabled": srv.cloudMode || srv.lanSyncEnabled(),
+		"cloudMode":      srv.cloudMode,
+		"lanUrls":        srv.syncURLsForRequest(r),
 		"devices":        devs,
 	})
 }
@@ -219,7 +236,7 @@ func (srv *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	// Automatically enable LAN sync when the user pairs a new device.
 	_ = srv.store.SetSetting(SettingLanSyncEnabled, "true")
 
-	lanURLs := detectLANURLs(listenPortFromRequest(r))
+	lanURLs := srv.syncURLsForRequest(r)
 	primaryURL := ""
 	if len(lanURLs) > 0 {
 		primaryURL = lanURLs[0]

@@ -46,6 +46,8 @@ func runCLI(args []string) error {
 	switch args[0] {
 	case "run":
 		return cmdRun(args[1:])
+	case "serve":
+		return cmdServe(args[1:])
 	case "pause":
 		return cmdPause(args[1:])
 	case "resume":
@@ -73,6 +75,7 @@ func printUsage() {
 
 Usage:
   hourglass [run] [--addr 127.0.0.1:7468] [--data <dir>]
+  hourglass serve [--addr :7468] [--data <dir>] [--password <pass>]
   hourglass pause [minutes] [--addr 127.0.0.1:7468]
   hourglass resume [--addr 127.0.0.1:7468]
   hourglass status [--addr 127.0.0.1:7468] [--json]
@@ -116,6 +119,12 @@ func cmdRun(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	syncClient := hgsync.NewClient(st)
+	handler.SetSyncTrigger(func() (int, int, error) {
+		return syncClient.SyncOnce(context.Background())
+	})
+	go syncClient.Run(ctx)
 
 	// Start periodic 60s checkpoint loop
 	go tr.RunCheckpoints(ctx)

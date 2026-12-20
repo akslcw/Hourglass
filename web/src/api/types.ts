@@ -208,11 +208,20 @@ export interface RulesResponse {
   builtin: Rule[]
 }
 
+export interface RemoteSyncStatus {
+  url: string
+  hasToken: boolean
+  lastSyncAt: number
+  lastError: string
+}
+
 export interface Settings {
   ai: { baseUrl: string; model: string; hasKey: boolean; sendRawTitles: boolean }
   offlineGapMinutes: number
   deviceName: string
   lanSyncEnabled?: boolean
+  cloudMode?: boolean
+  remoteSync?: RemoteSyncStatus
 }
 
 export interface SettingsUpdate {
@@ -220,6 +229,7 @@ export interface SettingsUpdate {
   offlineGapMinutes?: number
   deviceName?: string
   lanSyncEnabled?: boolean
+  remoteSync?: { url?: string; token?: string }
 }
 
 export interface DeviceInfo {
@@ -233,6 +243,7 @@ export interface DeviceInfo {
 
 export interface DevicesResponse {
   lanSyncEnabled: boolean
+  cloudMode?: boolean
   lanUrls: string[]
   devices: DeviceInfo[]
 }
@@ -312,6 +323,8 @@ export interface Api {
   resume(): Promise<Status>
   settings(): Promise<Settings>
   saveSettings(s: SettingsUpdate): Promise<Settings>
+  syncNow(): Promise<{ ok: boolean; pushed: number; pulled: number }>
+  login(password: string): Promise<{ ok: boolean }>
   devices(): Promise<DevicesResponse>
   createDevice(input: { name: string; platform: string }): Promise<CreateDeviceResponse>
   deleteDevice(id: string): Promise<void>

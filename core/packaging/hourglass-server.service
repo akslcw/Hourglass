@@ -1,0 +1,16 @@
+[Unit]
+Description=Hourglass personal cloud sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Set HOURGLASS_PASSWORD to protect your Web UI with an access password
+Environment=HOURGLASS_PASSWORD=change-me-to-your-pass
+ExecStart=/usr/local/bin/hourglass serve --addr :7468 --data /var/lib/hourglass
+Restart=on-failure
+RestartSec=3
+MemoryHigh=128M
+
+[Install]
+WantedBy=multi-user.target

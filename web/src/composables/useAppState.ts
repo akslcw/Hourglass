@@ -1,5 +1,5 @@
 import { reactive, ref } from 'vue'
-import { api, errorMessage, isUnreachable } from '../api'
+import { ApiError, api, errorMessage, isUnreachable } from '../api'
 import type { ChatMessage, Status } from '../api'
 import { shiftDate, todayKey } from '../lib/date'
 
@@ -39,6 +39,7 @@ function syncDateToUrl(date: string) {
 const selectedDate = ref<string>(initialDateFromUrl())
 const status = ref<Status | null>(null)
 const unreachable = ref(false)
+const authRequired = ref(false)
 const statusBusy = ref(false)
 const toasts = reactive<ToastItem[]>([])
 /** Persists mentor chat messages across mobile drawer collapse & route switches */
@@ -113,7 +114,13 @@ export async function refreshStatus() {
     const s = await api.status()
     status.value = s
     unreachable.value = false
+    authRequired.value = false
   } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      authRequired.value = true
+      unreachable.value = false
+      return
+    }
     if (isUnreachable(e)) {
       unreachable.value = true
     }
@@ -169,6 +176,7 @@ export function useAppState() {
     selectedDate,
     status,
     unreachable,
+    authRequired,
     statusBusy,
     toasts,
     chatHistory,

@@ -787,11 +787,14 @@ export function createMockApi(): Api {
     devices: () =>
       delay({
         lanSyncEnabled: !!settings.lanSyncEnabled,
+        cloudMode: false,
         lanUrls: ['http://192.168.1.100:7468'],
         devices: [
           { id: 'self', name: settings.deviceName, platform: 'linux_hyprland', isSelf: true, createdAt: Date.now() - 86400_000, lastSeenAt: Date.now() },
         ],
       }),
+    syncNow: () => delay({ ok: true, pushed: 0, pulled: 0 }),
+    login: () => delay({ ok: true }),
     createDevice: (input) => {
       const token = 'hg_mock_' + Math.random().toString(16).slice(2)
       const id = nextId('dev')

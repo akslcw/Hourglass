@@ -23,10 +23,13 @@ import (
 
 // Server holds dependencies for the HTTP API.
 type Server struct {
-	store     *store.Store
-	tracker   *tracker.Tracker
-	assistant *assistant.Service
-	mux       *http.ServeMux
+	store        *store.Store
+	tracker      *tracker.Tracker
+	assistant    *assistant.Service
+	mux          *http.ServeMux
+	cloudMode    bool
+	webPassToken string
+	syncTrigger  func() (int, int, error)
 }
 
 // New constructs an HTTP handler implementing docs/api.md, /sync/v1/*, and the SPA.
@@ -42,6 +45,20 @@ func New(s *store.Store, tr *tracker.Tracker, asst *assistant.Service) *Server {
 }
 
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if srv.cloudMode {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/") && p != "/api/ping" && !strings.HasPrefix(p, "/api/auth/") {
+			if !srv.isAuthenticatedWeb(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"error":        "login required",
+					"authRequired": true,
+				})
+				return
+			}
+		}
+		srv.mux.ServeHTTP(w, r)
+		return
+	}
 	if !srv.allowRequest(r) {
 		writeErr(w, http.StatusForbidden, "LAN access is disabled or restricted to sync endpoints")
 		return
@@ -53,6 +70,8 @@ func (srv *Server) routes() {
 	m := srv.mux
 
 	m.HandleFunc("GET /api/ping", srv.handlePing)
+	m.HandleFunc("POST /api/auth/login", srv.handleAuthLogin)
+	m.HandleFunc("POST /api/auth/logout", srv.handleAuthLogout)
 	m.HandleFunc("GET /api/status", srv.handleStatus)
 	m.HandleFunc("GET /api/devices", srv.handleListDevices)
 	m.HandleFunc("POST /api/devices", srv.handleCreateDevice)
@@ -80,6 +99,7 @@ func (srv *Server) routes() {
 
 	m.HandleFunc("GET /api/settings", srv.handleGetSettings)
 	m.HandleFunc("PUT /api/settings", srv.handlePutSettings)
+	m.HandleFunc("POST /api/sync/now", srv.handleSyncNow)
 
 	m.HandleFunc("GET /api/assistant/review", srv.handleGetReview)
 	m.HandleFunc("POST /api/assistant/review", srv.handlePostReview)
@@ -634,9 +654,35 @@ func (srv *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, srv.buildStatus())
 }
 
+func (srv *Server) SetSyncTrigger(fn func() (int, int, error)) {
+	srv.syncTrigger = fn
+}
+
+func (srv *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+	if srv.syncTrigger == nil {
+		writeErr(w, http.StatusBadRequest, "当前处于云端中转模式，无需向上游同步")
+		return
+	}
+	pushed, pulled, err := srv.syncTrigger()
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"pushed": pushed,
+		"pulled": pulled,
+	})
+}
+
 func (srv *Server) buildSettings() map[string]any {
 	cfg := assistant.LoadConfig(srv.store)
 	dev, _ := srv.store.SelfDevice()
+	remoteURL, _ := srv.store.GetSetting(hgsync.SettingRemoteURL)
+	remoteTok, _ := srv.store.GetSetting(hgsync.SettingRemoteToken)
+	remoteLastStr, _ := srv.store.GetSetting(hgsync.SettingRemoteLastSyncAt)
+	remoteLastErr, _ := srv.store.GetSetting(hgsync.SettingRemoteLastError)
+	remoteLastAt, _ := strconv.ParseInt(strings.TrimSpace(remoteLastStr), 10, 64)
 	return map[string]any{
 		"ai": map[string]any{
 			"baseUrl":       cfg.BaseURL,
@@ -646,7 +692,14 @@ func (srv *Server) buildSettings() map[string]any {
 		},
 		"offlineGapMinutes": cfg.OfflineGapMinutes,
 		"deviceName":        dev.Name,
-		"lanSyncEnabled":    srv.lanSyncEnabled(),
+		"lanSyncEnabled":    srv.cloudMode || srv.lanSyncEnabled(),
+		"cloudMode":         srv.cloudMode,
+		"remoteSync": map[string]any{
+			"url":        strings.TrimSpace(remoteURL),
+			"hasToken":   strings.TrimSpace(remoteTok) != "",
+			"lastSyncAt": remoteLastAt,
+			"lastError":  strings.TrimSpace(remoteLastErr),
+		},
 	}
 }
 
@@ -665,6 +718,10 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		OfflineGapMinutes *int    `json:"offlineGapMinutes"`
 		DeviceName        *string `json:"deviceName"`
 		LanSyncEnabled    *bool   `json:"lanSyncEnabled"`
+		RemoteSync        *struct {
+			URL   *string `json:"url"`
+			Token *string `json:"token"`
+		} `json:"remoteSync"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -732,6 +789,24 @@ func (srv *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if err := srv.store.SetSetting(SettingLanSyncEnabled, val); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+	}
+	if body.RemoteSync != nil {
+		if body.RemoteSync.URL != nil {
+			u := strings.TrimRight(strings.TrimSpace(*body.RemoteSync.URL), "/")
+			_ = srv.store.SetSetting(hgsync.SettingRemoteURL, u)
+			if u == "" {
+				_ = srv.store.DeleteSetting(hgsync.SettingRemotePushCursor)
+				_ = srv.store.DeleteSetting(hgsync.SettingRemotePullCursor)
+			}
+		}
+		if body.RemoteSync.Token != nil {
+			tok := strings.TrimSpace(*body.RemoteSync.Token)
+			if tok == "" {
+				_ = srv.store.DeleteSetting(hgsync.SettingRemoteToken)
+			} else {
+				_ = srv.store.SetSetting(hgsync.SettingRemoteToken, tok)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, srv.buildSettings())

@@ -27,7 +27,7 @@ class SyncWorker(
 
     fun schedule(context: Context) {
       val constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.UNMETERED)
+        .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
 
       val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
