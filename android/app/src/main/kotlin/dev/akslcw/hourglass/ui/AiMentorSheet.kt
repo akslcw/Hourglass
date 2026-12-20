@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,8 +88,10 @@ internal fun AiMentorSheetContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
+      .navigationBarsPadding()
+      .imePadding()
       .padding(horizontal = 20.dp)
-      .padding(bottom = 28.dp),
+      .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Row(
@@ -196,6 +201,13 @@ internal fun AiMentorSheetContent(
         enabled = !busy,
         placeholder = { Text("问一句：今天省考进度够吗？", fontSize = 13.sp, color = inkMuted) },
         singleLine = true,
+        colors = OutlinedTextFieldDefaults.colors(
+          focusedBorderColor = accentColor,
+          unfocusedBorderColor = hairlineColor,
+          focusedTextColor = inkPrimary,
+          unfocusedTextColor = inkPrimary,
+          cursorColor = accentColor,
+        ),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
         keyboardActions = KeyboardActions(onSend = { sendQuestion() }),
         shape = RoundedCornerShape(14.dp),

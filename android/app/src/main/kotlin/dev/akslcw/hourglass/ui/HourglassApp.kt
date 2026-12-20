@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -577,10 +579,12 @@ private fun HourglassAppContent() {
       Column(
         modifier = Modifier
           .fillMaxWidth()
+          .navigationBarsPadding()
+          .imePadding()
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 22.dp)
-          .padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         SyncTab(
           pairing = pairing,
@@ -1516,15 +1520,25 @@ private fun SyncTab(
   onRestoreExcluded: (String) -> Unit,
   onUnpair: () -> Unit,
 ) {
+  val fieldColors = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = SandAccent,
+    unfocusedBorderColor = HairlineWarm,
+    focusedTextColor = InkEspresso,
+    unfocusedTextColor = InkEspresso,
+    focusedLabelColor = SandAccent,
+    unfocusedLabelColor = InkSand,
+    cursorColor = SandAccent,
+  )
+
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Text(
-      text = "同账号云同步与隐私",
-      fontSize = 26.sp,
+      text = "设置与云同步",
+      fontSize = 20.sp,
       fontWeight = FontWeight.Bold,
-      letterSpacing = (-0.6).sp,
+      letterSpacing = (-0.4).sp,
       color = InkEspresso,
     )
-    Text("无需网页与扫码 · 输入服务器地址和口令即可三端互通", fontSize = 13.sp, color = InkSand)
+    Text("同账号三端互通 · 无需网页与扫码", fontSize = 12.5.sp, color = InkSand)
   }
 
   if (bannerMsg != null) {
@@ -1571,6 +1585,7 @@ private fun SyncTab(
           onValueChange = { serverUrl = it },
           label = { Text("服务器地址") },
           singleLine = true,
+          colors = fieldColors,
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier.fillMaxWidth(),
         )
@@ -1579,6 +1594,7 @@ private fun SyncTab(
           onValueChange = { password = it },
           label = { Text("同步口令") },
           singleLine = true,
+          colors = fieldColors,
           visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier.fillMaxWidth(),
@@ -1588,6 +1604,7 @@ private fun SyncTab(
           onValueChange = { devName = it },
           label = { Text("本机设备名称") },
           singleLine = true,
+          colors = fieldColors,
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier.fillMaxWidth(),
         )
@@ -1638,12 +1655,28 @@ private fun SyncTab(
       } else {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(pairing.hostName, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = InkEspresso)
-            Text(pairing.urls.firstOrNull().orEmpty(), fontSize = 12.5.sp, color = InkSand)
+          Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Text(
+              text = "私人云同步中心",
+              fontSize = 17.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = InkEspresso,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = pairing.urls.firstOrNull().orEmpty(),
+              fontSize = 12.sp,
+              color = InkSand,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
           Surface(
             shape = RoundedCornerShape(999.dp),
@@ -1651,10 +1684,12 @@ private fun SyncTab(
           ) {
             Text(
               text = pairing.deviceName,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-              fontSize = 12.sp,
+              modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+              fontSize = 11.5.sp,
               fontWeight = FontWeight.Medium,
               color = InkStone,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
