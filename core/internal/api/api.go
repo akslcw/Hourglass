@@ -259,6 +259,7 @@ func (srv *Server) handlePutPlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	now := time.Now()
 	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
 	if dateStr == "" {
@@ -331,6 +332,7 @@ func (srv *Server) handleCreatePlanTask(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	cfg := assistant.LoadConfig(srv.store)
 	tv, err := timeline.LoadPlanTaskView(srv.store, created, time.Now(), srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
 	if err != nil {
@@ -393,6 +395,7 @@ func (srv *Server) handleUpdatePlanTask(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	cfg := assistant.LoadConfig(srv.store)
 	tv, err := timeline.LoadPlanTaskView(srv.store, updated, time.Now(), srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
 	if err != nil {
@@ -413,6 +416,7 @@ func (srv *Server) handleDeletePlanTask(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -463,6 +467,7 @@ func (srv *Server) handleCreateLifeEntry(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -533,6 +538,7 @@ func (srv *Server) handleUpdateLifeEntry(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -547,6 +553,7 @@ func (srv *Server) handleDeleteLifeEntry(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -660,6 +667,15 @@ func (srv *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 func (srv *Server) SetSyncTrigger(fn func() (int, int, error)) {
 	srv.syncTrigger = fn
+}
+
+func (srv *Server) triggerAsyncSync() {
+	if srv.syncTrigger == nil {
+		return
+	}
+	go func() {
+		_, _, _ = srv.syncTrigger()
+	}()
 }
 
 func (srv *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {

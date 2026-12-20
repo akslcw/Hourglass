@@ -288,6 +288,7 @@ func (srv *Server) handleImportPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	srv.triggerAsyncSync()
 	now := time.Now()
 	cfg := assistant.LoadConfig(srv.store)
 	pv, err := timeline.LoadPlan(srv.store, model.PhysiologicalDate(now), now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
