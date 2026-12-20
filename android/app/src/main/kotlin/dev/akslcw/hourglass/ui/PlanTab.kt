@@ -82,7 +82,7 @@ internal fun TodayFocusStrip(
 ) {
   val tasks = plan?.tasks ?: return
   if (tasks.isEmpty()) return
-  val activeTasks = tasks.filter { it.status != "done" }.take(3)
+  val activeTasks = tasks.filter { it.status != "done" }.take(2)
   val doneCount = tasks.count { it.status == "done" }
 
   Surface(
@@ -523,6 +523,7 @@ private fun PlanTaskCardRow(
   accentColor: Color,
 ) {
   val done = task.status == "done"
+  var showSubInput by remember(task.id) { mutableStateOf(false) }
   var newSubText by remember(task.id) { mutableStateOf("") }
 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -553,11 +554,21 @@ private fun PlanTaskCardRow(
           color = if (done) inkMuted else inkPrimary,
         )
         Text(
-          text = "${task.targetDailyMin} 分/天",
+          text = "${task.targetDailyMin} 分/天" + if (task.checklist.isNotEmpty()) " · 子项 ${task.checklist.count { it.done }}/${task.checklist.size}" else "",
           fontSize = 11.sp,
           color = inkMuted,
         )
       }
+
+      Text(
+        text = "+",
+        fontSize = 16.sp,
+        color = accentColor,
+        modifier = Modifier
+          .clip(CircleShape)
+          .clickable { showSubInput = !showSubInput }
+          .padding(horizontal = 6.dp, vertical = 2.dp),
+      )
 
       Text(
         text = "×",
@@ -613,50 +624,54 @@ private fun PlanTaskCardRow(
       }
     }
 
-    // Inline add checklist item
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(start = 30.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      OutlinedTextField(
-        value = newSubText,
-        onValueChange = { newSubText = it },
-        placeholder = { Text("+ 记一条具体小待办", fontSize = 12.sp, color = inkMuted) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(
-          onDone = {
-            if (newSubText.isNotBlank()) {
-              val next = task.checklist + PlanChecklistItem(
-                id = UUID.randomUUID().toString().take(8),
-                text = newSubText.trim(),
-                done = false,
-              )
-              onUpdateChecklist(next)
-              newSubText = ""
-            }
-          },
-        ),
-        shape = RoundedCornerShape(10.dp),
+    // Expandable inline add checklist item (only shown when user taps +)
+    if (showSubInput) {
+      Row(
         modifier = Modifier
-          .weight(1f)
-          .height(48.dp),
-      )
-      if (newSubText.isNotBlank()) {
+          .fillMaxWidth()
+          .padding(start = 30.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        OutlinedTextField(
+          value = newSubText,
+          onValueChange = { newSubText = it },
+          placeholder = { Text("输入具体小待办…", fontSize = 12.sp, color = inkMuted) },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions = KeyboardActions(
+            onDone = {
+              if (newSubText.isNotBlank()) {
+                val next = task.checklist + PlanChecklistItem(
+                  id = UUID.randomUUID().toString().take(8),
+                  text = newSubText.trim(),
+                  done = false,
+                )
+                onUpdateChecklist(next)
+                newSubText = ""
+                showSubInput = false
+              }
+            },
+          ),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp),
+        )
         Surface(
           modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable {
-              val next = task.checklist + PlanChecklistItem(
-                id = UUID.randomUUID().toString().take(8),
-                text = newSubText.trim(),
-                done = false,
-              )
-              onUpdateChecklist(next)
-              newSubText = ""
+              if (newSubText.isNotBlank()) {
+                val next = task.checklist + PlanChecklistItem(
+                  id = UUID.randomUUID().toString().take(8),
+                  text = newSubText.trim(),
+                  done = false,
+                )
+                onUpdateChecklist(next)
+                newSubText = ""
+                showSubInput = false
+              }
             },
           shape = RoundedCornerShape(10.dp),
           color = surfaceWarmColor,
