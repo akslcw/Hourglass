@@ -4,6 +4,7 @@ import QRCode from 'qrcode'
 import { api, errorMessage } from '../api'
 import type { CreateDeviceResponse, DeviceInfo } from '../api/types'
 import { useAppState } from '../composables/useAppState'
+import { copyText } from '../lib/clipboard'
 
 const { showToast } = useAppState()
 
@@ -113,11 +114,10 @@ async function triggerRemoteSync() {
 
 async function copyTokenOnly() {
   if (!pairing.value) return
-  try {
-    await navigator.clipboard.writeText(pairing.value.token)
+  if (await copyText(pairing.value.token)) {
     showToast('已复制设备 Token（hg_...）', 'ok')
-  } catch {
-    showToast('复制失败', 'error')
+  } else {
+    showToast('自动复制受限，请直接选中下方 Token 手动复制', 'error')
   }
 }
 
@@ -175,11 +175,10 @@ async function removeDevice(dev: DeviceInfo) {
 
 async function copyPairingCode() {
   if (!pairing.value) return
-  try {
-    await navigator.clipboard.writeText(pairing.value.pairingPayload)
+  if (await copyText(pairing.value.pairingPayload)) {
     showToast('已复制配对码', 'ok')
-  } catch {
-    showToast('复制失败，请手动选中复制', 'error')
+  } else {
+    showToast('自动复制受限，请手动选中复制', 'error')
   }
 }
 
@@ -224,6 +223,7 @@ onMounted(() => {
         <p class="muted">
           密钥仅在此处显示一次，扫码后即自动完成配置。如果手机与电脑处于同一 Wi-Fi，打开 App 即可自动补传离机期间的记录。
         </p>
+        <code class="token-preview">{{ pairing.token }}</code>
         <div class="pairing-actions">
           <button type="button" class="btn btn-soft btn-sm" @click="copyPairingCode">复制配对码</button>
           <button type="button" class="btn btn-soft btn-sm" @click="copyTokenOnly">复制 Token</button>
@@ -439,6 +439,18 @@ onMounted(() => {
   display: flex;
   gap: 8px;
   margin-top: 4px;
+  flex-wrap: wrap;
+}
+
+.token-preview {
+  display: block;
+  padding: 6px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  word-break: break-all;
+  user-select: all;
 }
 
 .device-list {

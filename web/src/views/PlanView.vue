@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage } from '../api'
 import type { ChecklistItem, PlanResponse, PlanTaskView } from '../api/types'
 import { markReachable, markUnreachable, showToast, useAppState } from '../composables/useAppState'
+import { copyText } from '../lib/clipboard'
 import { formatDuration, formatDurationShort } from '../lib/format'
 
 const { selectedDate } = useAppState()
@@ -135,11 +136,10 @@ const groupedTasks = computed<GoalGroup[]>(() => {
 })
 
 async function copyGeminiPrompt() {
-  try {
-    await navigator.clipboard.writeText(GEMINI_PROMPT)
+  if (await copyText(GEMINI_PROMPT)) {
     showToast('已复制 Gemini 整理提示词，直接发给 Gemini 即可', 'ok')
-  } catch {
-    showToast('复制失败，请检查剪贴板权限', 'error')
+  } else {
+    showToast('自动复制受限，请检查浏览器权限', 'error')
   }
 }
 
