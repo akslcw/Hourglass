@@ -304,7 +304,7 @@ onMounted(() => {
           v-model="remoteUrl"
           type="url"
           class="input"
-          placeholder="服务器地址，如 http://47.120.78.130:7468"
+          placeholder="服务器地址，如 https://hg.example.com 或 http://IP:7468"
           aria-label="云服务器地址"
         />
         <input

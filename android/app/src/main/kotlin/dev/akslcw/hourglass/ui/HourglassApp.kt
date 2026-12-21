@@ -1752,7 +1752,7 @@ private fun SyncTab(
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       if (pairing == null) {
-        var serverUrl by remember { mutableStateOf("http://47.120.78.130:7468") }
+        var serverUrl by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
         var devName by remember { mutableStateOf(android.os.Build.MODEL ?: "Android") }
         var isTablet by remember { mutableStateOf(false) }

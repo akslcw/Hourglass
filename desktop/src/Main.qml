@@ -1225,7 +1225,7 @@ ApplicationWindow {
             TextField {
                 id: cloudUrlField
                 Layout.fillWidth: true
-                placeholderText: qsTr("云服务器地址（如 http://47.120.78.130:7468）")
+                placeholderText: qsTr("云服务器地址（如 https://hg.example.com 或 http://IP:7468）")
             }
             TextField {
                 id: cloudPassField
