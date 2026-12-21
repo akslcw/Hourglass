@@ -37,11 +37,9 @@ node_modules/
 /.dsh/
 /.gemini/
 /.hermes/
-/.impeccable/config.local.json
-/.impeccable/hook.cache.json
-/.impeccable/reference/
-/.impeccable/review/
+/.impeccable/
 /.kiro/
 /.omp/
 /.opencode/
 /.pi/
+/desktop/build/

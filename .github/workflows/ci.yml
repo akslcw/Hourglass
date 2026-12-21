@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Vet & Test Go core
+        working-directory: core
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Verify Windows cross-compile
+        working-directory: core
+        run: GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o /tmp/hourglass.exe ./cmd/hourglass
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install, test & build Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
