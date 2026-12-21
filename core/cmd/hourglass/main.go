@@ -86,8 +86,12 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	addr := fs.String("addr", defaultListenAddr, "HTTP listen address")
 	dataDir := fs.String("data", store.DefaultDataDir(), "data directory for SQLite database")
+	background := fs.Bool("background", false, "run silently in background without opening window")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if handleDesktopLaunch(*addr, *background) {
+		return nil
 	}
 
 	st, err := store.Open(*dataDir)

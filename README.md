@@ -10,7 +10,7 @@
 
 - **四端原生覆盖，数据自动合并去重**
   - **Omarchy / Linux**：后台 Go 引擎（Hyprland IPC + Wayland `ext-idle-notify-v1`）+ **原生 Qt6 Quick 桌面应用**（`desktop/`，随系统主题与圆角）+ **顶部栏插件**（`omarchy-plugin/akslcw.hourglass`）。
-  - **Windows 11**：原生 Win32 前台窗口与键鼠闲置采集（零 CGO 单文件无黑框 `hourglass-windows-amd64.exe`）+ 一键安装脚本（开机静默自启 + 独立应用窗口）。
+  - **Windows 11**：原生 Win32 前台窗口与键鼠闲置采集 + **双击一键图形化安装包**（`Hourglass-Setup.exe`，自动释放程序与图标、创建桌面与开始菜单快捷方式、配置开机自启并注册系统「已安装的应用」卸载入口）。
   - **Android 手机 / 平板**：Kotlin + Jetpack Compose（`暖砂纸韵` / `曜石暗夜` 双色主题），`UsageStatsManager` 采集 + 5G/Wi-Fi 后台同步 + **应用内一键 OTA 更新**。
   - **私人云同步中心**：`hourglass serve` 纯无头部署，同账号口令登录，无需暴露网页与手动复制 Token。
 - **统一「今天 + 计划」体验**
@@ -24,9 +24,9 @@
 ## 快速安装
 
 ### Windows 11
-1. 从 [Releases](https://github.com/akslcw/Hourglass/releases/latest) 下载 `hourglass-win11-amd64.zip` 并解压。
-2. 右键 `install-windows.ps1` → **使用 PowerShell 运行**（自动配置开机后台静默自启 + 桌面独立窗口快捷方式）。
-3. 打开桌面「沙漏 Hourglass」→ 设置 → 填入你的云服务器地址与同步口令 → 点「登录并同步」。
+1. 从 [Releases](https://github.com/akslcw/Hourglass/releases/latest) 下载 **`Hourglass-Setup-0.4.4.exe`** 并直接双击运行。
+2. 点「是」即可自动完成安装：释放程序到 `%LOCALAPPDATA%\Hourglass\`、创建**桌面与开始菜单「Hourglass」图标快捷方式**、开启**开机后台自启**、注册 Windows 设置「已安装的应用」卸载入口，并直接启动独立窗口。
+3. 在窗口右上角设置中填入你的云服务器地址与同步口令 → 点「登录并同步」即可。
 
 ### Android 手机 / 平板
 1. 从 [Releases](https://github.com/akslcw/Hourglass/releases/latest) 下载并安装 `hourglass-android.apk`。
@@ -55,7 +55,7 @@ HOURGLASS_PASSWORD="你的同步口令" /usr/local/bin/hourglass serve --addr :7
 
 ```text
 .
-├── core/            # Go 单文件引擎（SQLite + 隐私盾 + Linux/Win11 采集 + 双向同步 + AI + 云端 OTA）
+├── core/            # Go 单文件引擎 + Windows 图形化安装包（SQLite + 隐私盾 + Linux/Win11 采集 + 双向同步 + AI + 云端 OTA）
 ├── desktop/         # Omarchy 原生 Qt6 Quick / C++ 桌面应用
 ├── android/         # Android 手机 / 平板原生应用（Kotlin + Jetpack Compose）
 ├── omarchy-plugin/  # Omarchy 顶部栏 QML 插件

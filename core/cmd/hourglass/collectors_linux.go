@@ -15,6 +15,10 @@ func hostPlatform() string {
 	return hyprland.Platform()
 }
 
+func handleDesktopLaunch(addr string, background bool) bool {
+	return false
+}
+
 func startCollectors(ctx context.Context, tr *tracker.Tracker) {
 	go hyprland.Run(ctx,
 		func(app, title string, at time.Time) {
