@@ -54,14 +54,15 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
 }
 
 .header-inner {
+  width: 100%;
   max-width: 780px;
   margin: 0 auto;
-  height: 58px;
-  padding: 0 18px;
+  height: 54px;
+  padding: 0 clamp(10px, 2.8vw, 18px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .brand {
@@ -112,12 +113,13 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
 }
 
 .nav-link {
-  padding: 6px 14px;
+  padding: 6px 13px;
   border-radius: var(--radius-pill);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-muted);
-  transition: background-color 160ms ease, color 160ms ease;
+  white-space: nowrap;
+  transition: background-color 180ms var(--ease-spring), color 180ms var(--ease-spring), box-shadow 180ms var(--ease-spring);
 }
 
 .nav-link:hover {
@@ -130,10 +132,11 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 560px) {
   .header-inner {
-    padding: 0 12px;
-    gap: 8px;
+    height: 50px;
+    padding: 0 10px;
+    gap: 6px;
   }
 
   .brand-name {
@@ -141,8 +144,8 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
   }
 
   .nav-link {
-    padding: 8px 11px;
-    font-size: 13px;
+    padding: 6px 10px;
+    font-size: 12.5px;
   }
 }
 </style>

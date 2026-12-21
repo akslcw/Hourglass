@@ -4,16 +4,32 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/akslcw/hourglass/internal/collector/win32"
 	"github.com/akslcw/hourglass/internal/tracker"
 )
+
+const spiGetWorkArea = 0x0030
+
+type winRect struct {
+	left, top, right, bottom int32
+}
+
+var procSystemParametersInfoW = modUser32.NewProc("SystemParametersInfoW")
+
+func stringsReader(s string) io.Reader {
+	return strings.NewReader(s)
+}
 
 func hostPlatform() string {
 	return win32.Platform()
@@ -33,7 +49,48 @@ func clientURLFromAddr(addr string) string {
 	return "http://" + a
 }
 
+// widgetWindowBounds computes a compact bottom-right popover geometry right above
+// the Windows 11 taskbar, similar to the Omarchy top-bar plugin card.
+func widgetWindowBounds() (x, y, w, h int32) {
+	w, h = 420, 680
+	var rc winRect
+	r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
+	if r != 0 && rc.right > rc.left && rc.bottom > rc.top {
+		workW := rc.right - rc.left
+		workH := rc.bottom - rc.top
+		if h > workH-24 {
+			h = workH - 24
+		}
+		if w > workW-24 {
+			w = workW - 24
+		}
+		x = rc.right - w - 14
+		y = rc.bottom - h - 14
+		if x < rc.left {
+			x = rc.left
+		}
+		if y < rc.top {
+			y = rc.top
+		}
+		return x, y, w, h
+	}
+	return 960, 180, w, h
+}
+
 func openWindowsAppWindow(url string) {
+	x, y, w, h := widgetWindowBounds()
+	profileDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Hourglass", "widget-profile")
+	_ = os.MkdirAll(profileDir, 0o755)
+
+	args := []string{
+		"--app=" + url,
+		fmt.Sprintf("--window-size=%d,%d", w, h),
+		fmt.Sprintf("--window-position=%d,%d", x, y),
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+	}
+
 	candidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -42,7 +99,9 @@ func openWindowsAppWindow(url string) {
 	for _, bin := range candidates {
 		if bin != "" {
 			if _, err := os.Stat(bin); err == nil {
-				_ = exec.Command(bin, "--app="+url).Start()
+				cmd := exec.Command(bin, args...)
+				cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+				_ = cmd.Start()
 				return
 			}
 		}
@@ -50,24 +109,26 @@ func openWindowsAppWindow(url string) {
 	_ = exec.Command("cmd", "/c", "start", "", url).Start()
 }
 
-// handleDesktopLaunch checks if Hourglass is already running on Windows when the user
-// double-clicks the shortcut. If already running, opens the app window and exits cleanly;
-// otherwise opens the app window right after this instance starts listening.
+// handleDesktopLaunch checks if Hourglass is already running on Windows.
+//   - If already running in background mode (--background), exits silently (avoid duplicate tray).
+//   - If already running and launched normally, pops open the compact bottom-right widget and exits.
+//   - If not running yet, starts the daemon (silently in tray when --background, or opens widget once ready).
 func handleDesktopLaunch(addr string, background bool) bool {
-	if background {
-		return false
-	}
 	url := clientURLFromAddr(addr)
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	client := &http.Client{Timeout: 400 * time.Millisecond}
 	if resp, err := client.Get(url + "/api/ping"); err == nil {
 		resp.Body.Close()
-		openWindowsAppWindow(url)
+		if !background {
+			openWindowsAppWindow(url)
+		}
 		return true
 	}
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		openWindowsAppWindow(url)
-	}()
+	if !background {
+		go func() {
+			time.Sleep(650 * time.Millisecond)
+			openWindowsAppWindow(url)
+		}()
+	}
 	return false
 }
 

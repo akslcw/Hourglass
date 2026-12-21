@@ -1,5 +1,6 @@
 GO := mise exec -- go
 BIN_DIR := bin
+VERSION ?= 0.5.0
 
 .PHONY: web build build-core build-windows build-android test run install-service install-plugin
 
@@ -16,7 +17,7 @@ build-windows: web
 	mkdir -p $(BIN_DIR)
 	cd core && GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags="-s -w -H=windowsgui" -o ../$(BIN_DIR)/hourglass-windows-amd64.exe ./cmd/hourglass
 	cp $(BIN_DIR)/hourglass-windows-amd64.exe core/cmd/hourglass-setup/assets/hourglass.exe
-	cd core && GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags="-s -w -H=windowsgui" -o ../$(BIN_DIR)/Hourglass-Setup-0.4.4.exe ./cmd/hourglass-setup
+	cd core && GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags="-s -w -H=windowsgui" -o ../$(BIN_DIR)/Hourglass-Setup-$(VERSION).exe ./cmd/hourglass-setup
 	rm -f core/cmd/hourglass-setup/assets/hourglass.exe
 
 build-linux-arm64: web

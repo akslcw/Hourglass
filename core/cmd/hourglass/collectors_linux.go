@@ -19,6 +19,8 @@ func handleDesktopLaunch(addr string, background bool) bool {
 	return false
 }
 
+func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc) {}
+
 func startCollectors(ctx context.Context, tr *tracker.Tracker) {
 	go hyprland.Run(ctx,
 		func(app, title string, at time.Time) {

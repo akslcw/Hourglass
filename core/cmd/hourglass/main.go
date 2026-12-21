@@ -134,6 +134,9 @@ func cmdRun(args []string) error {
 	// Start OS-specific window + idle collectors (Hyprland/Wayland on Linux, Win32 on Windows 11)
 	startCollectors(ctx, tr)
 
+	// On Windows 11, stay quietly in the bottom-right system tray like a lightweight widget
+	startSystemTray(ctx, *addr, stop)
+
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           handler,
