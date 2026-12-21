@@ -610,12 +610,14 @@ func BuildDayWithTasks(
 	var offlineMs int64
 
 	if horizon > startMs && len(covered) > 0 {
-		cursor := startMs
-		emitGap := func(gStart, gEnd int64) {
+		// Start from the first recorded activity/life segment of the day so pre-wake
+		// sleep hours (04:00 -> wake-up) are never misreported as daytime offline gaps.
+		cursor := covered[0].StartedAt
+		emitGap := func(gStart, gEnd int64, minDur int64) {
 			if gEnd > horizon {
 				gEnd = horizon
 			}
-			if gEnd-gStart < gapThreshold {
+			if gEnd-gStart < minDur {
 				return
 			}
 			dur := gEnd - gStart
@@ -638,14 +640,20 @@ func BuildDayWithTasks(
 				break
 			}
 			if seg.StartedAt > cursor {
-				emitGap(cursor, seg.StartedAt)
+				emitGap(cursor, seg.StartedAt, gapThreshold)
 			}
 			if seg.EndedAt > cursor {
 				cursor = seg.EndedAt
 			}
 		}
+		// Require at least 30 min before flagging a trailing gap up to nowMs so normal
+		// background sync intervals on phone/tablet don't create false offline cards.
+		trailingMin := gapThreshold
+		if trailingMin < 30*60*1000 {
+			trailingMin = 30 * 60 * 1000
+		}
 		if horizon > cursor {
-			emitGap(cursor, horizon)
+			emitGap(cursor, horizon, trailingMin)
 		}
 	}
 
@@ -798,6 +806,7 @@ func BuildDayWithTasks(
 
 func suggestForGap(dayStart time.Time, gStart, gEnd int64) *Suggestion {
 	dur := time.Duration(gEnd-gStart) * time.Millisecond
+	mid := (gStart + gEnd) / 2
 	loc := dayStart.Location()
 	y, m, d := dayStart.Year(), dayStart.Month(), dayStart.Day()
 	clockAt := func(dayOffset, hour, minute int) int64 {
@@ -806,8 +815,11 @@ func suggestForGap(dayStart time.Time, gStart, gEnd int64) *Suggestion {
 	overlaps := func(a1, a2, b1, b2 int64) bool {
 		return a1 < b2 && b1 < a2
 	}
+	midIn := func(h1, m1, h2, m2 int) bool {
+		return mid >= clockAt(0, h1, m1) && mid <= clockAt(0, h2, m2)
+	}
 
-	// Gap overlapping 23:00–08:00 (either morning tail [prev 23:00, 08:00) or night [23:00, next 08:00)) and >= 3h -> sleep
+	// 1. Overnight long gap (>= 3h overlapping 23:00–08:00) -> 睡眠
 	if dur >= 3*time.Hour && (overlaps(gStart, gEnd, clockAt(-1, 23, 0), clockAt(0, 8, 0)) ||
 		overlaps(gStart, gEnd, clockAt(0, 23, 0), clockAt(1, 8, 0))) {
 		return &Suggestion{
@@ -816,16 +828,36 @@ func suggestForGap(dayStart time.Time, gStart, gEnd int64) *Suggestion {
 			Reason:   "夜间长时间离开屏幕",
 		}
 	}
-	// Gap >= 35m overlapping 11:30–13:45 or 17:30–20:00 -> meal
-	if dur >= 35*time.Minute && (overlaps(gStart, gEnd, clockAt(0, 11, 30), clockAt(0, 13, 45)) ||
-		overlaps(gStart, gEnd, clockAt(0, 17, 30), clockAt(0, 20, 0))) {
+	// 2. Meal window by midpoint (15m–95m) -> 吃饭
+	if dur >= 15*time.Minute && dur <= 95*time.Minute &&
+		(midIn(7, 0, 9, 0) || midIn(11, 30, 13, 20) || midIn(17, 30, 19, 45)) {
 		return &Suggestion{
 			Category: model.CatMeal,
 			Label:    "吃饭",
 			Reason:   "用餐时段离开屏幕",
 		}
 	}
-	return nil
+	// 3. Midday nap window (25m–150m, midpoint 12:30–15:15) -> 午休
+	if dur >= 25*time.Minute && dur <= 150*time.Minute && midIn(12, 30, 15, 15) {
+		return &Suggestion{
+			Category: model.CatSleep,
+			Label:    "午休",
+			Reason:   "午间休息时段",
+		}
+	}
+	// 4. Daytime focused offline block (30m–210m, 08:30–22:30) -> 纸质自习/刷题
+	if dur >= 30*time.Minute && dur <= 210*time.Minute && midIn(8, 30, 22, 30) {
+		return &Suggestion{
+			Category: model.CatStudy,
+			Label:    "纸质自习",
+			Reason:   "白天专注离屏，适合记录刷题或看讲义",
+		}
+	}
+	return &Suggestion{
+		Category: model.CatOther,
+		Label:    "外出/休息",
+		Reason:   "离屏空白时段",
+	}
 }
 
 func containsFold(s, lowerSubstr string) bool {

@@ -330,8 +330,9 @@ void Backend::applyTimelineJson(const QJsonObject &obj) {
         });
     }
 
-    // Find latest offline gap for gentle quick-log prompt.
+    // Collect all offline gaps (newest first) so user can pick any gap to fill in.
     m_offlineGap.clear();
+    m_offlineGaps.clear();
     const QJsonArray segs = obj.value("segments").toArray();
     for (int i = segs.size() - 1; i >= 0; --i) {
         const QJsonObject s = segs[i].toObject();
@@ -340,15 +341,21 @@ void Backend::applyTimelineJson(const QJsonObject &obj) {
             const qint64 en = static_cast<qint64>(s.value("endedAt").toDouble(0));
             const qint64 dur = static_cast<qint64>(s.value("durationMs").toDouble(0));
             if (dur >= 15 * 60000) {
-                m_offlineGap = QVariantMap{
+                const QJsonObject sug = s.value("suggestion").toObject();
+                const QVariantMap gapMap{
                     {"id", s.value("id").toString()},
                     {"startedAt", st},
                     {"endedAt", en},
                     {"durationMs", dur},
                     {"durationLabel", formatDuration(dur)},
                     {"rangeLabel", formatClock(st) + QStringLiteral("–") + formatClock(en)},
+                    {"sugCategory", sug.value("category").toString("study")},
+                    {"sugLabel", sug.value("label").toString()},
+                    {"sugReason", sug.value("reason").toString()},
                 };
-                break;
+                m_offlineGaps.append(gapMap);
+                if (m_offlineGap.isEmpty())
+                    m_offlineGap = gapMap;
             }
         }
     }
@@ -687,16 +694,23 @@ void Backend::importPlanMarkdown(const QString &text, const QString &mode) {
 void Backend::logOfflineGap(const QString &category, const QString &title) {
     if (m_offlineGap.isEmpty())
         return;
+    logOfflineRange(m_offlineGap.value("startedAt").toLongLong(), m_offlineGap.value("endedAt").toLongLong(), category, title);
+}
+
+void Backend::logOfflineRange(qint64 startedAt, qint64 endedAt, const QString &category, const QString &title) {
+    if (endedAt <= startedAt)
+        return;
+    const QString cleanTitle = title.trimmed().isEmpty() ? categoryLabel(category) : title.trimmed();
     sendJson("POST", QStringLiteral("/api/life-entries"),
              QJsonObject{
-                 {"startedAt", m_offlineGap.value("startedAt").toLongLong()},
-                 {"endedAt", m_offlineGap.value("endedAt").toLongLong()},
+                 {"startedAt", startedAt},
+                 {"endedAt", endedAt},
                  {"category", category},
-                 {"title", title},
+                 {"title", cleanTitle},
              },
-             [this, title](bool ok, const QJsonObject &, const QString &err) {
+             [this, cleanTitle](bool ok, const QJsonObject &, const QString &err) {
                  if (ok) {
-                     setStatusMessage(QStringLiteral("已记入：") + title);
+                     setStatusMessage(QStringLiteral("已补全离屏时段：") + cleanTitle);
                      fetchTimeline();
                  } else {
                      setStatusMessage(err);

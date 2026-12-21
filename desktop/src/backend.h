@@ -33,6 +33,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList deviceTotals READ deviceTotals NOTIFY changed)
     Q_PROPERTY(QVariantList appModules READ appModules NOTIFY changed)
     Q_PROPERTY(QVariantMap offlineGap READ offlineGap NOTIFY changed)
+    Q_PROPERTY(QVariantList offlineGaps READ offlineGaps NOTIFY changed)
 
     Q_PROPERTY(QString planTitle READ planTitle NOTIFY changed)
     Q_PROPERTY(QString planGuardrail READ planGuardrail NOTIFY changed)
@@ -70,6 +71,7 @@ public:
     QVariantList deviceTotals() const { return m_deviceTotals; }
     QVariantList appModules() const { return m_filteredAppModules; }
     QVariantMap offlineGap() const { return m_offlineGap; }
+    QVariantList offlineGaps() const { return m_offlineGaps; }
 
     QString planTitle() const { return m_planTitle; }
     QString planGuardrail() const { return m_planGuardrail; }
@@ -96,6 +98,7 @@ public:
     Q_INVOKABLE void deletePlanTask(const QString &taskId);
     Q_INVOKABLE void importPlanMarkdown(const QString &text, const QString &mode);
     Q_INVOKABLE void logOfflineGap(const QString &category, const QString &title);
+    Q_INVOKABLE void logOfflineRange(qint64 startedAt, qint64 endedAt, const QString &category, const QString &title);
     Q_INVOKABLE void saveRemoteSync(const QString &url, const QString &token);
     Q_INVOKABLE void loginRemoteSync(const QString &url, const QString &password);
     Q_INVOKABLE void loadReview();
@@ -153,6 +156,7 @@ private:
     QVariantList m_rawAppModules;
     QVariantList m_filteredAppModules;
     QVariantMap m_offlineGap;
+    QVariantList m_offlineGaps;
 
     QString m_planTitle;
     QString m_planGuardrail;

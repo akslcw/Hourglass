@@ -83,6 +83,16 @@ data class MergedPlan(
   val tasks: List<MergedPlanTask>,
 )
 
+data class OfflineGap(
+  val id: String,
+  val startedAt: Long,
+  val endedAt: Long,
+  val durationMs: Long,
+  val suggestedCategory: String,
+  val suggestedLabel: String,
+  val suggestedReason: String,
+)
+
 data class MergedSummary(
   val date: String,
   val dayStartAt: Long,
@@ -93,6 +103,7 @@ data class MergedSummary(
   val categoryTotals: List<MergedCategoryTotal>,
   val appModules: List<MergedAppModule>,
   val plan: MergedPlan? = null,
+  val offlineGaps: List<OfflineGap> = emptyList(),
 )
 
 class PrefsStore(context: Context) {
@@ -378,6 +389,29 @@ class PrefsStore(context: Context) {
       null
     }
 
+    val gaps = mutableListOf<OfflineGap>()
+    val segArr = tl.optJSONArray("segments")
+    if (segArr != null) {
+      for (i in segArr.length() - 1 downTo 0) {
+        val s = segArr.optJSONObject(i) ?: continue
+        if (s.optString("kind") != "offline") continue
+        val dur = s.optLong("durationMs", 0L)
+        if (dur < 15 * 60_000L) continue
+        val sug = s.optJSONObject("suggestion")
+        gaps.add(
+          OfflineGap(
+            id = s.optString("id"),
+            startedAt = s.optLong("startedAt"),
+            endedAt = s.optLong("endedAt"),
+            durationMs = dur,
+            suggestedCategory = sug?.optString("category")?.ifEmpty { "study" } ?: "study",
+            suggestedLabel = sug?.optString("label").orEmpty(),
+            suggestedReason = sug?.optString("reason").orEmpty(),
+          ),
+        )
+      }
+    }
+
     return MergedSummary(
       date = date,
       dayStartAt = dayStartAt,
@@ -388,6 +422,7 @@ class PrefsStore(context: Context) {
       categoryTotals = catTotals,
       appModules = modules,
       plan = mergedPlan,
+      offlineGaps = gaps,
     )
   }
 

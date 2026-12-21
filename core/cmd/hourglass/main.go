@@ -19,8 +19,6 @@ import (
 
 	"github.com/akslcw/hourglass/internal/api"
 	"github.com/akslcw/hourglass/internal/assistant"
-	"github.com/akslcw/hourglass/internal/collector/hyprland"
-	"github.com/akslcw/hourglass/internal/collector/wlidle"
 	"github.com/akslcw/hourglass/internal/model"
 	"github.com/akslcw/hourglass/internal/store"
 	hgsync "github.com/akslcw/hourglass/internal/sync"
@@ -102,7 +100,7 @@ func cmdRun(args []string) error {
 	if err != nil || host == "" {
 		host = "hourglass-host"
 	}
-	platform := hyprland.Platform()
+	platform := hostPlatform()
 	dev, err := st.EnsureSelfDevice(host, platform)
 	if err != nil {
 		return fmt.Errorf("ensure self device: %w", err)
@@ -129,24 +127,8 @@ func cmdRun(args []string) error {
 	// Start periodic 60s checkpoint loop
 	go tr.RunCheckpoints(ctx)
 
-	// Start Hyprland (or stub) window collector
-	go hyprland.Run(ctx,
-		func(app, title string, at time.Time) {
-			tr.Observe(tracker.Observation{App: app, Title: title, At: at})
-		},
-		func(name, state, detail string) {
-			tr.SetCollector(name, state, detail)
-		},
-	)
-
-	// Start Wayland ext-idle-notify-v1 collector (5m default timeout)
-	go wlidle.Run(ctx, wlidle.DefaultTimeout, func(idle bool, at time.Time) {
-		if idle {
-			tr.SetPresence(tracker.PresenceIdle, at)
-		} else {
-			tr.SetPresence(tracker.PresenceActive, at)
-		}
-	})
+	// Start OS-specific window + idle collectors (Hyprland/Wayland on Linux, Win32 on Windows 11)
+	startCollectors(ctx, tr)
 
 	srv := &http.Server{
 		Addr:              *addr,

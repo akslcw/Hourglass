@@ -77,9 +77,18 @@ async function loadDevices() {
 async function saveRemoteSync() {
   remoteBusy.value = true
   try {
-    const payload: { url?: string; token?: string } = { url: remoteUrl.value.trim() }
-    if (remoteTokenInput.value.trim()) {
-      payload.token = remoteTokenInput.value.trim()
+    const u = remoteUrl.value.trim()
+    const secret = remoteTokenInput.value.trim()
+    if (secret && !secret.startsWith('hg_')) {
+      const res = await api.syncLogin(u, secret)
+      remoteTokenInput.value = ''
+      showToast(`已登录云端账号：上传 ${res.pushed} 条，拉取 ${res.pulled} 条`, 'ok')
+      await loadDevices()
+      return
+    }
+    const payload: { url?: string; token?: string } = { url: u }
+    if (secret) {
+      payload.token = secret
     }
     const updated = await api.saveSettings({ remoteSync: payload })
     remoteTokenInput.value = ''
@@ -288,26 +297,26 @@ onMounted(() => {
         </span>
       </div>
       <p class="muted" style="margin: 0; font-size: 12.5px; line-height: 1.55">
-        在你的服务器运行 <code>hourglass serve</code> 后，在服务器网页端添加一个「Linux 电脑」设备，把服务器地址和生成的 Token 填在这里，电脑每分钟自动与云端双向同步。
+        填写你的私人云服务器地址与同步口令，即可同账号自动双向同步 Linux / Win11 / 手机 / 平板全部记录与计划。
       </p>
       <form class="cloud-form" @submit.prevent="saveRemoteSync">
         <input
           v-model="remoteUrl"
           type="url"
           class="input"
-          placeholder="服务器地址，如 https://hg.你的域名 或 http://IP:7468"
+          placeholder="服务器地址，如 http://47.120.78.130:7468"
           aria-label="云服务器地址"
         />
         <input
           v-model="remoteTokenInput"
           type="password"
           class="input"
-          :placeholder="remoteHasToken ? '已保存 Token（留空保持不变）' : '粘贴服务器生成的 hg_... Token'"
-          aria-label="同步 Token"
+          :placeholder="remoteHasToken ? '已登录账号（重输口令可刷新凭证）' : '输入你的同步口令'"
+          aria-label="同步口令"
         />
         <div class="pairing-actions">
           <button type="submit" class="btn btn-primary btn-sm" :disabled="remoteBusy">
-            {{ remoteBusy ? '处理中…' : '保存并同步' }}
+            {{ remoteBusy ? '处理中…' : '登录并同步' }}
           </button>
           <button
             v-if="remoteUrl && remoteHasToken"

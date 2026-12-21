@@ -431,55 +431,99 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Offline gap gentle prompt (only shown if unrecorded gap exists)
+                            // Offline gaps picker (choose any unrecorded offline gap to fill in)
                             Rectangle {
                                 Layout.fillWidth: true
-                                visible: backend.offlineGap && backend.offlineGap.durationMs > 0
-                                implicitHeight: gapRow.implicitHeight + 20
-                                radius: Math.min(10, theme.radius > 0 ? theme.radius : 10)
+                                visible: backend.offlineGaps && backend.offlineGaps.length > 0
+                                implicitHeight: gapsCol.implicitHeight + 24
+                                radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
                                 color: win.surfaceColor
-                                border.color: theme.accent
+                                border.color: win.borderColor
                                 border.width: 1
 
-                                RowLayout {
-                                    id: gapRow
+                                ColumnLayout {
+                                    id: gapsCol
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 8
+                                    anchors.margins: 14
+                                    spacing: 10
 
-                                    Label {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: qsTr("离开屏幕 %1（%2）").arg(backend.offlineGap.durationLabel || "").arg(backend.offlineGap.rangeLabel || "")
-                                        font.pixelSize: 12
-                                        color: theme.foreground
-                                        elide: Text.ElideRight
+                                        Label {
+                                            text: qsTr("待补全的离开屏幕时段（%1 段）").arg(backend.offlineGaps.length)
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.mutedColor
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: qsTr("任选一段点标签补全")
+                                            font.pixelSize: 11
+                                            color: win.mutedColor
+                                        }
                                     }
 
                                     Repeater {
-                                        model: [
-                                            { cat: "meal", title: "吃饭" },
-                                            { cat: "sleep", title: "午休" },
-                                            { cat: "study", title: "纸质自习" },
-                                            { cat: "commute", title: "出门" }
-                                        ]
-                                        delegate: Rectangle {
+                                        model: backend.offlineGaps
+                                        delegate: ColumnLayout {
+                                            id: gapItemCol
                                             required property var modelData
-                                            implicitWidth: gLbl.implicitWidth + 14
-                                            implicitHeight: 24
-                                            radius: 6
-                                            color: theme.background
-                                            border.color: win.borderColor
-                                            Label {
-                                                id: gLbl
-                                                anchors.centerIn: parent
-                                                text: modelData.title
-                                                font.pixelSize: 11
-                                                color: theme.foreground
-                                            }
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: backend.logOfflineGap(modelData.cat, modelData.title)
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                Label {
+                                                    text: gapItemCol.modelData.rangeLabel + " · " + gapItemCol.modelData.durationLabel
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    color: theme.foreground
+                                                }
+                                                Label {
+                                                    visible: (gapItemCol.modelData.sugLabel || "").length > 0
+                                                    text: qsTr("推荐：%1").arg(gapItemCol.modelData.sugLabel || "")
+                                                    font.pixelSize: 11
+                                                    color: theme.accent
+                                                }
+                                                Item { Layout.fillWidth: true }
+
+                                                Repeater {
+                                                    model: [
+                                                        { cat: "study", title: "纸质自习" },
+                                                        { cat: "meal", title: "吃饭" },
+                                                        { cat: "sleep", title: "午休" },
+                                                        { cat: "exercise", title: "运动" },
+                                                        { cat: "commute", title: "外出" }
+                                                    ]
+                                                    delegate: Rectangle {
+                                                        required property var modelData
+                                                        readonly property bool isSug: modelData.title === (gapItemCol.modelData.sugLabel || "")
+                                                        implicitWidth: gLbl.implicitWidth + 14
+                                                        implicitHeight: 24
+                                                        radius: 6
+                                                        color: isSug ? theme.accent : theme.background
+                                                        border.color: isSug ? theme.accent : win.borderColor
+                                                        Label {
+                                                            id: gLbl
+                                                            anchors.centerIn: parent
+                                                            text: modelData.title
+                                                            font.pixelSize: 11
+                                                            color: isSug ? theme.accentForeground : theme.foreground
+                                                        }
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.logOfflineRange(
+                                                                gapItemCol.modelData.startedAt,
+                                                                gapItemCol.modelData.endedAt,
+                                                                modelData.cat,
+                                                                modelData.title
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

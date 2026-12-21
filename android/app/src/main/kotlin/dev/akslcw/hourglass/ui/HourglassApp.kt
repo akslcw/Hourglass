@@ -94,6 +94,7 @@ import dev.akslcw.hourglass.data.MergedDeviceTotal
 import dev.akslcw.hourglass.data.MergedPlanTask
 import dev.akslcw.hourglass.data.MergedSession
 import dev.akslcw.hourglass.data.MergedSummary
+import dev.akslcw.hourglass.data.OfflineGap
 import dev.akslcw.hourglass.data.PairingConfig
 import dev.akslcw.hourglass.data.PlanChecklistItem
 import dev.akslcw.hourglass.data.PrefsStore
@@ -231,6 +232,7 @@ private fun HourglassAppContent() {
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
+  var selectedOfflineGap by remember { mutableStateOf<OfflineGap?>(null) }
   var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
   var downloadingUpdate by remember { mutableStateOf(false) }
   var updateProgress by remember { mutableStateOf(0f) }
@@ -491,6 +493,7 @@ private fun HourglassAppContent() {
               )
             },
             onPickLifePreset = { selectedLifePreset = it },
+            onPickOfflineGap = { selectedOfflineGap = it },
             onTapModule = { selectedModuleForSheet = it },
             onDeleteLife = { entry ->
               prefs.removeLifeEntry(entry.id)
@@ -546,6 +549,110 @@ private fun HourglassAppContent() {
           .navigationBarsPadding()
           .padding(bottom = 16.dp),
       )
+    }
+  }
+
+  // Offline Gap Completion Sheet (tap any detected offline gap to fill in & sync across devices)
+  selectedOfflineGap?.let { gap ->
+    val gapSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var chosenCat by remember(gap.id) { mutableStateOf(gap.suggestedCategory.ifEmpty { "study" }) }
+    var customTitle by remember(gap.id) { mutableStateOf(gap.suggestedLabel.ifEmpty { "纸质自习" }) }
+    val presets = listOf(
+      "study" to "纸质自习",
+      "meal" to "吃饭",
+      "sleep" to "午休",
+      "exercise" to "运动",
+      "commute" to "外出",
+      "other" to "休息",
+    )
+
+    ModalBottomSheet(
+      onDismissRequest = { selectedOfflineGap = null },
+      sheetState = gapSheetState,
+      containerColor = CanvasSand,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .imePadding()
+          .padding(horizontal = 22.dp)
+          .padding(bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text("补全离开屏幕时段", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkEspresso)
+          Text(
+            text = "${formatClock(gap.startedAt)} – ${formatClock(gap.endedAt)} · ${formatDurationShort(gap.durationMs)}" +
+              if (gap.suggestedReason.isNotBlank()) "（${gap.suggestedReason}）" else "",
+            fontSize = 12.5.sp,
+            color = InkSand,
+          )
+        }
+
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          presets.forEach { (cat, lbl) ->
+            val active = customTitle == lbl && chosenCat == cat
+            Surface(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable {
+                  chosenCat = cat
+                  customTitle = lbl
+                },
+              shape = RoundedCornerShape(999.dp),
+              color = if (active) InkEspresso else SurfaceIvory,
+              border = BorderStroke(1.dp, if (active) InkEspresso else HairlineWarm),
+            ) {
+              Text(
+                text = lbl,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (active) SurfaceIvory else InkEspresso,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+              )
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = customTitle,
+          onValueChange = { customTitle = it },
+          label = { Text("自定义内容（如：行测资料分析刷题 / 午饭）") },
+          singleLine = true,
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = SandAccent,
+            unfocusedBorderColor = HairlineWarm,
+            focusedTextColor = InkEspresso,
+            unfocusedTextColor = InkEspresso,
+            focusedLabelColor = SandAccent,
+            unfocusedLabelColor = InkSand,
+            cursorColor = SandAccent,
+          ),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        Button(
+          onClick = {
+            val titleToSave = customTitle.trim().ifEmpty { "离屏活动" }
+            selectedOfflineGap = null
+            runPlanAction("已补全：$titleToSave") {
+              SyncClient.createCloudLifeEntry(context, gap.startedAt, gap.endedAt, chosenCat, titleToSave)
+            }
+          },
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+          shape = RoundedCornerShape(999.dp),
+          colors = ButtonDefaults.buttonColors(containerColor = SandAccent, contentColor = Color.White),
+        ) {
+          Text("确认补全并同步三端", fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+        }
+      }
     }
   }
 
@@ -1004,6 +1111,7 @@ private fun TodayTab(
   onTogglePlanTask: (MergedPlanTask) -> Unit,
   onRequestUsageAccess: () -> Unit,
   onPickLifePreset: (LifePreset) -> Unit,
+  onPickOfflineGap: (OfflineGap) -> Unit = {},
   onTapModule: (MergedAppModule) -> Unit,
   onDeleteLife: (LocalLifeEntry) -> Unit,
 ) {
@@ -1378,6 +1486,82 @@ private fun TodayTab(
                 color = SandAccent,
                 fontWeight = FontWeight.Medium,
               )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2.5 Detected Offline Gaps (pick any gap to fill in & sync across all devices)
+  val offlineGaps = mergedSummary?.offlineGaps.orEmpty()
+  if (offlineGaps.isNotEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "待补全的离屏时段（${offlineGaps.size} 段）",
+          fontSize = 12.5.sp,
+          fontWeight = FontWeight.Medium,
+          color = InkSand,
+        )
+        Text("轻点任意一段补全", fontSize = 11.5.sp, color = InkSand)
+      }
+
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = SurfaceIvory,
+        border = BorderStroke(1.dp, HairlineWarm),
+      ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+          offlineGaps.take(5).forEachIndexed { idx, gap ->
+            if (idx > 0) HorizontalDivider(color = CanvasSand)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onPickOfflineGap(gap) }
+                .padding(vertical = 11.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = "${formatClock(gap.startedAt)} – ${formatClock(gap.endedAt)} · ${formatDurationShort(gap.durationMs)}",
+                  fontSize = 13.5.sp,
+                  fontWeight = FontWeight.Medium,
+                  color = InkEspresso,
+                )
+                if (gap.suggestedLabel.isNotBlank()) {
+                  Text(
+                    text = "建议：${gap.suggestedLabel}" + if (gap.suggestedReason.isNotBlank()) " · ${gap.suggestedReason}" else "",
+                    fontSize = 11.5.sp,
+                    color = InkSand,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = SandAccent.copy(alpha = 0.14f),
+              ) {
+                Text(
+                  text = "补全",
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Medium,
+                  color = SandAccent,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+              }
             }
           }
         }

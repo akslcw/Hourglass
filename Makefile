@@ -14,7 +14,7 @@ build-core:
 
 build-windows: web
 	mkdir -p $(BIN_DIR)
-	cd core && GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags="-s -w" -o ../$(BIN_DIR)/hourglass.exe ./cmd/hourglass
+	cd core && GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags="-s -w -H=windowsgui" -o ../$(BIN_DIR)/hourglass-windows-amd64.exe ./cmd/hourglass
 
 build-linux-arm64: web
 	mkdir -p $(BIN_DIR)

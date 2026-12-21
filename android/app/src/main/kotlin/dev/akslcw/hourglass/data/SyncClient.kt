@@ -335,6 +335,25 @@ object SyncClient {
       JSONObject().put("text", text).put("mode", if (replace) "replace" else "append"),
     )
 
+  suspend fun createCloudLifeEntry(
+    context: Context,
+    startedAt: Long,
+    endedAt: Long,
+    category: String,
+    title: String,
+    note: String = "",
+  ): Result<Unit> = planRequest(
+    context,
+    "POST",
+    "/sync/v1/life-entries",
+    JSONObject()
+      .put("startedAt", startedAt)
+      .put("endedAt", endedAt)
+      .put("category", category)
+      .put("title", title.trim())
+      .put("note", note.trim()),
+  )
+
   suspend fun getAiReview(context: Context): Result<Pair<String, String>?> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
     val activeUrl = pingHost(cfg.urls).getOrNull()?.first

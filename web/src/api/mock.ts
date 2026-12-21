@@ -794,6 +794,7 @@ export function createMockApi(): Api {
         ],
       }),
     syncNow: () => delay({ ok: true, pushed: 0, pulled: 0 }),
+    syncLogin: () => delay({ ok: true, pushed: 0, pulled: 0, host: 'cloud' }),
     login: () => delay({ ok: true }),
     createDevice: (input) => {
       const token = 'hg_mock_' + Math.random().toString(16).slice(2)

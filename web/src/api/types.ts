@@ -324,6 +324,7 @@ export interface Api {
   settings(): Promise<Settings>
   saveSettings(s: SettingsUpdate): Promise<Settings>
   syncNow(full?: boolean): Promise<{ ok: boolean; pushed: number; pulled: number }>
+  syncLogin(url: string, password: string): Promise<{ ok: boolean; pushed: number; pulled: number; host?: string }>
   login(password: string): Promise<{ ok: boolean }>
   devices(): Promise<DevicesResponse>
   createDevice(input: { name: string; platform: string }): Promise<CreateDeviceResponse>
