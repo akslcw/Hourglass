@@ -435,7 +435,7 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 visible: backend.offlineGaps && backend.offlineGaps.length > 0
-                                implicitHeight: gapsCol.implicitHeight + 24
+                                implicitHeight: gapsCol.implicitHeight + 28
                                 radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
                                 color: win.surfaceColor
                                 border.color: win.borderColor
@@ -443,9 +443,11 @@ ApplicationWindow {
 
                                 ColumnLayout {
                                     id: gapsCol
-                                    anchors.fill: parent
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
                                     anchors.margins: 14
-                                    spacing: 10
+                                    spacing: 12
 
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -457,7 +459,7 @@ ApplicationWindow {
                                         }
                                         Item { Layout.fillWidth: true }
                                         Label {
-                                            text: qsTr("任选一段点标签补全")
+                                            text: qsTr("任选一段点标签或输入自定义补全")
                                             font.pixelSize: 11
                                             color: win.mutedColor
                                         }
@@ -468,8 +470,18 @@ ApplicationWindow {
                                         delegate: ColumnLayout {
                                             id: gapItemCol
                                             required property var modelData
+                                            required property int index
+                                            property bool customOpen: false
                                             Layout.fillWidth: true
-                                            spacing: 6
+                                            spacing: 8
+
+                                            Rectangle {
+                                                visible: gapItemCol.index > 0
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 1
+                                                color: win.borderColor
+                                                opacity: 0.6
+                                            }
 
                                             RowLayout {
                                                 Layout.fillWidth: true
@@ -488,21 +500,32 @@ ApplicationWindow {
                                                     color: theme.accent
                                                 }
                                                 Item { Layout.fillWidth: true }
+                                            }
+
+                                            Flow {
+                                                Layout.fillWidth: true
+                                                spacing: 6
 
                                                 Repeater {
                                                     model: [
                                                         { cat: "study", title: "纸质自习" },
                                                         { cat: "meal", title: "吃饭" },
                                                         { cat: "sleep", title: "午休" },
+                                                        { cat: "sleep", title: "睡眠" },
                                                         { cat: "exercise", title: "运动" },
-                                                        { cat: "commute", title: "外出" }
+                                                        { cat: "commute", title: "外出/通勤" },
+                                                        { cat: "reading", title: "阅读" },
+                                                        { cat: "rest", title: "休息" },
+                                                        { cat: "social", title: "社交/聚会" },
+                                                        { cat: "other", title: "其他" }
                                                     ]
                                                     delegate: Rectangle {
                                                         required property var modelData
-                                                        readonly property bool isSug: modelData.title === (gapItemCol.modelData.sugLabel || "")
-                                                        implicitWidth: gLbl.implicitWidth + 14
-                                                        implicitHeight: 24
-                                                        radius: 6
+                                                        readonly property string sug: gapItemCol.modelData.sugLabel || ""
+                                                        readonly property bool isSug: sug.length > 0 && (modelData.title === sug || modelData.title.indexOf(sug) === 0)
+                                                        implicitWidth: gLbl.implicitWidth + 16
+                                                        implicitHeight: 26
+                                                        radius: 13
                                                         color: isSug ? theme.accent : theme.background
                                                         border.color: isSug ? theme.accent : win.borderColor
                                                         Label {
@@ -522,6 +545,79 @@ ApplicationWindow {
                                                                 modelData.title
                                                             )
                                                         }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    implicitWidth: customToggleLbl.implicitWidth + 16
+                                                    implicitHeight: 26
+                                                    radius: 13
+                                                    color: gapItemCol.customOpen ? theme.selectionBackground : theme.background
+                                                    border.color: win.borderColor
+                                                    Label {
+                                                        id: customToggleLbl
+                                                        anchors.centerIn: parent
+                                                        text: gapItemCol.customOpen ? qsTr("收起") : qsTr("+ 自定义")
+                                                        font.pixelSize: 11
+                                                        color: win.mutedColor
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: gapItemCol.customOpen = !gapItemCol.customOpen
+                                                    }
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                visible: gapItemCol.customOpen
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                TextField {
+                                                    id: customGapInput
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 30
+                                                    placeholderText: qsTr("输入这段时间做了什么（如：刷纸质真题、洗漱、开会）")
+                                                    font.pixelSize: 12
+                                                    color: theme.foreground
+                                                    background: Rectangle {
+                                                        radius: 8
+                                                        color: theme.background
+                                                        border.color: customGapInput.activeFocus ? theme.accent : win.borderColor
+                                                    }
+                                                    onAccepted: {
+                                                        var t = text.trim()
+                                                        if (t.length > 0) {
+                                                            backend.logOfflineRange(
+                                                                gapItemCol.modelData.startedAt,
+                                                                gapItemCol.modelData.endedAt,
+                                                                gapItemCol.modelData.sugCat || "other",
+                                                                t
+                                                            )
+                                                            text = ""
+                                                            gapItemCol.customOpen = false
+                                                        }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    implicitWidth: customSubmitLbl.implicitWidth + 20
+                                                    implicitHeight: 30
+                                                    radius: 8
+                                                    color: theme.accent
+                                                    Label {
+                                                        id: customSubmitLbl
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("补全")
+                                                        font.pixelSize: 12
+                                                        font.bold: true
+                                                        color: theme.accentForeground
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: customGapInput.accepted()
                                                     }
                                                 }
                                             }
