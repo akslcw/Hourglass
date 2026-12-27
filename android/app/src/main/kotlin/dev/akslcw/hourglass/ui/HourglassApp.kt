@@ -460,82 +460,212 @@ private fun HourglassAppContent() {
             }
           }
         }
-        if (selectedTab == 0) {
-          TodayTab(
-            hasUsageAccess = hasUsageAccess,
-            pairing = pairing,
-            lastSyncedAt = lastSyncedAt,
-            syncing = syncing,
-            bannerMsg = bannerMsg,
-            bannerIsError = bannerIsError,
-            todayTotalMs = todayTotalMs,
-            localModules = localModules,
-            mergedSummary = mergedSummary,
-            scopeAllDevices = scopeAllDevices && mergedSummary != null,
-            todayLife = todayLife,
-            showAllApps = showAllApps,
-            appIcon = ::appIcon,
-            onToggleScope = { scopeAllDevices = it },
-            onToggleShowAll = { showAllApps = !showAllApps },
-            onTapSyncPill = {
-              if (pairing == null) showSettingsSheet = true else triggerSync()
-            },
-            onOpenSettings = { showSettingsSheet = true },
-            onOpenAi = { showAiSheet = true },
-            onOpenPlanTab = { selectedTab = 1 },
-            onTogglePlanTask = { task ->
-              val next = if (task.status == "done") "active" else "done"
-              runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
-            },
-            onRequestUsageAccess = {
-              context.startActivity(
-                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        when (selectedTab) {
+          0 -> {
+            // Clean v0.7.0 Today: Orbit status strip + Now focus block + Todo pool + Say bar
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "今天",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                color = InkEspresso,
               )
-            },
-            onPickLifePreset = { selectedLifePreset = it },
-            onPickOfflineGap = { selectedOfflineGap = it },
-            onTapModule = { selectedModuleForSheet = it },
-            onDeleteLife = { entry ->
-              prefs.removeLifeEntry(entry.id)
-              refreshLocal()
-            },
-          )
-        } else {
-          PlanTab(
-            pairing = pairing,
-            plan = mergedSummary?.plan,
-            syncing = syncing,
-            bannerMsg = bannerMsg,
-            bannerIsError = bannerIsError,
-            onOpenSettings = { showSettingsSheet = true },
-            onSyncNow = { triggerSync() },
-            onToggleTask = { task ->
-              val next = if (task.status == "done") "active" else "done"
-              runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
-            },
-            onUpdateChecklist = { task, items ->
-              runPlanAction { SyncClient.updatePlanTaskChecklist(context, task.id, items) }
-            },
-            onCreateTask = { title, group, deadline, mins ->
-              runPlanAction("已添加计划任务") {
-                SyncClient.createPlanTask(context, title, group, deadline, mins)
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Surface(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                      if (pairing == null) showSettingsSheet = true else triggerSync()
+                    },
+                  shape = RoundedCornerShape(999.dp),
+                  color = SurfaceIvory,
+                  border = BorderStroke(1.dp, HairlineWarm),
+                ) {
+                  val dotColor = when {
+                    syncing -> SandAccent
+                    pairing == null -> InkSand
+                    lastSyncedAt > 0L -> SageOk
+                    else -> OchreWarn
+                  }
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                      text = if (syncing) "同步中" else if (pairing == null) "登录" else formatClock(lastSyncedAt).ifEmpty { "同步" },
+                      fontSize = 11.5.sp,
+                      fontWeight = FontWeight.Medium,
+                      color = InkStone,
+                    )
+                  }
+                }
+                Surface(
+                  modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showAiSheet = true },
+                  shape = CircleShape,
+                  color = SurfaceIvory,
+                  border = BorderStroke(1.dp, SandAccent.copy(alpha = 0.55f)),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(text = "✦", fontSize = 14.sp, color = SandAccent, fontWeight = FontWeight.Bold)
+                  }
+                }
+                Surface(
+                  modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showSettingsSheet = true },
+                  shape = CircleShape,
+                  color = SurfaceIvory,
+                  border = BorderStroke(1.dp, HairlineWarm),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(text = "⚙", fontSize = 14.sp, color = InkStone)
+                  }
+                }
               }
-            },
-            onDeleteTask = { task ->
-              runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
-            },
-            onImportMarkdown = { text, replace ->
-              runPlanAction("已导入计划") { SyncClient.importPlanMarkdown(context, text, replace) }
-            },
-            surfaceColor = SurfaceIvory,
-            surfaceWarmColor = SurfacePill,
-            hairlineColor = HairlineWarm,
-            inkPrimary = InkEspresso,
-            inkSecondary = InkStone,
-            inkMuted = InkSand,
-            accentColor = SandAccent,
-            warnColor = OchreWarn,
-          )
+            }
+            if (!bannerMsg.isNullOrBlank()) {
+              Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (bannerIsError) RustDanger.copy(alpha = 0.14f) else SandAccent.copy(alpha = 0.12f),
+              ) {
+                Text(
+                  text = bannerMsg!!,
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                  fontSize = 12.5.sp,
+                  color = if (bannerIsError) RustDanger else InkEspresso,
+                )
+              }
+            }
+            OrbitSection(
+              refreshKey = mergedSummary to lastSyncedAt,
+              canvasColor = CanvasSand,
+              surfaceColor = SurfaceIvory,
+              hairlineColor = HairlineWarm,
+              inkPrimary = InkEspresso,
+              inkMuted = InkSand,
+              accentColor = SandAccent,
+              dangerColor = RustDanger,
+              fallbackActiveMs = todayTotalMs,
+              onOpenReview = { selectedTab = 1 },
+              onOpenGoals = { selectedTab = 2 },
+              onSyncNeeded = { triggerSync(quiet = true) },
+            )
+          }
+          1 -> {
+            // Review Tab (Hero Total + Device Totals + AI Classify + App Ranking + Offline Gaps + Life Entries)
+            TodayTab(
+              hasUsageAccess = hasUsageAccess,
+              pairing = pairing,
+              lastSyncedAt = lastSyncedAt,
+              syncing = syncing,
+              bannerMsg = bannerMsg,
+              bannerIsError = bannerIsError,
+              todayTotalMs = todayTotalMs,
+              localModules = localModules,
+              mergedSummary = mergedSummary,
+              scopeAllDevices = scopeAllDevices && mergedSummary != null,
+              todayLife = todayLife,
+              showAllApps = showAllApps,
+              appIcon = ::appIcon,
+              onToggleScope = { scopeAllDevices = it },
+              onToggleShowAll = { showAllApps = !showAllApps },
+              onTapSyncPill = {
+                if (pairing == null) showSettingsSheet = true else triggerSync()
+              },
+              onOpenSettings = { showSettingsSheet = true },
+              onOpenAi = { showAiSheet = true },
+              onOpenPlanTab = { selectedTab = 2 },
+              onTogglePlanTask = { task ->
+                val next = if (task.status == "done") "active" else "done"
+                runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
+              },
+              onRequestUsageAccess = {
+                context.startActivity(
+                  Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+              },
+              onPickLifePreset = { selectedLifePreset = it },
+              onPickOfflineGap = { selectedOfflineGap = it },
+              onTapModule = { selectedModuleForSheet = it },
+              onDeleteLife = { entry ->
+                prefs.removeLifeEntry(entry.id)
+                refreshLocal()
+              },
+              onClassifyAI = {
+                scope.launch {
+                  syncing = true
+                  SyncClient.classifyAI(context)
+                    .onSuccess { (cnt, spans) ->
+                      bannerIsError = false
+                      bannerMsg = if (cnt > 0) "AI 已归类 $cnt 个应用（刷新 $spans 条记录）" else "未发现需要重新归类的应用"
+                      triggerSync(quiet = true)
+                    }
+                    .onFailure { err ->
+                      bannerIsError = true
+                      bannerMsg = err.message ?: "AI 归类失败"
+                    }
+                  syncing = false
+                }
+              },
+            )
+          }
+          else -> {
+            // Goals Tab (One-sentence goal generator + Guardrails + Anchors + Stage Blueprint)
+            GoalsOrbitHeader(
+              refreshKey = mergedSummary to lastSyncedAt,
+              canvasColor = CanvasSand,
+              surfaceColor = SurfaceIvory,
+              hairlineColor = HairlineWarm,
+              inkPrimary = InkEspresso,
+              inkMuted = InkSand,
+              accentColor = SandAccent,
+              onChanged = { triggerSync(quiet = true) },
+            )
+            PlanTab(
+              pairing = pairing,
+              plan = mergedSummary?.plan,
+              syncing = syncing,
+              bannerMsg = bannerMsg,
+              bannerIsError = bannerIsError,
+              onOpenSettings = { showSettingsSheet = true },
+              onSyncNow = { triggerSync() },
+              onToggleTask = { task ->
+                val next = if (task.status == "done") "active" else "done"
+                runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
+              },
+              onUpdateChecklist = { task, items ->
+                runPlanAction { SyncClient.updatePlanTaskChecklist(context, task.id, items) }
+              },
+              onCreateTask = { title, group, deadline, mins ->
+                runPlanAction("已添加计划任务") {
+                  SyncClient.createPlanTask(context, title, group, deadline, mins)
+                }
+              },
+              onDeleteTask = { task ->
+                runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
+              },
+              onImportMarkdown = { text, replace ->
+                runPlanAction("已导入计划") { SyncClient.importPlanMarkdown(context, text, replace) }
+              },
+              surfaceColor = SurfaceIvory,
+              surfaceWarmColor = SurfacePill,
+              hairlineColor = HairlineWarm,
+              inkPrimary = InkEspresso,
+              inkSecondary = InkStone,
+              inkMuted = InkSand,
+              accentColor = SandAccent,
+              warnColor = OchreWarn,
+            )
+          }
         }
       }
 
@@ -1114,6 +1244,7 @@ private fun TodayTab(
   onPickOfflineGap: (OfflineGap) -> Unit = {},
   onTapModule: (MergedAppModule) -> Unit,
   onDeleteLife: (LocalLifeEntry) -> Unit,
+  onClassifyAI: () -> Unit = {},
 ) {
   val dateLabel = remember {
     SimpleDateFormat("M月d日 · EEEE", Locale.SIMPLIFIED_CHINESE).format(Date())
@@ -1130,7 +1261,7 @@ private fun TodayTab(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Text(
-        text = "今天",
+        text = "回看",
         fontSize = 26.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.6).sp,
@@ -1358,16 +1489,25 @@ private fun TodayTab(
     }
   }
 
-  // 1.4 Orbit v0.6: Immovable Anchors + Pending Proposals + Elastic Daily Blocks + Change Board
-  OrbitSection(
-    refreshKey = mergedSummary,
-    canvasColor = CanvasSand,
-    surfaceColor = SurfaceIvory,
-    hairlineColor = HairlineWarm,
-    inkPrimary = InkEspresso,
-    inkMuted = InkSand,
-    accentColor = SandAccent,
-  )
+  // 1.4 AI Classify "Other" chip (only in Review tab when uncategorized apps exist)
+  if (catBreakdown.any { it.first == "other" && it.second >= 5 * 60_000L }) {
+    Surface(
+      modifier = Modifier
+        .clip(RoundedCornerShape(999.dp))
+        .clickable { onClassifyAI() },
+      shape = RoundedCornerShape(999.dp),
+      color = SandAccent.copy(alpha = 0.14f),
+      border = BorderStroke(1.dp, SandAccent.copy(alpha = 0.45f)),
+    ) {
+      Text(
+        text = "AI 归类「其他」应用",
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = SandAccent,
+      )
+    }
+  }
 
   // 1.5 Compact Today Focus Strip (top 2 tasks, directly tappable)
   TodayFocusStrip(
@@ -2153,10 +2293,16 @@ private fun FloatingCapsuleDock(
         onClick = { onSelect(0) },
       )
       DockItem(
-        label = "计划",
+        label = "回看",
         active = selectedTab == 1,
-        showDot = needsSyncSetup,
+        showDot = false,
         onClick = { onSelect(1) },
+      )
+      DockItem(
+        label = "目标",
+        active = selectedTab == 2,
+        showDot = needsSyncSetup,
+        onClick = { onSelect(2) },
       )
     }
   }

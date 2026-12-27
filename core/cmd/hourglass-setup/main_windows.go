@@ -24,7 +24,7 @@ var embeddedAppExe []byte
 var embeddedIcon []byte
 
 const (
-	appVersion = "0.6.0"
+	appVersion = "0.7.0"
 
 	// MessageBox flags
 	mbOK              = 0x00000000

@@ -361,6 +361,16 @@ void Backend::applyTimelineJson(const QJsonObject &obj) {
         }
     }
 
+    // Detect whether any app in category='other' has >= 5m usage
+    m_hasOtherApps = false;
+    for (const QVariant &v : m_rawAppModules) {
+        const QVariantMap item = v.toMap();
+        if (item.value("category").toString() == "other" && item.value("totalMs").toLongLong() >= 5 * 60000) {
+            m_hasOtherApps = true;
+            break;
+        }
+    }
+
     rebuildFilteredModules();
 }
 
@@ -834,6 +844,7 @@ static QString slotLabelCN(const QString &slot) {
     if (slot == "evening") return QStringLiteral("晚间");
     if (slot == "flex") return QStringLiteral("换脑");
     if (slot == "habit") return QStringLiteral("小格");
+    if (slot == "todo") return QStringLiteral("待办");
     return slot;
 }
 
@@ -842,18 +853,39 @@ void Backend::fetchOrbit() {
              [this](bool ok, const QJsonObject &obj, const QString &) {
                  if (!ok)
                      return;
+                 m_wakeClock = obj.value("wakeClock").toString();
+
                  m_anchors.clear();
+                 m_nextAnchorText.clear();
                  for (const QJsonValue &v : obj.value("anchors").toArray()) {
                      const QJsonObject a = v.toObject();
                      QVariantMap m;
+                     const QString kind = a.value("kind").toString();
+                     const QString title = a.value("title").toString();
+                     const bool passedToday = a.value("passedToday").toBool(false);
+                     const bool hasTodayScore = a.value("hasTodayScore").toBool(false);
                      m["id"] = a.value("id").toString();
-                     m["kind"] = a.value("kind").toString();
-                     m["title"] = a.value("title").toString();
+                     m["kind"] = kind;
+                     m["title"] = title;
                      m["timeOfDay"] = a.value("timeOfDay").toString();
                      m["actualClock"] = a.value("actualClock").toString();
+                     m["passedToday"] = passedToday;
+                     m["hasTodayScore"] = hasTodayScore;
                      if (a.contains("daysUntil")) {
                          const int d = a.value("daysUntil").toInt();
-                         m["badge"] = (d == 0) ? QStringLiteral("就在今天") : QStringLiteral("剩 %1 天").arg(d);
+                         m["daysUntil"] = d;
+                         if (passedToday && !hasTodayScore) {
+                             m["badge"] = QStringLiteral("已结束 · 记成绩");
+                             if (m_nextAnchorText.isEmpty())
+                                 m_nextAnchorText = title + QStringLiteral("已结束 · 记成绩");
+                         } else {
+                             m["badge"] = (d == 0) ? QStringLiteral("就在今天") : QStringLiteral("剩 %1 天").arg(d);
+                             if (m_nextAnchorText.isEmpty()) {
+                                 m_nextAnchorText = (d == 0)
+                                     ? QStringLiteral("距%1 今天").arg(title)
+                                     : QStringLiteral("距%1 %2 天").arg(title).arg(d);
+                             }
+                         }
                      } else if (!a.value("actualClock").toString().isEmpty()) {
                          m["badge"] = QStringLiteral("今 ") + a.value("actualClock").toString();
                      } else {
@@ -879,6 +911,20 @@ void Backend::fetchOrbit() {
                      m_dailyBlocks.append(m);
                  }
 
+                 m_unscheduledTodos.clear();
+                 for (const QJsonValue &v : obj.value("unscheduledTodos").toArray()) {
+                     const QJsonObject b = v.toObject();
+                     const QString st = b.value("status").toString();
+                     if (st == "done")
+                         continue;
+                     QVariantMap m;
+                     m["id"] = b.value("id").toString();
+                     m["title"] = b.value("title").toString();
+                     m["status"] = st;
+                     m["done"] = false;
+                     m_unscheduledTodos.append(m);
+                 }
+
                  m_weekRhythm.clear();
                  for (const QJsonValue &v : obj.value("weekRhythm").toArray()) {
                      m_weekRhythm.append(v.toObject().toVariantMap());
@@ -893,8 +939,39 @@ void Backend::fetchOrbit() {
                      m["authorLabel"] = (author == "builtin" || author.isEmpty()) ? QStringLiteral("沙漏助手") : author;
                      m["summary"] = p.value("summary").toString();
                      m["opCount"] = p.value("ops").toArray().size();
+                     QVariantList previewOps;
+                     for (const QJsonValue &ov : p.value("ops").toArray()) {
+                         const QJsonObject op = ov.toObject();
+                         if (op.value("op").toString() == "upsert_block") {
+                             QVariantMap pm;
+                             pm["date"] = op.value("date").toString();
+                             pm["slotLabel"] = slotLabelCN(op.value("slot").toString());
+                             pm["title"] = op.value("title").toString();
+                             pm["targetMin"] = op.value("targetMin").toInt();
+                             previewOps.append(pm);
+                         }
+                     }
+                     m["previewOps"] = previewOps;
                      m_pendingProposals.append(m);
                  }
+
+                 const QJsonObject g = obj.value("guardrails").toObject();
+                 if (!g.isEmpty()) {
+                     m_driftMin = g.value("driftMin").toInt(0);
+                     m_driftLimitMin = g.value("driftLimitMin").toInt(60);
+                     m_driftExceeded = g.value("driftExceeded").toBool(false);
+                     m_wakeTargetClock = g.value("wakeTargetClock").toString(QStringLiteral("08:00"));
+                     m_wakeLateMin = g.value("wakeLateMin").toInt(0);
+                     m_wakeExceeded = g.value("wakeExceeded").toBool(false);
+                     m_bedtime = g.value("bedtime").toString(QStringLiteral("00:00"));
+                     m_proposalOwner = g.value("proposalOwner").toString(QStringLiteral("muse_first"));
+                 }
+
+                 const QJsonObject tr = obj.value("todayReview").toObject();
+                 m_todayReview = tr.value("content").toString();
+                 const QJsonObject yr = obj.value("yesterdayReview").toObject();
+                 m_yesterdayReview = yr.value("content").toString();
+
                  emit changed();
              });
 }
@@ -987,6 +1064,166 @@ void Backend::rejectProposal(const QString &proposalId) {
                      fetchOrbit();
                  } else {
                      setStatusMessage(QStringLiteral("操作失败：") + err);
+                 }
+             });
+}
+
+void Backend::say(const QString &text, const QString &intent) {
+    const QString clean = text.trimmed();
+    if (clean.isEmpty() || m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    QJsonObject body{
+        {"text", clean},
+        {"intent", intent.isEmpty() ? QStringLiteral("auto") : intent},
+        {"date", m_date},
+    };
+    sendJson("POST", QStringLiteral("/api/say"), body,
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     const QString gotIntent = obj.value("intent").toString();
+                     if (gotIntent == "ask") {
+                         m_sayReply = obj.value("reply").toString();
+                         m_sayModel = obj.value("model").toString();
+                     } else {
+                         const QString msg = obj.value("message").toString();
+                         setStatusMessage(msg.isEmpty() ? QStringLiteral("已处理") : msg);
+                         fetchOrbit();
+                         fetchTimeline();
+                     }
+                 } else {
+                     setStatusMessage(QStringLiteral("发送失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::clearSayReply() {
+    m_sayReply.clear();
+    m_sayModel.clear();
+    emit changed();
+}
+
+void Backend::planDay() {
+    if (m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    sendJson("POST", QStringLiteral("/api/orbit/plan-day"), QJsonObject{{"date", m_date}},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已生成推进格草案，请确认"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("生成失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::generateGoalBlueprint(const QString &text, bool immediate) {
+    const QString clean = text.trimmed();
+    if (clean.isEmpty() || m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    QJsonObject body{
+        {"text", clean},
+        {"immediate", immediate},
+        {"date", m_date},
+    };
+    sendJson("POST", QStringLiteral("/api/goals/generate"), body,
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     const QString msg = obj.value("message").toString();
+                     setStatusMessage(msg.isEmpty() ? QStringLiteral("已生成蓝图草案，请回「今天」确认") : msg);
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("生成失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::saveGuardrails(int driftLimitMin, const QString &bedtime, const QString &proposalOwner) {
+    QJsonObject body{
+        {"driftLimitMin", qBound(10, driftLimitMin, 480)},
+        {"bedtime", bedtime.trimmed().isEmpty() ? QStringLiteral("00:00") : bedtime.trimmed()},
+        {"proposalOwner", proposalOwner.trimmed().isEmpty() ? QStringLiteral("muse_first") : proposalOwner.trimmed()},
+    };
+    sendJson("PUT", QStringLiteral("/api/guardrails"), body,
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("红线与草案策略已保存"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("保存失败：") + err);
+                 }
+             });
+}
+
+void Backend::classifyOtherApps() {
+    if (m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    sendJson("POST", QStringLiteral("/api/classify/ai"), QJsonObject{},
+             [this](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     const int count = obj.value("classified").toArray().size();
+                     const int spans = obj.value("totalUpdatedSpans").toInt();
+                     if (count > 0)
+                         setStatusMessage(QStringLiteral("AI 已归类 %1 个应用（刷新 %2 条记录）").arg(count).arg(spans));
+                     else
+                         setStatusMessage(QStringLiteral("未发现需要重新归类的应用"));
+                     fetchTimeline();
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("AI 归类失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::triageBlock(const QString &blockId, const QString &action) {
+    if (blockId.isEmpty())
+        return;
+    if (action == "delete") {
+        sendJson("DELETE", QStringLiteral("/api/daily-blocks/") + blockId, QJsonObject{},
+                 [this](bool ok, const QJsonObject &, const QString &err) {
+                     if (ok) {
+                         setStatusMessage(QStringLiteral("已移除推进格"));
+                         fetchOrbit();
+                     } else {
+                         setStatusMessage(QStringLiteral("删除失败：") + err);
+                     }
+                 });
+        return;
+    }
+    QJsonObject patch;
+    if (action == "carry") {
+        QDate d = QDate::fromString(m_date, Qt::ISODate);
+        if (!d.isValid())
+            d = QDate::fromString(physiologicalToday(), Qt::ISODate);
+        patch["date"] = d.addDays(1).toString(Qt::ISODate);
+        patch["status"] = QStringLiteral("carried");
+    } else if (action == "report") {
+        patch["status"] = QStringLiteral("reported_off");
+    } else {
+        return;
+    }
+    sendJson("PATCH", QStringLiteral("/api/daily-blocks/") + blockId, patch,
+             [this, action](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(action == "carry" ? QStringLiteral("已顺延至明天") : QStringLiteral("已标记为报备"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("更新失败：") + err);
                  }
              });
 }

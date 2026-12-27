@@ -38,6 +38,16 @@ BarWidget {
   property bool actionBusy: false
   property bool syncBusy: false
 
+  // v0.7.0 Orbit state
+  property string nowBlockId: ""
+  property string nowBlockTitle: ""
+  property int blocksDoneCount: 0
+  property int blocksTotalCount: 0
+  property int driftMin: 0
+  property int driftLimitMin: 60
+  property bool driftExceeded: false
+  property int pendingProposalCount: 0
+
   // Popout host contract
   readonly property bool opened: popupOpen
   function open() {
@@ -78,6 +88,10 @@ BarWidget {
     if (root.vertical || !root.showDuration) return barGlyph
     if (!online) return barGlyph
     if (paused) return barGlyph + " " + i18n.t("status.paused")
+    if (blocksTotalCount > 0 && nowBlockTitle.length > 0) {
+      var shortTitle = nowBlockTitle.length > 10 ? nowBlockTitle.slice(0, 9) + "…" : nowBlockTitle
+      return barGlyph + " " + shortTitle + " · " + blocksDoneCount + "/" + blocksTotalCount
+    }
     if (activeMs > 0) return barGlyph + " " + compactDuration
     return barGlyph
   }
@@ -96,8 +110,11 @@ BarWidget {
     return Commons.Color.accent
   }
 
+  readonly property bool hasBlocks: blocksTotalCount > 0
   readonly property bool hasPlan: planTotalCount > 0
-  readonly property real planRatio: hasPlan ? Math.max(0, Math.min(1, planDoneCount / planTotalCount)) : 0
+  readonly property real planRatio: hasBlocks
+    ? Math.max(0, Math.min(1, blocksDoneCount / blocksTotalCount))
+    : (hasPlan ? Math.max(0, Math.min(1, planDoneCount / planTotalCount)) : 0)
 
   readonly property string safeTooltip: {
     if (popupOpen) return ""
@@ -210,9 +227,54 @@ BarWidget {
         }
       })
 
+      refreshOrbit()
       if (root.popupOpen) {
         refreshPlan()
       }
+    })
+  }
+
+  function refreshOrbit() {
+    requestJson("GET", "/api/orbit", null, function(ok, data) {
+      if (!ok || !data) return
+      var blocks = Array.isArray(data.dailyBlocks) ? data.dailyBlocks : []
+      var done = 0
+      var total = 0
+      var firstTodoId = ""
+      var firstTodoTitle = ""
+      for (var i = 0; i < blocks.length; i++) {
+        var b = blocks[i]
+        if (b.status === "reported_off") continue
+        total++
+        if (b.status === "done") {
+          done++
+        } else if (!firstTodoId) {
+          firstTodoId = String(b.id || "")
+          firstTodoTitle = sanitizePlain(b.title || "", 32)
+        }
+      }
+      root.blocksDoneCount = done
+      root.blocksTotalCount = total
+      root.nowBlockId = firstTodoId
+      root.nowBlockTitle = firstTodoTitle
+
+      var props = Array.isArray(data.pendingProposals) ? data.pendingProposals : []
+      root.pendingProposalCount = props.length
+
+      if (data.guardrails) {
+        root.driftMin = Number(data.guardrails.driftMin || 0)
+        root.driftLimitMin = Number(data.guardrails.driftLimitMin || 60)
+        root.driftExceeded = data.guardrails.driftExceeded === true
+      }
+    })
+  }
+
+  function completeNowBlock() {
+    if (!root.nowBlockId || root.actionBusy) return
+    root.actionBusy = true
+    requestJson("PATCH", "/api/daily-blocks/" + encodeURIComponent(root.nowBlockId), { status: "done" }, function() {
+      root.actionBusy = false
+      root.refreshOrbit()
     })
   }
 
@@ -261,6 +323,7 @@ BarWidget {
     requestJson("POST", "/api/sync/now", {}, function() {
       root.syncBusy = false
       root.refreshCore()
+      root.refreshOrbit()
       root.refreshPlan()
     })
   }
@@ -314,7 +377,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.barLabel
-    active: root.paused
+    active: root.paused || root.driftExceeded
     dimmed: !root.online || root.presence === "idle"
     tooltipText: root.safeTooltip
     onPressed: function(button) {
@@ -411,6 +474,26 @@ BarWidget {
         }
 
         PlainText {
+          visible: root.driftMin > 0
+          text: i18n.t("redline.drift").arg(root.driftMin).arg(root.driftLimitMin)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.weight: root.driftExceeded ? Font.DemiBold : Font.Normal
+          color: root.driftExceeded ? Commons.Color.urgent : Qt.alpha(Commons.Color.popups.text, 0.65)
+          Layout.fillWidth: true
+        }
+
+        PlainText {
+          visible: root.pendingProposalCount > 0
+          text: i18n.t("proposal.pending").arg(root.pendingProposalCount)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.weight: Font.Medium
+          color: Commons.Color.accent
+          Layout.fillWidth: true
+        }
+
+        PlainText {
           visible: root.paused && root.pausedUntilMs > 0
           text: i18n.t("paused.until").arg(root.formatClock(root.pausedUntilMs))
           font.family: Style.font.family
@@ -441,11 +524,11 @@ BarWidget {
         Layout.fillWidth: true
       }
 
-      // Optional Stage Plan progress (only shown when a plan with daily target exists)
+      // Today's Orbit blocks (preferred) or Stage Plan progress fallback
       ColumnLayout {
         Layout.fillWidth: true
         spacing: Style.spacing.sm
-        visible: root.online && root.hasPlan
+        visible: root.online && (root.hasBlocks || root.hasPlan)
 
         Rectangle {
           Layout.fillWidth: true
@@ -458,7 +541,7 @@ BarWidget {
           spacing: Style.spacing.md
 
           PlainText {
-            text: root.planTitle
+            text: root.hasBlocks ? i18n.t("orbit.label") : root.planTitle
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
             color: Qt.alpha(Commons.Color.popups.text, 0.78)
@@ -466,7 +549,9 @@ BarWidget {
           }
 
           PlainText {
-            text: root.planDoneCount + " / " + root.planTotalCount
+            text: root.hasBlocks
+              ? (root.blocksDoneCount + " / " + root.blocksTotalCount)
+              : (root.planDoneCount + " / " + root.planTotalCount)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             color: Qt.alpha(Commons.Color.popups.text, 0.58)
@@ -495,8 +580,37 @@ BarWidget {
           }
         }
 
+        RowLayout {
+          visible: root.hasBlocks && root.nowBlockId.length > 0
+          Layout.fillWidth: true
+          spacing: Style.spacing.sm
+
+          Rectangle {
+            implicitWidth: Style.space(15)
+            implicitHeight: Style.space(15)
+            radius: Style.space(4)
+            color: "transparent"
+            border.color: Commons.Color.accent
+            border.width: 1.5
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.completeNowBlock()
+            }
+          }
+
+          PlainText {
+            text: i18n.t("orbit.now").arg(root.nowBlockTitle)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.weight: Font.Medium
+            color: Commons.Color.popups.text
+            Layout.fillWidth: true
+          }
+        }
+
         Repeater {
-          model: root.focusTasks
+          model: root.hasBlocks ? [] : root.focusTasks
           delegate: RowLayout {
             required property var modelData
             Layout.fillWidth: true

@@ -450,7 +450,7 @@ object SyncClient {
     }
   }
 
-  // ---- v0.6 Orbit (Anchors, Elastic Daily Blocks, Change Board, Proposals) ----
+  // ---- v0.7 Orbit (Anchors, Elastic Daily Blocks, Todo Pool, Guardrails, Say, Goal Blueprint, AI Classify) ----
 
   data class OrbitAnchor(
     val id: String,
@@ -458,6 +458,9 @@ object SyncClient {
     val title: String,
     val timeOfDay: String,
     val badge: String,
+    val passedToday: Boolean = false,
+    val hasTodayScore: Boolean = false,
+    val daysUntil: Int? = null,
   )
 
   data class OrbitBlock(
@@ -475,13 +478,34 @@ object SyncClient {
     val author: String,
     val summary: String,
     val opCount: Int,
+    val previewBlocks: List<OrbitBlock> = emptyList(),
   )
 
   data class OrbitSnapshot(
     val date: String,
     val anchors: List<OrbitAnchor>,
     val dailyBlocks: List<OrbitBlock>,
+    val unscheduledTodos: List<OrbitBlock> = emptyList(),
     val pendingProposals: List<OrbitProposal>,
+    val activeMs: Long = 0L,
+    val driftMin: Int = 0,
+    val driftLimitMin: Int = 60,
+    val driftExceeded: Boolean = false,
+    val wakeClock: String = "",
+    val wakeTargetClock: String = "08:00",
+    val wakeLateMin: Int = 0,
+    val wakeExceeded: Boolean = false,
+    val bedtime: String = "00:00",
+    val proposalOwner: String = "muse_first",
+    val todayReview: String? = null,
+    val yesterdayReview: String? = null,
+  )
+
+  data class SayResult(
+    val intent: String,
+    val message: String,
+    val reply: String = "",
+    val model: String = "",
   )
 
   suspend fun fetchOrbit(context: Context): Result<OrbitSnapshot?> = withContext(Dispatchers.IO) {
@@ -506,11 +530,12 @@ object SyncClient {
           for (i in 0 until anchorsArr.length()) {
             val a = anchorsArr.optJSONObject(i) ?: continue
             val kind = a.optString("kind", "event")
+            val passedToday = a.optBoolean("passedToday", false)
+            val hasTodayScore = a.optBoolean("hasTodayScore", false)
+            val daysUntil = if (a.has("daysUntil")) a.optInt("daysUntil") else null
             val badge = when {
-              a.has("daysUntil") -> {
-                val d = a.optInt("daysUntil")
-                if (d == 0) "就在今天" else "剩 $d 天"
-              }
+              passedToday && !hasTodayScore -> "已结束 · 记成绩"
+              daysUntil != null -> if (daysUntil == 0) "就在今天" else "剩 $daysUntil 天"
               a.optString("actualClock").isNotBlank() -> "今 ${a.optString("actualClock")}"
               else -> ""
             }
@@ -521,6 +546,9 @@ object SyncClient {
                 title = a.optString("title"),
                 timeOfDay = a.optString("timeOfDay"),
                 badge = badge,
+                passedToday = passedToday,
+                hasTodayScore = hasTodayScore,
+                daysUntil = daysUntil,
               ),
             )
           }
@@ -542,22 +570,84 @@ object SyncClient {
             )
           }
         }
+        val todosArr = obj.optJSONArray("unscheduledTodos") ?: JSONArray()
+        val todos = buildList {
+          for (i in 0 until todosArr.length()) {
+            val b = todosArr.optJSONObject(i) ?: continue
+            val st = b.optString("status", "todo")
+            if (st == "done") continue
+            add(
+              OrbitBlock(
+                id = b.optString("id"),
+                slot = "todo",
+                title = b.optString("title"),
+                targetMin = b.optInt("targetMin", 0),
+                actualMin = 0,
+                status = st,
+                note = b.optString("note"),
+              ),
+            )
+          }
+        }
         val propsArr = obj.optJSONArray("pendingProposals") ?: JSONArray()
         val proposals = buildList {
           for (i in 0 until propsArr.length()) {
             val p = propsArr.optJSONObject(i) ?: continue
             val author = p.optString("author", "builtin")
+            val opsArr = p.optJSONArray("ops") ?: JSONArray()
+            val preview = buildList {
+              for (j in 0 until opsArr.length()) {
+                val op = opsArr.optJSONObject(j) ?: continue
+                if (op.optString("op") == "upsert_block" && op.optString("title").isNotBlank()) {
+                  add(
+                    OrbitBlock(
+                      id = op.optString("blockId", "prev-$j"),
+                      slot = op.optString("slot", "morning"),
+                      title = op.optString("title"),
+                      targetMin = op.optInt("targetMin", 0),
+                      actualMin = 0,
+                      status = "todo",
+                      note = op.optString("note"),
+                    ),
+                  )
+                }
+              }
+            }
             add(
               OrbitProposal(
                 id = p.optString("id"),
                 author = if (author == "builtin" || author.isBlank()) "沙漏助手" else author,
                 summary = p.optString("summary"),
-                opCount = p.optJSONArray("ops")?.length() ?: 0,
+                opCount = opsArr.length(),
+                previewBlocks = preview,
               ),
             )
           }
         }
-        Result.success(OrbitSnapshot(obj.optString("date"), anchors, blocks, proposals))
+        val g = obj.optJSONObject("guardrails")
+        val tr = obj.optJSONObject("todayReview")?.optString("content")?.takeIf { it.isNotBlank() }
+        val yr = obj.optJSONObject("yesterdayReview")?.optString("content")?.takeIf { it.isNotBlank() }
+        Result.success(
+          OrbitSnapshot(
+            date = obj.optString("date"),
+            anchors = anchors,
+            dailyBlocks = blocks,
+            unscheduledTodos = todos,
+            pendingProposals = proposals,
+            activeMs = obj.optLong("activeMs", 0L),
+            driftMin = g?.optInt("driftMin", 0) ?: 0,
+            driftLimitMin = g?.optInt("driftLimitMin", 60) ?: 60,
+            driftExceeded = g?.optBoolean("driftExceeded", false) ?: false,
+            wakeClock = obj.optString("wakeClock", ""),
+            wakeTargetClock = g?.optString("wakeTargetClock", "08:00") ?: "08:00",
+            wakeLateMin = g?.optInt("wakeLateMin", 0) ?: 0,
+            wakeExceeded = g?.optBoolean("wakeExceeded", false) ?: false,
+            bedtime = g?.optString("bedtime", "00:00") ?: "00:00",
+            proposalOwner = g?.optString("proposalOwner", "muse_first") ?: "muse_first",
+            todayReview = tr,
+            yesterdayReview = yr,
+          ),
+        )
       } finally {
         conn.disconnect()
       }
@@ -568,6 +658,20 @@ object SyncClient {
 
   suspend fun toggleDailyBlock(context: Context, blockId: String, nextStatus: String): Result<Unit> =
     planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", JSONObject().put("status", nextStatus))
+
+  suspend fun triageDailyBlock(
+    context: Context,
+    blockId: String,
+    status: String,
+    newDate: String? = null,
+  ): Result<Unit> {
+    val body = JSONObject().put("status", status)
+    if (!newDate.isNullOrBlank()) body.put("date", newDate)
+    return planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", body)
+  }
+
+  suspend fun deleteDailyBlock(context: Context, blockId: String): Result<Unit> =
+    planRequest(context, "DELETE", "/sync/v1/daily-blocks/$blockId", JSONObject())
 
   suspend fun submitChangeNote(context: Context, content: String, autoPropose: Boolean): Result<Unit> =
     planRequest(
@@ -582,4 +686,138 @@ object SyncClient {
 
   suspend fun rejectProposal(context: Context, proposalId: String): Result<Unit> =
     planRequest(context, "POST", "/sync/v1/proposals/$proposalId/reject", JSONObject())
+
+  suspend fun planDay(context: Context, date: String = ""): Result<Unit> {
+    val body = JSONObject()
+    if (date.isNotBlank()) body.put("date", date)
+    return planRequest(context, "POST", "/sync/v1/orbit/plan-day", body)
+  }
+
+  suspend fun generateGoalBlueprint(context: Context, text: String, immediate: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/goals/generate").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = 60_000
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        val payload = JSONObject().put("text", text.trim()).put("immediate", immediate).toString()
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(respText) }.getOrNull()
+        if (code !in 200..299) {
+          return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "请求失败（HTTP $code）"))
+        }
+        Result.success(obj?.optString("message").orEmpty().ifBlank { "已生成蓝图草案，请回「今天」确认" })
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveGuardrails(
+    context: Context,
+    driftLimitMin: Int,
+    bedtime: String,
+    proposalOwner: String,
+  ): Result<Unit> = planRequest(
+    context,
+    "PUT",
+    "/sync/v1/guardrails",
+    JSONObject()
+      .put("driftLimitMin", driftLimitMin.coerceIn(10, 480))
+      .put("bedtime", bedtime.trim().ifBlank { "00:00" })
+      .put("proposalOwner", proposalOwner.trim().ifBlank { "muse_first" }),
+  )
+
+  suspend fun say(
+    context: Context,
+    text: String,
+    intent: String = "auto",
+    date: String = "",
+  ): Result<SayResult> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/say").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = 60_000
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        val body = JSONObject().put("text", text.trim()).put("intent", intent)
+        if (date.isNotBlank()) body.put("date", date)
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(respText) }.getOrNull()
+        if (code !in 200..299) {
+          return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "发送失败（HTTP $code）"))
+        }
+        Result.success(
+          SayResult(
+            intent = obj?.optString("intent").orEmpty(),
+            message = obj?.optString("message").orEmpty().ifBlank { "已处理" },
+            reply = obj?.optString("reply").orEmpty(),
+            model = obj?.optString("model").orEmpty(),
+          ),
+        )
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun classifyAI(context: Context): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/classify/ai").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = 60_000
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write("{}") }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(respText) }.getOrNull()
+        if (code !in 200..299) {
+          return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "归类失败（HTTP $code）"))
+        }
+        val count = obj?.optJSONArray("classified")?.length() ?: 0
+        val spans = obj?.optInt("totalUpdatedSpans", 0) ?: 0
+        Result.success(count to spans)
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
 }

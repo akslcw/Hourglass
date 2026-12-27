@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.akslcw.hourglass.data.SyncClient
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 private fun slotLabelCN(slot: String): String = when (slot) {
   "morning" -> "上午"
@@ -50,7 +54,34 @@ private fun slotLabelCN(slot: String): String = when (slot) {
   "evening" -> "晚间"
   "flex" -> "换脑"
   "habit" -> "小格"
+  "todo" -> "待办"
   else -> slot
+}
+
+private fun formatDurationCompact(ms: Long): String {
+  val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+  val h = totalMin / 60L
+  val m = totalMin % 60L
+  return when {
+    h > 0L && m > 0L -> "${h}h${m}m"
+    h > 0L -> "${h}h"
+    else -> "${m}m"
+  }
+}
+
+private fun detectSayIntent(raw: String): Pair<String, String> {
+  val t = raw.trim()
+  return when {
+    t.startsWith("待办") || t.startsWith("代办") || t.startsWith("记得") || t.startsWith("别忘了") || t.startsWith("todo", ignoreCase = true) ->
+      "todo" to "待办"
+    t.startsWith("加一格") || t.startsWith("加格") || t.startsWith("补一格") || t.startsWith("排一格") ->
+      "block" to "加格"
+    t.contains("?") || t.contains("？") || listOf("够吗", "怎么样", "怎么办", "怎么排", "帮我分析", "建议", "为什么").any { t.contains(it) } ->
+      "ask" to "提问"
+    Regex("\\d{1,2}\\s*[号日]").containsMatchIn(t) || listOf("明天", "后天", "下周", "跨年", "重排", "匀一下", "挪到", "改计划", "缓不过来", "帮我排", "有事", "请假", "报备").any { t.contains(it) } ->
+      "change" to "变动"
+    else -> "note" to "补记"
+  }
 }
 
 @Composable
@@ -62,14 +93,22 @@ fun OrbitSection(
   inkPrimary: Color,
   inkMuted: Color,
   accentColor: Color,
+  dangerColor: Color = Color(0xFFD46252),
+  fallbackActiveMs: Long = 0L,
+  onOpenReview: () -> Unit = {},
+  onOpenGoals: () -> Unit = {},
+  onSyncNeeded: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
   var snapshot by remember { mutableStateOf<SyncClient.OrbitSnapshot?>(null) }
-  var changeText by remember { mutableStateOf("") }
+  var sayText by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
   var statusMsg by remember { mutableStateOf<String?>(null) }
+  var replyText by remember { mutableStateOf<String?>(null) }
+  var replyModel by remember { mutableStateOf("") }
+  var closedForNight by remember { mutableStateOf(false) }
 
   fun reload() {
     scope.launch {
@@ -83,124 +122,8 @@ fun OrbitSection(
     reload()
   }
 
-  val snap = snapshot ?: return
-
-  Column(
-    modifier = Modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    // 1. Immovable Anchor Strip
-    if (snap.anchors.isNotEmpty()) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        snap.anchors.forEach { a ->
-          val isEvent = a.kind == "event"
-          val icon = when {
-            isEvent -> "🎯"
-            a.title.contains("起") -> "☀️"
-            else -> "🌙"
-          }
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = if (isEvent) accentColor.copy(alpha = 0.14f) else surfaceColor,
-            border = BorderStroke(1.dp, if (isEvent) accentColor.copy(alpha = 0.45f) else hairlineColor),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-              Text(icon, fontSize = 12.sp)
-              Text(a.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
-              if (a.timeOfDay.isNotBlank()) {
-                Text(a.timeOfDay, fontSize = 11.5.sp, color = inkMuted)
-              }
-              if (a.badge.isNotBlank()) {
-                Text(
-                  a.badge,
-                  fontSize = 11.5.sp,
-                  fontWeight = if (isEvent) FontWeight.Bold else FontWeight.Normal,
-                  color = if (isEvent) accentColor else inkMuted,
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Pending AI / Muse Proposals (approval-gated)
-    snap.pendingProposals.forEach { prop ->
-      Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = accentColor.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
-      ) {
-        Column(
-          modifier = Modifier.padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = "✨ ${prop.author} 重排草案（${prop.opCount} 项改动）",
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = accentColor,
-          )
-          Text(
-            text = prop.summary,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = inkPrimary,
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-              onClick = {
-                if (busy) return@Button
-                busy = true
-                scope.launch {
-                  SyncClient.applyProposal(context, prop.id)
-                    .onSuccess {
-                      statusMsg = "草案已应用到轨道"
-                      reload()
-                    }
-                    .onFailure { statusMsg = it.message }
-                  busy = false
-                }
-              },
-              enabled = !busy,
-              shape = RoundedCornerShape(999.dp),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-              colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
-            ) {
-              Text("✓ 确认应用", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-              onClick = {
-                if (busy) return@OutlinedButton
-                busy = true
-                scope.launch {
-                  SyncClient.rejectProposal(context, prop.id).onSuccess { reload() }
-                  busy = false
-                }
-              },
-              enabled = !busy,
-              shape = RoundedCornerShape(999.dp),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-              border = BorderStroke(1.dp, hairlineColor),
-            ) {
-              Text("暂不", fontSize = 12.5.sp, color = inkMuted)
-            }
-          }
-        }
-      }
-    }
-
-    // 3. Elastic Daily Blocks + One-Line Change Board
+  val snap = snapshot
+  if (snap == null) {
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(20.dp),
@@ -208,102 +131,624 @@ fun OrbitSection(
       border = BorderStroke(1.dp, hairlineColor),
     ) {
       Column(
-        modifier = Modifier.padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("今日推进格 · 弹性轨道", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
-          val doneCount = snap.dailyBlocks.count { it.status == "done" }
-          val totalCount = snap.dailyBlocks.count { it.status != "reported_off" }
-          Text(
-            text = if (totalCount > 0) "已挪 $doneCount / $totalCount 格" else "等待排格",
-            fontSize = 11.5.sp,
-            color = inkMuted,
-          )
-        }
+        Text("正在连接个人轨道…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
+        Text("登录后即可同步三端日程、待办池、红线与 23:30 对账。", fontSize = 12.5.sp, color = inkMuted)
+      }
+    }
+    return
+  }
 
-        if (snap.dailyBlocks.isEmpty()) {
-          Text(
-            text = "今天还没有排推进格——在下方写一句人话，留给 Muse 或让内置 AI 出草案。",
-            fontSize = 12.5.sp,
-            color = inkMuted,
-            lineHeight = 18.sp,
-          )
-        } else {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            snap.dailyBlocks.forEach { blk ->
-              val isDone = blk.status == "done"
-              val isReported = blk.status == "reported_off"
-              Row(
+  val nowTime = LocalTime.now()
+  val isNight = (nowTime.hour == 22 && nowTime.minute >= 30) || nowTime.hour >= 23 || nowTime.hour < 4
+  val actionable = snap.dailyBlocks.filter { it.status != "reported_off" }
+  val doneBlocks = actionable.filter { it.status == "done" }
+  val todoBlocks = actionable.filter { it.status != "done" }
+  val nowBlock = todoBlocks.firstOrNull()
+  val restTodos = if (todoBlocks.size > 1) todoBlocks.drop(1) else emptyList()
+  val eventAnchor = snap.anchors.firstOrNull { it.kind == "event" }
+  val firstProposal = snap.pendingProposals.firstOrNull()
+  val activeDisplayMs = if (snap.activeMs > 0L) snap.activeMs else fallbackActiveMs
+  val (detectedKey, detectedLabel) = detectSayIntent(sayText)
+
+  val dateLabel = remember(snap.date) {
+    runCatching {
+      val d = LocalDate.parse(snap.date)
+      val wd = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")[d.dayOfWeek.value]
+      "${d.monthValue}月${d.dayOfMonth}日 $wd"
+    }.getOrDefault(snap.date)
+  }
+
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    // 1. Single-line Status Strip (Date + Progress/Anchor + Live Drift Redline)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 2.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(dateLabel, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+          Text("·", fontSize = 13.sp, color = inkMuted)
+          when {
+            actionable.isNotEmpty() -> Text(
+              "已挪 ${doneBlocks.size}/${actionable.size} 格",
+              fontSize = 12.5.sp,
+              color = inkMuted,
+            )
+            eventAnchor?.passedToday == true && !eventAnchor.hasTodayScore -> Text(
+              "${eventAnchor.title}已结束 · 记成绩 ›",
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = accentColor,
+              modifier = Modifier.clickable { onOpenGoals() },
+            )
+            eventAnchor?.daysUntil != null -> Text(
+              "距${eventAnchor.title} ${if (eventAnchor.daysUntil == 0) "今天" else "${eventAnchor.daysUntil} 天"}",
+              fontSize = 12.5.sp,
+              color = inkMuted,
+            )
+            else -> Text("待排格", fontSize = 12.5.sp, color = inkMuted)
+          }
+        }
+      }
+
+      Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (snap.driftExceeded) dangerColor.copy(alpha = 0.16f) else surfaceColor,
+        border = BorderStroke(1.dp, if (snap.driftExceeded) dangerColor.copy(alpha = 0.45f) else hairlineColor),
+      ) {
+        Text(
+          text = "刷屏 ${snap.driftMin}m/${snap.driftLimitMin}m",
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = if (snap.driftExceeded) dangerColor else inkMuted,
+        )
+      }
+    }
+
+    // 2. Night Reconcile Mode (auto 22:30 - 04:00)
+    if (isNight && closedForNight) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 28.dp, horizontal = 20.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("今天已收工", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+          Text("明天 ${snap.wakeTargetClock} 见。", fontSize = 13.5.sp, color = inkMuted)
+          if (nowTime.hour in 0..3) {
+            Text("已过 ${snap.bedtime}，放下手机早点睡。", fontSize = 12.5.sp, color = dangerColor)
+          }
+          OutlinedButton(
+            onClick = { closedForNight = false },
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, hairlineColor),
+          ) {
+            Text("再看一下", fontSize = 12.sp, color = inkMuted)
+          }
+        }
+      }
+    } else if (isNight) {
+      // Unfinished blocks triage
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("今晚对账 · ${doneBlocks.size}/${actionable.size} 格", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+            Text("23:30 锚点", fontSize = 11.5.sp, color = inkMuted)
+          }
+          if (todoBlocks.isEmpty()) {
+            Text("今天的推进格已全部清完。", fontSize = 13.sp, color = inkMuted)
+          } else {
+            val tomorrow = LocalDate.now().plusDays(1).format(DateTimeFormatter.ISO_LOCAL_DATE)
+            todoBlocks.forEach { blk ->
+              Column(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(12.dp))
                   .background(canvasColor)
-                  .clickable(enabled = !isReported) {
-                    val next = if (isDone) "todo" else "done"
+                  .padding(11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(blk.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = inkPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  MiniActionChip("顺延明天", hairlineColor, surfaceColor, inkPrimary) {
                     scope.launch {
-                      SyncClient.toggleDailyBlock(context, blk.id, next).onSuccess { reload() }
+                      SyncClient.triageDailyBlock(context, blk.id, "carried", tomorrow).onSuccess { reload() }
                     }
                   }
-                  .padding(horizontal = 11.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-              ) {
-                Surface(
-                  modifier = Modifier.size(19.dp),
-                  shape = RoundedCornerShape(6.dp),
-                  color = if (isDone) accentColor else Color.Transparent,
-                  border = BorderStroke(1.5.dp, if (isDone) accentColor else inkMuted.copy(alpha = 0.55f)),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Text(
-                      text = if (isDone) "✓" else if (isReported) "休" else "",
-                      fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold,
-                      color = if (isDone) Color.White else inkMuted,
-                    )
+                  MiniActionChip("报备", hairlineColor, surfaceColor, inkPrimary) {
+                    scope.launch {
+                      SyncClient.triageDailyBlock(context, blk.id, "reported_off").onSuccess { reload() }
+                    }
                   }
-                }
-                Text(
-                  text = slotLabelCN(blk.slot),
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.SemiBold,
-                  color = accentColor,
-                )
-                Text(
-                  text = blk.title,
-                  modifier = Modifier.weight(1f),
-                  fontSize = 13.5.sp,
-                  fontWeight = FontWeight.Medium,
-                  color = if (isDone) inkMuted else inkPrimary,
-                  textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                if (blk.targetMin > 0) {
-                  Text(
-                    text = if (blk.actualMin > 0) "${blk.actualMin}/${blk.targetMin}m" else "${blk.targetMin}m",
-                    fontSize = 11.5.sp,
-                    color = inkMuted,
-                  )
+                  MiniActionChip("删掉", hairlineColor, surfaceColor, inkMuted) {
+                    scope.launch {
+                      SyncClient.deleteDailyBlock(context, blk.id).onSuccess { reload() }
+                    }
+                  }
                 }
               }
             }
           }
         }
+      }
 
-        HorizontalDivider(color = hairlineColor)
+      // Truth summary card
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(15.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("全设备屏幕", fontSize = 11.5.sp, color = inkMuted)
+            Text(formatDurationCompact(activeDisplayMs), fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+          }
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("刷屏红线", fontSize = 11.5.sp, color = inkMuted)
+            Text(
+              "${snap.driftMin}/${snap.driftLimitMin}m",
+              fontSize = 14.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = if (snap.driftExceeded) dangerColor else inkPrimary,
+            )
+          }
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("今日起床", fontSize = 11.5.sp, color = inkMuted)
+            Text(
+              snap.wakeClock.ifBlank { "--:--" },
+              fontSize = 14.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = if (snap.wakeExceeded) dangerColor else inkPrimary,
+            )
+          }
+        }
+      }
 
+      if (!snap.todayReview.isNullOrBlank()) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(20.dp),
+          color = surfaceColor,
+          border = BorderStroke(1.dp, hairlineColor),
+        ) {
+          Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("导师对账", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = inkMuted)
+            Text(snap.todayReview, fontSize = 13.sp, lineHeight = 19.sp, color = inkPrimary)
+          }
+        }
+      }
+
+      Button(
+        onClick = { closedForNight = true },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = inkPrimary, contentColor = surfaceColor),
+      ) {
+        Text("收工", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
+      }
+    } else {
+      // 3. Pending Proposal Preview Card (Morning Start / Rebalance)
+      if (firstProposal != null) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(22.dp),
+          color = accentColor.copy(alpha = 0.11f),
+          border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        ) {
+          Column(
+            modifier = Modifier.padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "${firstProposal.author} 草案（待确认）",
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = accentColor,
+            )
+            Text(
+              text = firstProposal.summary,
+              fontSize = 13.5.sp,
+              lineHeight = 20.sp,
+              color = inkPrimary,
+            )
+            if (firstProposal.previewBlocks.isNotEmpty()) {
+              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                firstProposal.previewBlocks.forEach { pb ->
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Surface(
+                      shape = RoundedCornerShape(999.dp),
+                      color = accentColor.copy(alpha = 0.18f),
+                    ) {
+                      Text(
+                        slotLabelCN(pb.slot),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                      )
+                    }
+                    Text(
+                      pb.title,
+                      modifier = Modifier.weight(1f),
+                      fontSize = 13.sp,
+                      color = inkPrimary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    if (pb.targetMin > 0) {
+                      Text("${pb.targetMin}m", fontSize = 11.5.sp, color = inkMuted)
+                    }
+                  }
+                }
+              }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = {
+                  if (busy) return@Button
+                  busy = true
+                  scope.launch {
+                    SyncClient.applyProposal(context, firstProposal.id)
+                      .onSuccess {
+                        statusMsg = "草案已应用到轨道"
+                        reload()
+                        onSyncNeeded()
+                      }
+                      .onFailure { statusMsg = it.message }
+                    busy = false
+                  }
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+              ) {
+                Text("确认并应用", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+              }
+              OutlinedButton(
+                onClick = {
+                  if (busy) return@OutlinedButton
+                  busy = true
+                  scope.launch {
+                    SyncClient.rejectProposal(context, firstProposal.id).onSuccess { reload() }
+                    busy = false
+                  }
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                border = BorderStroke(1.dp, hairlineColor),
+              ) {
+                Text("暂不", fontSize = 12.5.sp, color = inkMuted)
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Elevated "现在" Focus Card (or Empty-State "帮我排今天")
+      if (nowBlock != null) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(22.dp),
+          color = surfaceColor,
+          border = BorderStroke(1.dp, hairlineColor),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor.copy(alpha = 0.14f),
+              ) {
+                Text(
+                  text = slotLabelCN(nowBlock.slot),
+                  modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                  fontSize = 11.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = accentColor,
+                )
+              }
+              if (nowBlock.targetMin > 0) {
+                Text(
+                  text = if (nowBlock.actualMin > 0) "已投入 ${nowBlock.actualMin}m / ${nowBlock.targetMin}m" else "${nowBlock.targetMin}m",
+                  fontSize = 12.sp,
+                  color = inkMuted,
+                )
+              }
+            }
+            Text(nowBlock.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = inkPrimary, lineHeight = 24.sp)
+            if (nowBlock.note.isNotBlank()) {
+              Text(nowBlock.note, fontSize = 12.5.sp, color = inkMuted)
+            }
+            if (nowBlock.targetMin > 0) {
+              val pct = (nowBlock.actualMin.toFloat() / nowBlock.targetMin.toFloat()).coerceIn(0f, 1f)
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(5.dp)
+                  .clip(RoundedCornerShape(999.dp))
+                  .background(canvasColor),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth(pct)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(accentColor),
+                )
+              }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = {
+                  scope.launch {
+                    SyncClient.toggleDailyBlock(context, nowBlock.id, "done").onSuccess { reload() }
+                  }
+                },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = inkPrimary, contentColor = surfaceColor),
+              ) {
+                Text("完成", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+              }
+              OutlinedButton(
+                onClick = { sayText = "挪一下「${nowBlock.title}」：" },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                border = BorderStroke(1.dp, hairlineColor),
+              ) {
+                Text("有变动", fontSize = 12.5.sp, color = inkMuted)
+              }
+            }
+          }
+        }
+      } else if (firstProposal == null) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(22.dp),
+          color = surfaceColor,
+          border = BorderStroke(1.dp, hairlineColor),
+        ) {
+          Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = if (actionable.isNotEmpty()) "今天 ${actionable.size} 格已全部完成" else "今天还没有排推进格",
+              fontSize = 15.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = inkPrimary,
+            )
+            Text(
+              text = if (actionable.isNotEmpty()) "剩下的时间放心休息，23:30 见。" else "从当前阶段计划切出弹性推进格，确认后再开始。",
+              fontSize = 13.sp,
+              color = inkMuted,
+            )
+            if (actionable.isEmpty()) {
+              Button(
+                onClick = {
+                  if (busy) return@Button
+                  busy = true
+                  scope.launch {
+                    SyncClient.planDay(context, snap.date)
+                      .onSuccess {
+                        statusMsg = "已生成草案，请确认"
+                        reload()
+                      }
+                      .onFailure { statusMsg = it.message }
+                    busy = false
+                  }
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+              ) {
+                Text(if (busy) "生成中…" else "帮我排今天", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Compact Remaining & Done Blocks
+      if (restTodos.isNotEmpty() || doneBlocks.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          (restTodos + doneBlocks).forEach { blk ->
+            val isDone = blk.status == "done"
+            Surface(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable {
+                  val next = if (isDone) "todo" else "done"
+                  scope.launch {
+                    SyncClient.toggleDailyBlock(context, blk.id, next).onSuccess { reload() }
+                  }
+                },
+              shape = RoundedCornerShape(16.dp),
+              color = surfaceColor,
+              border = BorderStroke(1.dp, hairlineColor),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+              ) {
+                Surface(
+                  modifier = Modifier.size(18.dp),
+                  shape = RoundedCornerShape(5.dp),
+                  color = if (isDone) accentColor else Color.Transparent,
+                  border = BorderStroke(1.5.dp, if (isDone) accentColor else inkMuted.copy(alpha = 0.5f)),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    if (isDone) Text("✓", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                  }
+                }
+                Text(slotLabelCN(blk.slot), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = inkMuted)
+                Text(
+                  blk.title,
+                  modifier = Modifier.weight(1f),
+                  fontSize = 13.5.sp,
+                  color = if (isDone) inkMuted else inkPrimary,
+                  textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (blk.targetMin > 0) {
+                  Text("${blk.targetMin}m", fontSize = 11.5.sp, color = inkMuted)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 6. Unscheduled Todo Pool (for Muse to slot into free time)
+      if (snap.unscheduledTodos.isNotEmpty()) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(20.dp),
+          color = surfaceColor,
+          border = BorderStroke(1.dp, hairlineColor),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+              Text("待办池（${snap.unscheduledTodos.size}）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+              Text("Muse 会排进空闲时间", fontSize = 11.sp, color = inkMuted)
+            }
+            snap.unscheduledTodos.forEach { todo ->
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .clickable {
+                    scope.launch {
+                      SyncClient.toggleDailyBlock(context, todo.id, "done").onSuccess { reload() }
+                    }
+                  }
+                  .padding(vertical = 5.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(16.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Transparent),
+                ) {
+                  Surface(
+                    modifier = Modifier.size(16.dp),
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.4.dp, inkMuted.copy(alpha = 0.55f)),
+                  ) {}
+                }
+                Text(todo.title, fontSize = 13.5.sp, color = inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+            }
+          }
+        }
+      }
+
+      // 7. 1-line Mirror Row -> Jumps to Review tab
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(18.dp))
+          .clickable { onOpenReview() },
+        shape = RoundedCornerShape(18.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("今日概况", fontSize = 12.5.sp, color = inkMuted)
+          Text(formatDurationCompact(activeDisplayMs), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+          if (snap.wakeClock.isNotBlank()) {
+            Text(
+              text = if (snap.wakeExceeded && snap.wakeLateMin > 0) "起床 ${snap.wakeClock}（晚 ${snap.wakeLateMin}m）" else "起床 ${snap.wakeClock}",
+              fontSize = 12.sp,
+              color = if (snap.wakeExceeded) dangerColor else inkMuted,
+            )
+          }
+          Spacer(Modifier.weight(1f))
+          Text("›", fontSize = 18.sp, color = inkMuted)
+        }
+      }
+    }
+
+    // 8. Inline Mentor Reply (when user asked a question via Say bar)
+    if (!replyText.isNullOrBlank()) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("导师回复" + if (replyModel.isNotBlank()) " · $replyModel" else "", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accentColor)
+            Text("关闭", fontSize = 11.5.sp, color = inkMuted, modifier = Modifier.clickable { replyText = null })
+          }
+          Text(replyText!!, fontSize = 13.sp, lineHeight = 19.sp, color = inkPrimary)
+        }
+      }
+    }
+
+    // 9. Single Unified "说一句" Input Bar
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(22.dp),
+      color = surfaceColor,
+      border = BorderStroke(1.dp, hairlineColor),
+    ) {
+      Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
-          value = changeText,
-          onValueChange = { changeText = it },
+          value = sayText,
+          onValueChange = { sayText = it },
           modifier = Modifier.fillMaxWidth(),
           placeholder = {
-            Text("一句话变动板：如“31号跨年，1号缓不过来”…", fontSize = 12.5.sp, color = inkMuted)
+            Text("说一句…（待办 / 变动 / 补记 / 提问）", fontSize = 13.sp, color = inkMuted)
           },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),
@@ -317,15 +762,28 @@ fun OrbitSection(
             cursorColor = accentColor,
           ),
         )
-
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
           verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          if (sayText.isNotBlank()) {
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = accentColor.copy(alpha = 0.14f),
+            ) {
+              Text(
+                "识别为：$detectedLabel",
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+              )
+            }
+          }
           if (!statusMsg.isNullOrBlank()) {
             Text(
-              text = statusMsg!!,
+              statusMsg!!,
               modifier = Modifier.weight(1f),
               fontSize = 11.5.sp,
               color = accentColor,
@@ -333,56 +791,66 @@ fun OrbitSection(
               overflow = TextOverflow.Ellipsis,
             )
           } else {
-            Spacer(modifier = Modifier.weight(1f))
-          }
-          OutlinedButton(
-            onClick = {
-              if (busy || changeText.isBlank()) return@OutlinedButton
-              busy = true
-              val txt = changeText
-              scope.launch {
-                SyncClient.submitChangeNote(context, txt, false)
-                  .onSuccess {
-                    changeText = ""
-                    statusMsg = "已留给 Muse"
-                    reload()
-                  }
-                  .onFailure { statusMsg = it.message }
-                busy = false
-              }
-            },
-            enabled = !busy && changeText.isNotBlank(),
-            shape = RoundedCornerShape(999.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            border = BorderStroke(1.dp, hairlineColor),
-          ) {
-            Text("留给 Muse", fontSize = 12.sp, color = inkPrimary)
+            Spacer(Modifier.weight(1f))
           }
           Button(
             onClick = {
-              if (busy || changeText.isBlank()) return@Button
+              if (busy || sayText.isBlank()) return@Button
               busy = true
-              val txt = changeText
+              val txt = sayText
+              val intent = detectedKey
               scope.launch {
-                SyncClient.submitChangeNote(context, txt, true)
-                  .onSuccess {
-                    changeText = ""
-                    statusMsg = "已生成草案，请确认"
-                    reload()
+                SyncClient.say(context, txt, intent, snap.date)
+                  .onSuccess { res ->
+                    sayText = ""
+                    if (res.intent == "ask" && res.reply.isNotBlank()) {
+                      replyText = res.reply
+                      replyModel = res.model
+                    } else {
+                      statusMsg = res.message
+                      reload()
+                      onSyncNeeded()
+                    }
                   }
                   .onFailure { statusMsg = it.message }
                 busy = false
               }
             },
-            enabled = !busy && changeText.isNotBlank(),
+            enabled = !busy && sayText.isNotBlank(),
             shape = RoundedCornerShape(999.dp),
-            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = inkPrimary, contentColor = surfaceColor),
           ) {
-            Text(if (busy) "梳理中…" else "✨ AI 出草案", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (busy) "处理中…" else "发送", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
           }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun MiniActionChip(
+  label: String,
+  borderColor: Color,
+  bgColor: Color,
+  textColor: Color,
+  onClick: () -> Unit,
+) {
+  Surface(
+    modifier = Modifier
+      .clip(RoundedCornerShape(999.dp))
+      .clickable { onClick() },
+    shape = RoundedCornerShape(999.dp),
+    color = bgColor,
+    border = BorderStroke(1.dp, borderColor),
+  ) {
+    Text(
+      label,
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      fontSize = 11.5.sp,
+      fontWeight = FontWeight.Medium,
+      color = textColor,
+    )
   }
 }

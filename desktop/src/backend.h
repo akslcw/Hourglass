@@ -49,9 +49,25 @@ class Backend : public QObject {
 
     Q_PROPERTY(QVariantList anchors READ anchors NOTIFY changed)
     Q_PROPERTY(QVariantList dailyBlocks READ dailyBlocks NOTIFY changed)
+    Q_PROPERTY(QVariantList unscheduledTodos READ unscheduledTodos NOTIFY changed)
     Q_PROPERTY(QVariantList weekRhythm READ weekRhythm NOTIFY changed)
     Q_PROPERTY(QVariantList pendingProposals READ pendingProposals NOTIFY changed)
     Q_PROPERTY(bool orbitBusy READ orbitBusy NOTIFY changed)
+    Q_PROPERTY(int driftMin READ driftMin NOTIFY changed)
+    Q_PROPERTY(int driftLimitMin READ driftLimitMin NOTIFY changed)
+    Q_PROPERTY(bool driftExceeded READ driftExceeded NOTIFY changed)
+    Q_PROPERTY(QString wakeClock READ wakeClock NOTIFY changed)
+    Q_PROPERTY(QString wakeTargetClock READ wakeTargetClock NOTIFY changed)
+    Q_PROPERTY(int wakeLateMin READ wakeLateMin NOTIFY changed)
+    Q_PROPERTY(bool wakeExceeded READ wakeExceeded NOTIFY changed)
+    Q_PROPERTY(QString bedtime READ bedtime NOTIFY changed)
+    Q_PROPERTY(QString proposalOwner READ proposalOwner NOTIFY changed)
+    Q_PROPERTY(QString nextAnchorText READ nextAnchorText NOTIFY changed)
+    Q_PROPERTY(QString sayReply READ sayReply NOTIFY changed)
+    Q_PROPERTY(QString sayModel READ sayModel NOTIFY changed)
+    Q_PROPERTY(QString todayReview READ todayReview NOTIFY changed)
+    Q_PROPERTY(QString yesterdayReview READ yesterdayReview NOTIFY changed)
+    Q_PROPERTY(bool hasOtherApps READ hasOtherApps NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -93,9 +109,25 @@ public:
 
     QVariantList anchors() const { return m_anchors; }
     QVariantList dailyBlocks() const { return m_dailyBlocks; }
+    QVariantList unscheduledTodos() const { return m_unscheduledTodos; }
     QVariantList weekRhythm() const { return m_weekRhythm; }
     QVariantList pendingProposals() const { return m_pendingProposals; }
     bool orbitBusy() const { return m_orbitBusy; }
+    int driftMin() const { return m_driftMin; }
+    int driftLimitMin() const { return m_driftLimitMin; }
+    bool driftExceeded() const { return m_driftExceeded; }
+    QString wakeClock() const { return m_wakeClock; }
+    QString wakeTargetClock() const { return m_wakeTargetClock; }
+    int wakeLateMin() const { return m_wakeLateMin; }
+    bool wakeExceeded() const { return m_wakeExceeded; }
+    QString bedtime() const { return m_bedtime; }
+    QString proposalOwner() const { return m_proposalOwner; }
+    QString nextAnchorText() const { return m_nextAnchorText; }
+    QString sayReply() const { return m_sayReply; }
+    QString sayModel() const { return m_sayModel; }
+    QString todayReview() const { return m_todayReview; }
+    QString yesterdayReview() const { return m_yesterdayReview; }
+    bool hasOtherApps() const { return m_hasOtherApps; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void stepDate(int deltaDays);
@@ -122,6 +154,13 @@ public:
     Q_INVOKABLE void submitChangeNote(const QString &text, bool autoPropose);
     Q_INVOKABLE void applyProposal(const QString &proposalId);
     Q_INVOKABLE void rejectProposal(const QString &proposalId);
+    Q_INVOKABLE void say(const QString &text, const QString &intent = QStringLiteral("auto"));
+    Q_INVOKABLE void clearSayReply();
+    Q_INVOKABLE void planDay();
+    Q_INVOKABLE void generateGoalBlueprint(const QString &text, bool immediate);
+    Q_INVOKABLE void saveGuardrails(int driftLimitMin, const QString &bedtime, const QString &proposalOwner);
+    Q_INVOKABLE void classifyOtherApps();
+    Q_INVOKABLE void triageBlock(const QString &blockId, const QString &action);
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
     Q_INVOKABLE static QString formatClock(qint64 epochMs);
@@ -191,7 +230,23 @@ private:
 
     QVariantList m_anchors;
     QVariantList m_dailyBlocks;
+    QVariantList m_unscheduledTodos;
     QVariantList m_weekRhythm;
     QVariantList m_pendingProposals;
     bool m_orbitBusy = false;
+    int m_driftMin = 0;
+    int m_driftLimitMin = 60;
+    bool m_driftExceeded = false;
+    QString m_wakeClock;
+    QString m_wakeTargetClock = QStringLiteral("08:00");
+    int m_wakeLateMin = 0;
+    bool m_wakeExceeded = false;
+    QString m_bedtime = QStringLiteral("00:00");
+    QString m_proposalOwner = QStringLiteral("muse_first");
+    QString m_nextAnchorText;
+    QString m_sayReply;
+    QString m_sayModel;
+    QString m_todayReview;
+    QString m_yesterdayReview;
+    bool m_hasOtherApps = false;
 };
