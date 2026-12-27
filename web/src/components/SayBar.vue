@@ -1,0 +1,384 @@
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue'
+import { api, errorMessage } from '../api'
+import type { SayIntent } from '../api/types'
+import { useAppState } from '../composables/useAppState'
+import SafeMarkdown from './SafeMarkdown.vue'
+
+const props = defineProps<{
+  date: string
+  prefill?: string
+}>()
+
+const emit = defineEmits<{
+  committed: []
+}>()
+
+const { showToast } = useAppState()
+
+const text = ref('')
+const manualIntent = ref<Exclude<SayIntent, 'auto'> | null>(null)
+const menuOpen = ref(false)
+const busy = ref(false)
+const inputEl = ref<HTMLInputElement | null>(null)
+
+// Inline mentor reply sheet (replaces floating mentor FAB)
+const replyOpen = ref(false)
+const replyQuestion = ref('')
+const replyContent = ref('')
+const replyModel = ref('')
+
+const INTENTS: { key: Exclude<SayIntent, 'auto'>; label: string; hint: string }[] = [
+  { key: 'note', label: '补记', hint: '写入今日生活记录' },
+  { key: 'change', label: '变动', hint: '进入变动板，等 Muse/AI 出草案' },
+  { key: 'block', label: '加格', hint: '直接新增一条今日推进格' },
+  { key: 'ask', label: '提问', hint: '让导师结合真实数据回答' },
+]
+
+function detectIntent(raw: string): Exclude<SayIntent, 'auto'> {
+  const t = raw.trim()
+  if (!t) return 'note'
+  if (/^(加一格|加格|补一格|排一格|新增推进格|加个任务)/.test(t)) return 'block'
+  if (/[?？]/.test(t) || /(够吗|怎么样|怎么办|怎么排|帮我分析|给我建议|复盘一下|进度如何|为什么)/.test(t)) {
+    return 'ask'
+  }
+  if (
+    /\d{1,2}\s*[号日]/.test(t) ||
+    /(明天|后天|下周|跨年|重排|匀一下|挪到|改计划|缓不过来|帮我排|有事|请假|报备|换到|周[一二三四五六日天])/.test(t)
+  ) {
+    return 'change'
+  }
+  return 'note'
+}
+
+const activeIntent = computed<Exclude<SayIntent, 'auto'>>(() => manualIntent.value ?? detectIntent(text.value))
+const activeIntentLabel = computed(() => INTENTS.find((i) => i.key === activeIntent.value)?.label ?? '补记')
+
+function selectIntent(k: Exclude<SayIntent, 'auto'>) {
+  manualIntent.value = k
+  menuOpen.value = false
+  inputEl.value?.focus()
+}
+
+async function submit() {
+  const val = text.value.trim()
+  if (!val || busy.value) return
+  const chosen = activeIntent.value
+  busy.value = true
+  menuOpen.value = false
+  try {
+    const res = await api.say({
+      text: val,
+      intent: chosen,
+      date: props.date,
+    })
+    text.value = ''
+    manualIntent.value = null
+    if (res.intent === 'ask' && res.reply) {
+      replyQuestion.value = val
+      replyContent.value = res.reply
+      replyModel.value = res.model || ''
+      replyOpen.value = true
+    } else {
+      showToast(res.message || '已处理', 'ok')
+      emit('committed')
+    }
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function focusWith(seed = '', intent?: Exclude<SayIntent, 'auto'>) {
+  if (seed) text.value = seed
+  if (intent) manualIntent.value = intent
+  nextTick(() => inputEl.value?.focus())
+}
+
+defineExpose({ focusWith })
+</script>
+
+<template>
+  <div class="say-dock">
+    <!-- Inline Mentor Answer Sheet (only shown after asking a question) -->
+    <div v-if="replyOpen" class="reply-sheet app-card" role="dialog" aria-label="导师回复">
+      <div class="reply-head">
+        <span class="reply-q">{{ replyQuestion }}</span>
+        <button type="button" class="reply-close" aria-label="关闭回复" @click="replyOpen = false">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div class="reply-body">
+        <SafeMarkdown :content="replyContent" />
+      </div>
+      <div v-if="replyModel" class="reply-foot muted">{{ replyModel }}</div>
+    </div>
+
+    <!-- Intent Switcher Popover (only when user taps intent pill to override) -->
+    <div v-if="menuOpen" class="intent-menu app-card" role="menu">
+      <button
+        v-for="item in INTENTS"
+        :key="item.key"
+        type="button"
+        class="intent-option"
+        :class="{ 'is-active': activeIntent === item.key }"
+        @click="selectIntent(item.key)"
+      >
+        <span class="intent-opt-label">{{ item.label }}</span>
+        <span class="intent-opt-hint muted">{{ item.hint }}</span>
+      </button>
+    </div>
+
+    <!-- Single Global Input Bar -->
+    <form class="say-bar" @submit.prevent="submit">
+      <button
+        v-if="text.trim() || manualIntent"
+        type="button"
+        class="intent-pill"
+        :class="`intent-${activeIntent}`"
+        :aria-expanded="menuOpen"
+        title="点击切换识别类型"
+        @click="menuOpen = !menuOpen"
+      >
+        <span>{{ activeIntentLabel }}</span>
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+
+      <input
+        id="top-quick-capture-input"
+        ref="inputEl"
+        v-model="text"
+        type="text"
+        class="say-input"
+        placeholder="说一句…（补记 / 变动 / 加格 / 提问）"
+        :disabled="busy"
+        @keydown.esc="menuOpen = false"
+      />
+
+      <button
+        type="submit"
+        class="say-send"
+        :disabled="busy || !text.trim()"
+        aria-label="发送"
+      >
+        <svg v-if="!busy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M3 8h10M9 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span v-else class="say-spinner" aria-hidden="true"></span>
+      </button>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.say-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: min(calc(100% - 24px), 744px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reply-sheet {
+  padding: 14px 16px;
+  max-height: 52vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reply-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reply-q {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.reply-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.reply-close svg {
+  width: 12px;
+  height: 12px;
+}
+
+.reply-body {
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.reply-foot {
+  font-size: 11px;
+}
+
+.intent-menu {
+  padding: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  box-shadow: var(--shadow-menu);
+}
+
+.intent-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+
+.intent-option:hover {
+  background: var(--surface-subtle);
+}
+
+.intent-option.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.intent-opt-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.intent-opt-hint {
+  font-size: 11px;
+}
+
+.say-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+}
+
+.intent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.intent-pill.intent-change {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.intent-pill.intent-block {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.intent-pill.intent-ask {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.intent-pill svg {
+  width: 11px;
+  height: 11px;
+}
+
+.say-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 6px 2px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.say-input:focus {
+  outline: none;
+}
+
+.say-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.say-send {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 140ms var(--ease-spring), opacity 140ms ease;
+}
+
+.say-send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.say-send svg {
+  width: 15px;
+  height: 15px;
+}
+
+.say-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: spin 700ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

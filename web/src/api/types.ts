@@ -323,6 +323,8 @@ export interface AnchorView {
   daysUntil?: number
   nextDate?: string
   actualClock?: string
+  passedToday?: boolean
+  hasTodayScore?: boolean
 }
 
 export interface DailyBlockView {
@@ -389,15 +391,60 @@ export interface PlanProposal {
   updatedAt: number
 }
 
+export interface OfflineGapLite {
+  id: string
+  startedAt: number
+  endedAt: number
+  durationMs: number
+  sugCat?: string
+  sugLabel?: string
+}
+
+export interface OrbitGuardrails {
+  driftMin: number
+  driftLimitMin: number
+  driftExceeded: boolean
+  wakeTargetClock?: string
+  wakeLateMin?: number
+  wakeExceeded?: boolean
+  bedtime: string
+  proposalOwner: 'muse_first' | 'builtin' | 'muse_only'
+}
+
+export interface OrbitReviewLite {
+  date: string
+  content: string
+  model: string
+  createdAt: number
+}
+
 export interface OrbitSnapshot {
   date: string
   wakeClock?: string
   lastActiveClock?: string
+  activeMs?: number
   anchors: AnchorView[]
   dailyBlocks: DailyBlockView[]
   weekRhythm: WeekDayDot[]
   changeNotes: ChangeNote[]
   pendingProposals: PlanProposal[]
+  offlineGaps?: OfflineGapLite[]
+  guardrails?: OrbitGuardrails
+  todayReview?: OrbitReviewLite | null
+  yesterdayReview?: OrbitReviewLite | null
+}
+
+export type SayIntent = 'auto' | 'note' | 'change' | 'block' | 'ask'
+
+export interface SayResponse {
+  intent: 'note' | 'change' | 'block' | 'ask'
+  message?: string
+  entry?: LifeEntry
+  block?: DailyBlockView
+  note?: ChangeNote
+  proposal?: PlanProposal
+  reply?: string
+  model?: string
 }
 
 export interface Api {
@@ -434,10 +481,16 @@ export interface Api {
   testAssistant(input?: AssistantTestInput): Promise<AssistantTestResult>
   trends(days: number): Promise<Trends>
   orbit(date: string): Promise<OrbitSnapshot>
+  planDay(date?: string): Promise<PlanProposal>
   upsertDailyBlock(input: { id?: string; date: string; slot: string; title: string; targetMin?: number; status?: string; note?: string }): Promise<DailyBlockView>
   patchDailyBlock(id: string, patch: { status?: string; title?: string; slot?: string; targetMin?: number; date?: string }): Promise<DailyBlockView>
   deleteDailyBlock(id: string): Promise<void>
   createChangeNote(input: { content: string; affectedDates?: string[]; autoPropose?: boolean; date?: string }): Promise<{ note: ChangeNote; proposal?: PlanProposal }>
   applyProposal(id: string): Promise<PlanProposal>
   rejectProposal(id: string): Promise<PlanProposal>
+  say(input: { text: string; intent?: SayIntent; date?: string }): Promise<SayResponse>
+  saveGuardrails(input: { driftLimitMin?: number; bedtime?: string; proposalOwner?: string }): Promise<{ ok: boolean; driftLimitMin: number; bedtime: string; proposalOwner: string }>
+  upsertAnchor(input: { id?: string; kind: 'event' | 'rhythm'; title: string; timeOfDay: string; date?: string; weekday?: number; pinned?: boolean }): Promise<AnchorView>
+  deleteAnchor(id: string): Promise<void>
+  addAnchorScore(id: string, input: { date?: string; score: string; detail?: string }): Promise<AnchorView>
 }

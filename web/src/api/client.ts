@@ -125,6 +125,7 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     testAssistant: (input) => r('POST', '/api/assistant/test', input ?? {}),
     trends: (days) => r('GET', `/api/trends?days=${days}`),
     orbit: (date) => r('GET', `/api/orbit?date=${q(date)}`),
+    planDay: (date) => r('POST', '/api/orbit/plan-day', date ? { date } : {}),
     upsertDailyBlock: (input) => r('POST', '/api/daily-blocks', input),
     patchDailyBlock: (id, patch) => r('PATCH', `/api/daily-blocks/${q(id)}`, patch),
     deleteDailyBlock: async (id) => {
@@ -133,5 +134,12 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     createChangeNote: (input) => r('POST', '/api/change-notes', input),
     applyProposal: (id) => r('POST', `/api/proposals/${q(id)}/apply`, {}),
     rejectProposal: (id) => r('POST', `/api/proposals/${q(id)}/reject`, {}),
+    say: (input) => r('POST', '/api/say', input),
+    saveGuardrails: (input) => r('PUT', '/api/guardrails', input),
+    upsertAnchor: (input) => r('POST', '/api/anchors', input),
+    deleteAnchor: async (id) => {
+      await r('DELETE', `/api/anchors/${q(id)}`)
+    },
+    addAnchorScore: (id, input) => r('POST', `/api/anchors/${q(id)}/scores`, input),
   }
 }

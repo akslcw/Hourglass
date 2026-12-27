@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -24,9 +25,11 @@ const (
 
 type anchorView struct {
 	model.Anchor
-	DaysUntil   *int   `json:"daysUntil,omitempty"`
-	NextDate    string `json:"nextDate,omitempty"`
-	ActualClock string `json:"actualClock,omitempty"`
+	DaysUntil     *int   `json:"daysUntil,omitempty"`
+	NextDate      string `json:"nextDate,omitempty"`
+	ActualClock   string `json:"actualClock,omitempty"`
+	PassedToday   bool   `json:"passedToday,omitempty"`
+	HasTodayScore bool   `json:"hasTodayScore,omitempty"`
 }
 
 type dailyBlockView struct {
@@ -44,23 +47,64 @@ type weekDayDot struct {
 	AnchorTitle string `json:"anchorTitle,omitempty"`
 }
 
-func computeNextAnchor(a model.Anchor, today time.Time) (*int, string) {
+func parseClockMinutes(hhmm string) (int, bool) {
+	parts := strings.Split(strings.TrimSpace(hhmm), ":")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	var h, m int
+	if _, err := fmt.Sscanf(parts[0], "%d", &h); err != nil {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &m); err != nil {
+		return 0, false
+	}
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func computeNextAnchor(a model.Anchor, today time.Time, now time.Time) (*int, string, bool) {
 	if a.Kind != model.AnchorKindEvent {
-		return nil, ""
+		return nil, "", false
 	}
 	todayStart := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.Local)
+	todayStr := todayStart.Format("2006-01-02")
+	isRealToday := todayStr == model.PhysiologicalDate(now)
+
 	if strings.TrimSpace(a.Date) != "" {
 		if d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(a.Date), time.Local); err == nil {
 			diff := int(d.Sub(todayStart).Hours() / 24)
-			return &diff, d.Format("2006-01-02")
+			passed := false
+			if diff == 0 && isRealToday {
+				if anchorMin, ok := parseClockMinutes(a.TimeOfDay); ok {
+					nowMin := now.Hour()*60 + now.Minute()
+					if nowMin > anchorMin+120 {
+						passed = true
+					}
+				}
+			}
+			return &diff, d.Format("2006-01-02"), passed
 		}
 	}
 	if a.Weekday >= 0 && a.Weekday <= 6 {
 		diff := (a.Weekday - int(todayStart.Weekday()) + 7) % 7
+		passedToday := false
+		if diff == 0 && isRealToday {
+			if anchorMin, ok := parseClockMinutes(a.TimeOfDay); ok {
+				nowMin := now.Hour()*60 + now.Minute()
+				// Once the scheduled event window has passed (+2h), roll countdown to next week (7 days)
+				if nowMin > anchorMin+120 {
+					passedToday = true
+					diff = 7
+				}
+			}
+		}
 		next := todayStart.AddDate(0, 0, diff)
-		return &diff, next.Format("2006-01-02")
+		return &diff, next.Format("2006-01-02"), passedToday
 	}
-	return nil, ""
+	return nil, "", false
 }
 
 func dayWakeAndLastClock(day timeline.DayView) (wake string, last string) {
@@ -100,15 +144,26 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 		return nil, err
 	}
 	anchors := make([]anchorView, 0, len(rawAnchors))
+	wakeTargetClock := "08:00"
 	for _, a := range rawAnchors {
 		av := anchorView{Anchor: a}
 		if a.Kind == model.AnchorKindEvent {
-			days, nextDate := computeNextAnchor(a, todayTime)
+			days, nextDate, passed := computeNextAnchor(a, todayTime, now)
 			av.DaysUntil = days
 			av.NextDate = nextDate
+			av.PassedToday = passed
+			for _, sc := range a.Scores {
+				if sc.Date == date {
+					av.HasTodayScore = true
+					break
+				}
+			}
 		} else {
 			if strings.Contains(a.Title, "起") || strings.Contains(strings.ToLower(a.Title), "wake") {
 				av.ActualClock = wakeClock
+				if strings.TrimSpace(a.TimeOfDay) != "" {
+					wakeTargetClock = strings.TrimSpace(a.TimeOfDay)
+				}
 			} else {
 				av.ActualClock = lastClock
 			}
@@ -172,15 +227,93 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 	notes, _ := srv.store.ListChangeNotes("", 15)
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
 
+	// Auto-generate today's pending draft once if today has 0 blocks, 0 pending proposals, and an active StagePlan exists.
+	isRealToday := date == model.PhysiologicalDate(now)
+	if isRealToday && len(blocks) == 0 && len(pendingProposals) == 0 && len(pv.Tasks) > 0 && srv.assistant != nil {
+		seedKey := "auto_draft_" + date
+		if v, ok := srv.store.GetSetting(seedKey); !ok || v != "1" {
+			_ = srv.store.SetSetting(seedKey, "1")
+			if prop, err := srv.assistant.GenerateDailyDraft(context.Background(), date, "builtin"); err == nil {
+				pendingProposals = append(pendingProposals, prop)
+			}
+		}
+	}
+
+	// Guardrails & live drift + wake comparison
+	driftLimitMin, bedtime, proposalOwner := srv.loadGuardrails()
+	driftMin := int(pv.TodayDriftMs / 60000)
+	wakeLateMin := 0
+	if actualM, ok1 := parseClockMinutes(wakeClock); ok1 {
+		if targetM, ok2 := parseClockMinutes(wakeTargetClock); ok2 {
+			// Treat 00:00..03:59 as next-day physiological offset if needed
+			if actualM < 4*60 {
+				actualM += 24 * 60
+			}
+			if actualM > targetM {
+				wakeLateMin = actualM - targetM
+			}
+		}
+	}
+
+	// Offline gaps for the unified "待你确认" inbox
+	type offlineGapLite struct {
+		ID         string `json:"id"`
+		StartedAt  int64  `json:"startedAt"`
+		EndedAt    int64  `json:"endedAt"`
+		DurationMs int64  `json:"durationMs"`
+		SugCat     string `json:"sugCat,omitempty"`
+		SugLabel   string `json:"sugLabel,omitempty"`
+	}
+	offlineGaps := []offlineGapLite{}
+	for _, seg := range dayView.Segments {
+		if seg.Kind == "offline" {
+			g := offlineGapLite{
+				ID:         seg.ID,
+				StartedAt:  seg.StartedAt,
+				EndedAt:    seg.EndedAt,
+				DurationMs: seg.DurationMs,
+			}
+			if seg.Suggestion != nil {
+				g.SugCat = seg.Suggestion.Category
+				g.SugLabel = seg.Suggestion.Label
+			}
+			offlineGaps = append(offlineGaps, g)
+		}
+	}
+
+	// Latest review for today or yesterday (used by Morning Start & Night Reconcile)
+	var todayReview, yesterdayReview map[string]any
+	if rv, err := srv.store.GetAssistantNote(date, "review"); err == nil {
+		todayReview = map[string]any{"date": rv.Date, "content": rv.Content, "model": rv.Model, "createdAt": rv.CreatedAt}
+	}
+	yDate := todayTime.AddDate(0, 0, -1).Format("2006-01-02")
+	if rv, err := srv.store.GetAssistantNote(yDate, "review"); err == nil {
+		yesterdayReview = map[string]any{"date": rv.Date, "content": rv.Content, "model": rv.Model, "createdAt": rv.CreatedAt}
+	}
+
 	return map[string]any{
 		"date":             date,
 		"wakeClock":        wakeClock,
 		"lastActiveClock":  lastClock,
+		"activeMs":         dayView.ActiveMs,
 		"anchors":          anchors,
 		"dailyBlocks":      blocks,
 		"weekRhythm":       weekDots,
 		"changeNotes":      notes,
 		"pendingProposals": pendingProposals,
+		"offlineGaps":      offlineGaps,
+		"guardrails": map[string]any{
+			"driftMin":        driftMin,
+			"driftLimitMin":   driftLimitMin,
+			"driftExceeded":   driftMin > driftLimitMin,
+			"wakeTargetClock": wakeTargetClock,
+			"wakeLateMin":     wakeLateMin,
+			"wakeExceeded":    wakeLateMin > 15,
+			"bedtime":         bedtime,
+			"proposalOwner":   proposalOwner,
+		},
+		"todayReview":     todayReview,
+		"yesterdayReview": yesterdayReview,
 	}, nil
 }
 
@@ -192,6 +325,28 @@ func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (srv *Server) handlePlanDay(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Date string `json:"date"`
+	}
+	_ = decodeJSON(w, r, &body)
+	date := strings.TrimSpace(body.Date)
+	if date == "" {
+		date = model.PhysiologicalDate(time.Now())
+	}
+	if srv.assistant == nil {
+		writeErr(w, http.StatusServiceUnavailable, "assistant unavailable")
+		return
+	}
+	prop, err := srv.assistant.GenerateDailyDraft(r.Context(), date, "builtin")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, prop)
 }
 
 func (srv *Server) handleListAnchors(w http.ResponseWriter, r *http.Request) {

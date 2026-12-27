@@ -128,6 +128,7 @@ func (srv *Server) routes() {
 
 	// Orbit v0.6 (Anchors, Elastic Daily Blocks, Change Board, Proposals, Agent Config)
 	m.HandleFunc("GET /api/orbit", srv.handleGetOrbit)
+	m.HandleFunc("POST /api/orbit/plan-day", srv.handlePlanDay)
 	m.HandleFunc("GET /api/anchors", srv.handleListAnchors)
 	m.HandleFunc("POST /api/anchors", srv.handleUpsertAnchor)
 	m.HandleFunc("DELETE /api/anchors/{id}", srv.handleDeleteAnchor)
@@ -139,6 +140,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/change-notes/{id}/propose", srv.handleProposeForNote)
 	m.HandleFunc("POST /api/proposals/{id}/apply", srv.handleApplyProposal)
 	m.HandleFunc("POST /api/proposals/{id}/reject", srv.handleRejectProposal)
+	m.HandleFunc("POST /api/say", srv.handleSay)
+	m.HandleFunc("PUT /api/guardrails", srv.handlePutGuardrails)
 	m.HandleFunc("GET /api/agent/config", srv.handleGetAgentConfig)
 	m.HandleFunc("POST /api/agent/config", srv.handleRotateAgentConfig)
 
@@ -161,6 +164,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /sync/v1/assistant/review", srv.withSyncBearer(srv.handlePostReview))
 	m.HandleFunc("POST /sync/v1/assistant/chat", srv.withSyncBearer(srv.handleChat))
 	m.HandleFunc("GET /sync/v1/orbit", srv.withSyncBearer(srv.handleGetOrbit))
+	m.HandleFunc("POST /sync/v1/orbit/plan-day", srv.withSyncBearer(srv.handlePlanDay))
 	m.HandleFunc("POST /sync/v1/anchors", srv.withSyncBearer(srv.handleUpsertAnchor))
 	m.HandleFunc("DELETE /sync/v1/anchors/{id}", srv.withSyncBearer(srv.handleDeleteAnchor))
 	m.HandleFunc("POST /sync/v1/anchors/{id}/scores", srv.withSyncBearer(srv.handleAddAnchorScore))
@@ -171,6 +175,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /sync/v1/change-notes/{id}/propose", srv.withSyncBearer(srv.handleProposeForNote))
 	m.HandleFunc("POST /sync/v1/proposals/{id}/apply", srv.withSyncBearer(srv.handleApplyProposal))
 	m.HandleFunc("POST /sync/v1/proposals/{id}/reject", srv.withSyncBearer(srv.handleRejectProposal))
+	m.HandleFunc("POST /sync/v1/say", srv.withSyncBearer(srv.handleSay))
+	m.HandleFunc("PUT /sync/v1/guardrails", srv.withSyncBearer(srv.handlePutGuardrails))
 
 	// External AI Agent REST API + Built-in Streamable HTTP MCP Endpoint
 	m.HandleFunc("GET /agent/v1/context", srv.withAgentBearer(srv.handleAgentContext))

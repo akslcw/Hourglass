@@ -156,7 +156,7 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 	for _, a := range rawAnchors {
 		av := anchorView{Anchor: a}
 		if a.Kind == model.AnchorKindEvent {
-			av.DaysUntil, av.NextDate = computeNextAnchor(a, anchorDate)
+			av.DaysUntil, av.NextDate, av.PassedToday = computeNextAnchor(a, anchorDate, now)
 		}
 		anchors = append(anchors, av)
 	}

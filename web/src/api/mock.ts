@@ -832,6 +832,16 @@ export function createMockApi(): Api {
         changeNotes: [],
         pendingProposals: [],
       }),
+    planDay: (date) =>
+      delay({
+        id: nextId('prop'),
+        author: 'builtin',
+        summary: `已为 ${date ?? todayKey()} 生成 3 个弹性推进格草案`,
+        ops: [],
+        status: 'pending',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
     upsertDailyBlock: (input) =>
       delay({
         id: input.id ?? nextId('blk'),
@@ -874,5 +884,41 @@ export function createMockApi(): Api {
       delay({ id, author: 'builtin', summary: '', ops: [], status: 'applied', createdAt: Date.now(), updatedAt: Date.now() }),
     rejectProposal: (id) =>
       delay({ id, author: 'builtin', summary: '', ops: [], status: 'rejected', createdAt: Date.now(), updatedAt: Date.now() }),
+    say: (input) =>
+      delay({
+        intent: input.intent && input.intent !== 'auto' ? input.intent : 'note',
+        message: '已记录',
+      }),
+    saveGuardrails: (input) =>
+      delay({
+        ok: true,
+        driftLimitMin: input.driftLimitMin ?? 60,
+        bedtime: input.bedtime ?? '00:00',
+        proposalOwner: input.proposalOwner ?? 'muse_first',
+      }),
+    upsertAnchor: (input) =>
+      delay({
+        id: input.id ?? nextId('anc'),
+        kind: input.kind,
+        title: input.title,
+        timeOfDay: input.timeOfDay,
+        date: input.date,
+        weekday: input.weekday ?? -1,
+        pinned: input.pinned ?? true,
+        scores: [],
+        updatedAt: Date.now(),
+      }),
+    deleteAnchor: () => delay(undefined),
+    addAnchorScore: (id, input) =>
+      delay({
+        id,
+        kind: 'event',
+        title: '粉笔模考',
+        timeOfDay: '09:00',
+        weekday: 0,
+        pinned: true,
+        scores: [{ date: input.date ?? todayKey(), score: input.score, detail: input.detail, createdAt: Date.now() }],
+        updatedAt: Date.now(),
+      }),
   }
 }

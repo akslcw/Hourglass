@@ -207,3 +207,78 @@ func weekdayCN(date string) string {
 	names := []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
 	return names[t.Weekday()]
 }
+
+// GenerateDailyDraft slices the user's active StagePlan (T1-T6 + unchecked checklist items)
+// into 3-5 elastic daily blocks as a pending PlanProposal awaiting 1-tap confirmation.
+func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author string) (model.PlanProposal, error) {
+	now := time.Now()
+	if strings.TrimSpace(date) == "" {
+		date = model.PhysiologicalDate(now)
+	}
+	if strings.TrimSpace(author) == "" {
+		author = "builtin"
+	}
+	cfg := LoadConfig(svc.store)
+	pv, err := timeline.LoadPlan(svc.store, date, now, svc.openSpan(), cfg.OfflineGapMinutes)
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+
+	// Build a crisp 3-5 block elastic schedule from active tasks & their next unchecked checklist item.
+	slots := []string{model.SlotMorning, model.SlotMorning, model.SlotAfternoon, model.SlotEvening, model.SlotFlex}
+	ops := []model.ProposalOp{}
+	for _, t := range pv.Tasks {
+		if t.Status != model.TaskStatusActive {
+			continue
+		}
+		if len(ops) >= 4 {
+			break
+		}
+		title := t.Title
+		note := ""
+		for _, item := range t.Checklist {
+			if !item.Done && strings.TrimSpace(item.Text) != "" {
+				note = truncateRunes(strings.TrimSpace(item.Text), 42)
+				break
+			}
+		}
+		slot := slots[len(ops)]
+		if strings.Contains(t.Title, "论文") || strings.Contains(t.GroupName, "论文") {
+			slot = model.SlotFlex
+		} else if strings.Contains(t.Title, "复盘") || strings.Contains(t.Title, "常识") {
+			slot = model.SlotEvening
+		}
+		target := t.TargetDailyMin
+		if target <= 0 {
+			target = 45
+		}
+		ops = append(ops, model.ProposalOp{
+			Op:        model.OpUpsertBlock,
+			Date:      date,
+			Slot:      slot,
+			Title:     title,
+			TargetMin: target,
+			TaskID:    t.ID,
+			Status:    model.BlockTodo,
+			Note:      note,
+		})
+	}
+	if len(ops) == 0 {
+		ops = append(ops,
+			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotMorning, Title: "核心主线推进（第 1 格）", TargetMin: 60, Status: model.BlockTodo},
+			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotAfternoon, Title: "核心主线推进（第 2 格）", TargetMin: 60, Status: model.BlockTodo},
+			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotHabit, Title: "每日小格（英语 / 练字 / 运动）", TargetMin: 25, Status: model.BlockTodo},
+		)
+	}
+
+	planLabel := "当前阶段计划"
+	if pv.Plan != nil && strings.TrimSpace(pv.Plan.Title) != "" {
+		planLabel = pv.Plan.Title
+	}
+	summary := fmt.Sprintf("已从「%s」为你切出 %s（%s）的 %d 个弹性推进格，确认后立即开始。", planLabel, date, weekdayCN(date), len(ops))
+	return svc.store.CreateProposal(model.PlanProposal{
+		Author:  author,
+		Summary: summary,
+		Ops:     ops,
+	})
+}
