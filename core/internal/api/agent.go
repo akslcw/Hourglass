@@ -508,7 +508,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "hourglass_submit_proposal",
-			"description": "Submit a pending schedule or rebalance proposal (daily blocks / reported-off days / anchors). Never mutates live blocks directly — waits for the user to tap Confirm in Hourglass.",
+			"description": "Submit a pending schedule, blueprint, or rebalance proposal (daily blocks / reported-off days / anchors / full stage blueprint). Never mutates live blocks directly — waits for the user to tap Confirm in Hourglass. When using upsert_blueprint, fill deadline (YYYY-MM-DD when known), matchPattern (comma-separated app/site/window keywords for automatic time tracking attribution), and checklist items; if the plan references any event anchor missing from context.anchors, include an upsert_anchor op in the same proposal.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"summary", "ops"},
@@ -522,7 +522,7 @@ func mcpToolDefinitions() []map[string]any {
 							"type":     "object",
 							"required": []string{"op"},
 							"properties": map[string]any{
-								"op":        map[string]any{"type": "string", "enum": []string{"upsert_block", "move_block", "mark_day_reported", "upsert_anchor", "delete_block"}},
+								"op":        map[string]any{"type": "string", "enum": []string{"upsert_block", "move_block", "mark_day_reported", "upsert_anchor", "delete_block", "upsert_blueprint"}},
 								"blockId":   map[string]any{"type": "string"},
 								"anchorId":  map[string]any{"type": "string"},
 								"date":      map[string]any{"type": "string"},
@@ -536,6 +536,33 @@ func mcpToolDefinitions() []map[string]any {
 								"timeOfDay": map[string]any{"type": "string"},
 								"weekday":   map[string]any{"type": "integer"},
 								"pinned":    map[string]any{"type": "boolean"},
+								"blueprint": map[string]any{
+									"type":        "object",
+									"description": "Required for upsert_blueprint. Replaces the active stage plan and tasks when confirmed.",
+									"properties": map[string]any{
+										"title":     map[string]any{"type": "string"},
+										"guardrail": map[string]any{"type": "string"},
+										"tasks": map[string]any{
+											"type": "array",
+											"items": map[string]any{
+												"type":     "object",
+												"required": []string{"title"},
+												"properties": map[string]any{
+													"code":           map[string]any{"type": "string", "description": "Short task code, e.g. T1"},
+													"groupName":      map[string]any{"type": "string", "description": "Track/goal group name"},
+													"deadline":       map[string]any{"type": "string", "description": "Optional YYYY-MM-DD deadline so UI shows countdown"},
+													"title":          map[string]any{"type": "string"},
+													"targetDailyMin": map[string]any{"type": "integer"},
+													"matchPattern":   map[string]any{"type": "string", "description": "Comma-separated app/site/window keywords for automatic duration attribution"},
+													"checklist": map[string]any{
+														"type":  "array",
+														"items": map[string]any{"type": "string"},
+													},
+												},
+											},
+										},
+									},
+								},
 							},
 						},
 					},

@@ -87,6 +87,7 @@ curl -s -X POST \
 - `move_block`: move an existing `blockId` to a new `date` / `slot` / `status`
 - `mark_day_reported`: mark `date` as a reported change/off day (`reported_off`) so evening reconciliation does not penalize it as a slip
 - `upsert_anchor`: create/update an event or rhythm anchor (`kind`: `event|rhythm`, `title`, `timeOfDay`, `date` or `weekday` `0–6`, `pinned`)
+- `upsert_blueprint`: replace the active stage blueprint (`blueprint`: `{ title, guardrail, tasks: [{ code, groupName, deadline, title, targetDailyMin, matchPattern, checklist }] }`). Always populate `deadline` (`YYYY-MM-DD` when known), `matchPattern` (comma-separated app/site/window keywords for automatic time attribution), and `checklist`. If the blueprint mentions any event anchor missing from `context.anchors`, include an `upsert_anchor` op in the same proposal.
 - `delete_block`: soft-delete an existing `blockId`
 
 > **Hard Safety Rule**: Never delete or reschedule a `pinned: true` event anchor unless the user explicitly asks. All proposals stay `pending` until the user clicks **Apply** in Hourglass.

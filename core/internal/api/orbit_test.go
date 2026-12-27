@@ -474,3 +474,47 @@ func TestBlueprintReplaceAndEmptyPlanDay(t *testing.T) {
 		t.Fatalf("expected stale pending proposal rejected, got %s", oldCheck.Status)
 	}
 }
+
+func TestGenerateDailyDraftMultiTrackBalance(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+	plan, err := st.UpsertActiveStagePlan("多线测试", "红线")
+	if err != nil {
+		t.Fatalf("UpsertActiveStagePlan: %v", err)
+	}
+	tasks := []model.PlanTask{
+		{PlanID: plan.ID, Code: "T1", GroupName: "省考", Title: "资料分析", TargetDailyMin: 75, SortOrder: 0},
+		{PlanID: plan.ID, Code: "T2", GroupName: "省考", Title: "言语与判断", TargetDailyMin: 90, SortOrder: 1},
+		{PlanID: plan.ID, Code: "T3", GroupName: "省考", Title: "申论专项", TargetDailyMin: 75, SortOrder: 2},
+		{PlanID: plan.ID, Code: "T4", GroupName: "省考", Title: "常识与晚间复盘", TargetDailyMin: 30, SortOrder: 3},
+		{PlanID: plan.ID, Code: "T5", GroupName: "本科毕业论文", Title: "毕业论文小步推进", TargetDailyMin: 40, SortOrder: 4},
+		{PlanID: plan.ID, Code: "T6", GroupName: "长期成长", Title: "英语口语与词汇", TargetDailyMin: 25, SortOrder: 5},
+		{PlanID: plan.ID, Code: "T7", GroupName: "长期成长", Title: "写一手漂亮的字", TargetDailyMin: 15, SortOrder: 6},
+		{PlanID: plan.ID, Code: "T8", GroupName: "长期成长", Title: "健康的身体", TargetDailyMin: 30, SortOrder: 7},
+	}
+	for _, tk := range tasks {
+		if _, err := st.CreatePlanTask(tk); err != nil {
+			t.Fatalf("CreatePlanTask(%s): %v", tk.Code, err)
+		}
+	}
+
+	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	prop, err := srv.assistant.GenerateDailyDraft(t.Context(), tomorrow, "builtin")
+	if err != nil {
+		t.Fatalf("GenerateDailyDraft: %v", err)
+	}
+	hasFlex, hasHabit := false, false
+	mainCount := 0
+	for _, op := range prop.Ops {
+		switch op.Slot {
+		case model.SlotFlex:
+			hasFlex = true
+		case model.SlotHabit:
+			hasHabit = true
+		case model.SlotMorning, model.SlotAfternoon, model.SlotEvening:
+			mainCount++
+		}
+	}
+	if mainCount != 3 || !hasFlex || !hasHabit {
+		t.Fatalf("expected balanced multi-track draft (3 main + flex + habit), got main=%d flex=%v habit=%v ops=%+v", mainCount, hasFlex, hasHabit, prop.Ops)
+	}
+}

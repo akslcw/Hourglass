@@ -203,6 +203,10 @@ func (srv *Server) scheduleMuseFallback(note model.ChangeNote, date string, dela
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		if strings.HasPrefix(note.Content, "[目标]") {
+			// Skip offline raw-truncation fallback for goal statements when no built-in LLM key is configured.
+			if !assistant.LoadConfig(srv.store).Configured() {
+				return
+			}
 			goalText := strings.TrimSpace(strings.TrimPrefix(note.Content, "[目标]"))
 			if _, err := srv.assistant.GenerateGoalBlueprintProposalForNote(ctx, goalText, date, note.ID); err == nil {
 				srv.triggerAsyncSync()

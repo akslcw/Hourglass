@@ -257,46 +257,140 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 		return model.PlanProposal{}, err
 	}
 
-	ops := []model.ProposalOp{}
-	for _, t := range pv.Tasks {
-		if t.Status != model.TaskStatusActive {
-			continue
-		}
-		if len(ops) >= len(allowedSlots) {
-			break
-		}
-		title := t.Title
-		note := ""
+	firstUncheckedNote := func(t timeline.PlanTaskView) string {
 		for _, item := range t.Checklist {
 			if !item.Done && strings.TrimSpace(item.Text) != "" {
-				note = truncateRunes(strings.TrimSpace(item.Text), 42)
-				break
+				return truncateRunes(strings.TrimSpace(item.Text), 42)
 			}
 		}
-		slot := allowedSlots[len(ops)]
-		if strings.Contains(t.Title, "论文") || strings.Contains(t.GroupName, "论文") {
-			slot = model.SlotFlex
-		} else if (strings.Contains(t.Title, "复盘") || strings.Contains(t.Title, "常识")) && len(allowedSlots) > 2 {
-			slot = model.SlotEvening
-		}
+		return ""
+	}
+	makeBlockOp := func(t timeline.PlanTaskView, slot string) model.ProposalOp {
 		target := t.TargetDailyMin
 		if target <= 0 {
 			target = 45
 		}
-		// Keep evening-only blocks realistic (cap at 45m if it's already past 18:30)
 		if dayHint == "今晚" && target > 45 {
 			target = 45
 		}
-		ops = append(ops, model.ProposalOp{
+		return model.ProposalOp{
 			Op:        model.OpUpsertBlock,
 			Date:      targetDate,
 			Slot:      slot,
-			Title:     title,
+			Title:     t.Title,
 			TargetMin: target,
 			TaskID:    t.ID,
 			Status:    model.BlockTodo,
-			Note:      note,
-		})
+			Note:      firstUncheckedNote(t),
+		}
+	}
+	containsAny := func(s string, kws ...string) bool {
+		for _, kw := range kws {
+			if strings.Contains(s, kw) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var mainTasks, flexTasks, habitTasks []timeline.PlanTaskView
+	for _, t := range pv.Tasks {
+		if t.Status != model.TaskStatusActive {
+			continue
+		}
+		combined := t.GroupName + " " + t.Title
+		switch {
+		case containsAny(combined, "论文", "换脑", "弹性", "毕业"):
+			flexTasks = append(flexTasks, t)
+		case containsAny(combined, "长期", "成长", "习惯", "英语", "练字", "写字", "读书", "身体", "运动") ||
+			(t.TargetDailyMin > 0 && t.TargetDailyMin <= 30 && !containsAny(combined, "复盘", "常识")):
+			habitTasks = append(habitTasks, t)
+		default:
+			mainTasks = append(mainTasks, t)
+		}
+	}
+
+	ops := []model.ProposalOp{}
+	totalActive := len(mainTasks) + len(flexTasks) + len(habitTasks)
+	if totalActive > 0 {
+		dayIdx := 0
+		if td, err := time.ParseInLocation("2006-01-02", targetDate, time.Local); err == nil {
+			dayIdx = td.YearDay()
+		}
+		if len(allowedSlots) >= 4 {
+			if len(flexTasks) == 0 && len(habitTasks) == 0 {
+				for i, t := range mainTasks {
+					if i >= len(allowedSlots) {
+						break
+					}
+					slot := allowedSlots[i]
+					if containsAny(t.Title, "复盘", "常识") {
+						slot = model.SlotEvening
+					}
+					ops = append(ops, makeBlockOp(t, slot))
+				}
+			} else {
+				mainSlots := []string{model.SlotMorning, model.SlotAfternoon, model.SlotEvening}
+				mainCap := 3
+				if len(flexTasks) == 0 && len(habitTasks) == 0 {
+					mainCap = len(allowedSlots)
+				}
+				for i, t := range mainTasks {
+					if i >= mainCap {
+						break
+					}
+					slot := mainSlots[i%len(mainSlots)]
+					if containsAny(t.Title, "复盘", "常识") {
+						slot = model.SlotEvening
+					}
+					ops = append(ops, makeBlockOp(t, slot))
+				}
+				if len(flexTasks) > 0 {
+					ops = append(ops, makeBlockOp(flexTasks[dayIdx%len(flexTasks)], model.SlotFlex))
+				}
+				if len(habitTasks) > 0 {
+					ops = append(ops, makeBlockOp(habitTasks[dayIdx%len(habitTasks)], model.SlotHabit))
+				}
+			}
+		} else {
+			// Afternoon-only (3) or evening-only (2): prioritize main tasks, optionally 1 flex/habit block.
+			limit := len(allowedSlots)
+			mainReserve := limit
+			if (len(flexTasks) > 0 || len(habitTasks) > 0) && limit >= 2 {
+				mainReserve = limit - 1
+			}
+			for i, t := range mainTasks {
+				if i >= mainReserve || len(ops) >= limit {
+					break
+				}
+				ops = append(ops, makeBlockOp(t, allowedSlots[len(ops)]))
+			}
+			if len(ops) < limit && len(flexTasks) > 0 {
+				ops = append(ops, makeBlockOp(flexTasks[dayIdx%len(flexTasks)], model.SlotFlex))
+			} else if len(ops) < limit && len(habitTasks) > 0 {
+				ops = append(ops, makeBlockOp(habitTasks[dayIdx%len(habitTasks)], model.SlotHabit))
+			}
+			// Fill any leftover slot from remaining tasks
+			for _, t := range append(append([]timeline.PlanTaskView{}, flexTasks...), habitTasks...) {
+				if len(ops) >= limit {
+					break
+				}
+				dup := false
+				for _, op := range ops {
+					if op.TaskID == t.ID {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					slot := model.SlotFlex
+					if containsAny(t.GroupName+" "+t.Title, "长期", "成长", "习惯", "英语", "练字", "写字", "读书", "身体", "运动") {
+						slot = model.SlotHabit
+					}
+					ops = append(ops, makeBlockOp(t, slot))
+				}
+			}
+		}
 	}
 	if len(ops) == 0 {
 		todos, _ := svc.store.ListUnscheduledTodos()
