@@ -147,6 +147,71 @@ CREATE TABLE IF NOT EXISTS plan_tasks (
 );
 CREATE INDEX IF NOT EXISTS plan_tasks_plan ON plan_tasks(plan_id, sort_order);
 `,
+	// v3: anchors, daily_blocks, change_notes, plan_proposals (Hourglass v0.6 Orbit)
+	`
+CREATE TABLE IF NOT EXISTS anchors (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'event',
+  title TEXT NOT NULL DEFAULT '',
+  time_of_day TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL DEFAULT '',
+  weekday INTEGER NOT NULL DEFAULT -1,
+  pinned INTEGER NOT NULL DEFAULT 1,
+  scores_json TEXT NOT NULL DEFAULT '[]',
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS daily_blocks (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL DEFAULT '',
+  slot TEXT NOT NULL DEFAULT 'morning',
+  title TEXT NOT NULL DEFAULT '',
+  target_min INTEGER NOT NULL DEFAULT 30,
+  task_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'todo',
+  source TEXT NOT NULL DEFAULT 'auto',
+  note TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  completed_at INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS daily_blocks_date ON daily_blocks(date, sort_order);
+
+CREATE TABLE IF NOT EXISTS change_notes (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  affected_dates_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS change_notes_status ON change_notes(status, created_at);
+
+CREATE TABLE IF NOT EXISTS plan_proposals (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL DEFAULT '',
+  note_id TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT 'builtin',
+  summary TEXT NOT NULL DEFAULT '',
+  ops_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL DEFAULT 0,
+  applied_at INTEGER NOT NULL DEFAULT 0,
+  tz_offset_min INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS plan_proposals_status ON plan_proposals(status, created_at);
+`,
 }
 
 // DefaultDataDir returns $XDG_DATA_HOME/hourglass or ~/.local/share/hourglass.
@@ -230,6 +295,9 @@ func (s *Store) migrate() error {
 	}
 	// Idempotent schema guard for existing DBs and partial upgrades.
 	if _, err := s.db.Exec(migrations[1]); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(migrations[2]); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("activity_spans", "task_id", "TEXT NOT NULL DEFAULT ''"); err != nil {

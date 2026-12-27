@@ -56,6 +56,8 @@ func runCLI(args []string) error {
 		return cmdDevice(args[1:])
 	case "notify-digest":
 		return cmdNotifyDigest(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("hourglass %s\n", model.Version)
 		return nil
@@ -79,6 +81,7 @@ Usage:
   hourglass status [--addr 127.0.0.1:7468] [--json]
   hourglass notify-digest [--addr 127.0.0.1:7468]
   hourglass device add <name> [--data <dir>] [--platform <platform>]
+  hourglass mcp [--url http://host:7468] [--key <agent_key>]
   hourglass version`)
 }
 
@@ -109,6 +112,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ensure self device: %w", err)
 	}
+	_ = st.SeedDefaultAnchors()
 
 	tr, err := tracker.New(st, platform)
 	if err != nil {

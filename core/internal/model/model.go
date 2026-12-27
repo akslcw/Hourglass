@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the engine version reported by /api/status.
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 // DayRolloverHour is the local clock hour (04:00) at which a physiological day begins.
 const DayRolloverHour = 4
@@ -208,6 +208,156 @@ type Device struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Platform string `json:"platform"`
+}
+
+// Anchor kinds.
+const (
+	AnchorKindEvent  = "event"
+	AnchorKindRhythm = "rhythm"
+)
+
+// AnchorScore records one exam/milestone score attached to an Anchor.
+type AnchorScore struct {
+	Date      string `json:"date"`
+	Score     string `json:"score"`
+	Detail    string `json:"detail,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// Anchor is an immovable schedule event (e.g. Sunday 09:00 mock exam)
+// or a daily rhythm target (e.g. 08:00 wake-up, 23:30 reconcile).
+type Anchor struct {
+	ID          string        `json:"id"`
+	Kind        string        `json:"kind"`
+	Title       string        `json:"title"`
+	TimeOfDay   string        `json:"timeOfDay"`
+	Date        string        `json:"date,omitempty"`
+	Weekday     int           `json:"weekday"` // -1 = none, 0 = Sunday .. 6 = Saturday
+	Pinned      bool          `json:"pinned"`
+	Scores      []AnchorScore `json:"scores"`
+	DeviceID    string        `json:"-"`
+	TZOffsetMin int           `json:"-"`
+	UpdatedAt   int64         `json:"updatedAt"`
+	Deleted     bool          `json:"-"`
+}
+
+// DailyBlock slots & statuses.
+const (
+	SlotMorning   = "morning"
+	SlotAfternoon = "afternoon"
+	SlotEvening   = "evening"
+	SlotFlex      = "flex"
+	SlotHabit     = "habit"
+
+	BlockTodo        = "todo"
+	BlockDone        = "done"
+	BlockCarried     = "carried"
+	BlockReportedOff = "reported_off"
+)
+
+// ValidSlot reports whether s is a valid daily block time slot.
+func ValidSlot(s string) bool {
+	switch s {
+	case SlotMorning, SlotAfternoon, SlotEvening, SlotFlex, SlotHabit:
+		return true
+	}
+	return false
+}
+
+// ValidBlockStatus reports whether st is a valid daily block status.
+func ValidBlockStatus(st string) bool {
+	switch st {
+	case BlockTodo, BlockDone, BlockCarried, BlockReportedOff:
+		return true
+	}
+	return false
+}
+
+// DailyBlock is one elastic actionable block for a physiological date (YYYY-MM-DD).
+type DailyBlock struct {
+	ID          string `json:"id"`
+	Date        string `json:"date"`
+	Slot        string `json:"slot"`
+	Title       string `json:"title"`
+	TargetMin   int    `json:"targetMin"`
+	TaskID      string `json:"taskId,omitempty"`
+	Status      string `json:"status"`
+	Source      string `json:"source"`
+	Note        string `json:"note,omitempty"`
+	SortOrder   int    `json:"sortOrder"`
+	CompletedAt int64  `json:"completedAt,omitempty"`
+	DeviceID    string `json:"-"`
+	TZOffsetMin int    `json:"-"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	Deleted     bool   `json:"-"`
+}
+
+// ChangeNote statuses.
+const (
+	ChangeOpen      = "open"
+	ChangeProposed  = "proposed"
+	ChangeApplied   = "applied"
+	ChangeDismissed = "dismissed"
+)
+
+// ChangeNote is a natural-language note submitted by the user on the Change Board.
+type ChangeNote struct {
+	ID            string   `json:"id"`
+	Content       string   `json:"content"`
+	AffectedDates []string `json:"affectedDates"`
+	Status        string   `json:"status"`
+	CreatedAt     int64    `json:"createdAt"`
+	DeviceID      string   `json:"-"`
+	TZOffsetMin   int      `json:"-"`
+	UpdatedAt     int64    `json:"updatedAt"`
+	Deleted       bool     `json:"-"`
+}
+
+// Proposal statuses and operation types.
+const (
+	ProposalPending  = "pending"
+	ProposalApplied  = "applied"
+	ProposalRejected = "rejected"
+
+	OpUpsertBlock     = "upsert_block"
+	OpMoveBlock       = "move_block"
+	OpMarkDayReported = "mark_day_reported"
+	OpUpsertAnchor    = "upsert_anchor"
+	OpDeleteBlock     = "delete_block"
+)
+
+// ProposalOp is a single structured change inside a PlanProposal.
+type ProposalOp struct {
+	Op        string `json:"op"`
+	BlockID   string `json:"blockId,omitempty"`
+	AnchorID  string `json:"anchorId,omitempty"`
+	Date      string `json:"date,omitempty"`
+	Slot      string `json:"slot,omitempty"`
+	Title     string `json:"title,omitempty"`
+	TargetMin int    `json:"targetMin,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	TimeOfDay string `json:"timeOfDay,omitempty"`
+	Weekday   *int   `json:"weekday,omitempty"`
+	Pinned    *bool  `json:"pinned,omitempty"`
+}
+
+// PlanProposal is an AI-generated schedule/rebalance draft awaiting user confirmation.
+type PlanProposal struct {
+	ID          string       `json:"id"`
+	NoteID      string       `json:"noteId,omitempty"`
+	Author      string       `json:"author"` // "builtin" | "muse" | custom agent name
+	Summary     string       `json:"summary"`
+	Ops         []ProposalOp `json:"ops"`
+	Status      string       `json:"status"`
+	CreatedAt   int64        `json:"createdAt"`
+	AppliedAt   int64        `json:"appliedAt,omitempty"`
+	DeviceID    string       `json:"-"`
+	TZOffsetMin int          `json:"-"`
+	UpdatedAt   int64        `json:"updatedAt"`
+	Deleted     bool         `json:"-"`
 }
 
 // Ms converts a time to UTC epoch milliseconds.

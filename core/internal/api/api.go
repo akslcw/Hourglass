@@ -30,6 +30,7 @@ type Server struct {
 	cloudMode    bool
 	headless     bool
 	webPassToken string
+	agentKey     string
 	syncTrigger  func() (int, int, error)
 }
 
@@ -49,7 +50,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if srv.cloudMode {
 		p := r.URL.Path
 		if srv.headless {
-			if strings.HasPrefix(p, "/sync/") || p == "/api/ping" {
+			if strings.HasPrefix(p, "/sync/") || strings.HasPrefix(p, "/agent/") || p == "/api/ping" {
 				srv.mux.ServeHTTP(w, r)
 				return
 			}
@@ -125,6 +126,22 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/assistant/note", srv.handleNote)
 	m.HandleFunc("POST /api/assistant/test", srv.handleTestAssistant)
 
+	// Orbit v0.6 (Anchors, Elastic Daily Blocks, Change Board, Proposals, Agent Config)
+	m.HandleFunc("GET /api/orbit", srv.handleGetOrbit)
+	m.HandleFunc("GET /api/anchors", srv.handleListAnchors)
+	m.HandleFunc("POST /api/anchors", srv.handleUpsertAnchor)
+	m.HandleFunc("DELETE /api/anchors/{id}", srv.handleDeleteAnchor)
+	m.HandleFunc("POST /api/anchors/{id}/scores", srv.handleAddAnchorScore)
+	m.HandleFunc("POST /api/daily-blocks", srv.handleUpsertDailyBlock)
+	m.HandleFunc("PATCH /api/daily-blocks/{id}", srv.handlePatchDailyBlock)
+	m.HandleFunc("DELETE /api/daily-blocks/{id}", srv.handleDeleteDailyBlock)
+	m.HandleFunc("POST /api/change-notes", srv.handleCreateChangeNote)
+	m.HandleFunc("POST /api/change-notes/{id}/propose", srv.handleProposeForNote)
+	m.HandleFunc("POST /api/proposals/{id}/apply", srv.handleApplyProposal)
+	m.HandleFunc("POST /api/proposals/{id}/reject", srv.handleRejectProposal)
+	m.HandleFunc("GET /api/agent/config", srv.handleGetAgentConfig)
+	m.HandleFunc("POST /api/agent/config", srv.handleRotateAgentConfig)
+
 	m.HandleFunc("GET /api/trends", srv.handleTrends)
 	m.HandleFunc("GET /api/export/json", srv.handleExportJSON)
 	m.HandleFunc("GET /api/export/sqlite", srv.handleExportSQLite)
@@ -143,13 +160,35 @@ func (srv *Server) routes() {
 	m.HandleFunc("GET /sync/v1/assistant/review", srv.withSyncBearer(srv.handleGetReview))
 	m.HandleFunc("POST /sync/v1/assistant/review", srv.withSyncBearer(srv.handlePostReview))
 	m.HandleFunc("POST /sync/v1/assistant/chat", srv.withSyncBearer(srv.handleChat))
+	m.HandleFunc("GET /sync/v1/orbit", srv.withSyncBearer(srv.handleGetOrbit))
+	m.HandleFunc("POST /sync/v1/anchors", srv.withSyncBearer(srv.handleUpsertAnchor))
+	m.HandleFunc("DELETE /sync/v1/anchors/{id}", srv.withSyncBearer(srv.handleDeleteAnchor))
+	m.HandleFunc("POST /sync/v1/anchors/{id}/scores", srv.withSyncBearer(srv.handleAddAnchorScore))
+	m.HandleFunc("POST /sync/v1/daily-blocks", srv.withSyncBearer(srv.handleUpsertDailyBlock))
+	m.HandleFunc("PATCH /sync/v1/daily-blocks/{id}", srv.withSyncBearer(srv.handlePatchDailyBlock))
+	m.HandleFunc("DELETE /sync/v1/daily-blocks/{id}", srv.withSyncBearer(srv.handleDeleteDailyBlock))
+	m.HandleFunc("POST /sync/v1/change-notes", srv.withSyncBearer(srv.handleCreateChangeNote))
+	m.HandleFunc("POST /sync/v1/change-notes/{id}/propose", srv.withSyncBearer(srv.handleProposeForNote))
+	m.HandleFunc("POST /sync/v1/proposals/{id}/apply", srv.withSyncBearer(srv.handleApplyProposal))
+	m.HandleFunc("POST /sync/v1/proposals/{id}/reject", srv.withSyncBearer(srv.handleRejectProposal))
 
-	// Unknown /api/* and /sync/* return JSON 404 instead of SPA index.html
+	// External AI Agent REST API + Built-in Streamable HTTP MCP Endpoint
+	m.HandleFunc("GET /agent/v1/context", srv.withAgentBearer(srv.handleAgentContext))
+	m.HandleFunc("GET /agent/v1/change-notes", srv.withAgentBearer(srv.handleAgentChangeNotes))
+	m.HandleFunc("POST /agent/v1/proposals", srv.withAgentBearer(srv.handleAgentSubmitProposal))
+	m.HandleFunc("POST /agent/v1/reconcile", srv.withAgentBearer(srv.handleAgentReconcile))
+	m.HandleFunc("POST /agent/v1/anchors/score", srv.withAgentBearer(srv.handleAgentAnchorScore))
+	m.HandleFunc("POST /agent/v1/mcp", srv.withAgentBearer(srv.handleAgentMCP))
+
+	// Unknown /api/*, /sync/*, and /agent/* return JSON 404 instead of SPA index.html
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "api endpoint not found")
 	})
 	m.HandleFunc("/sync/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "sync endpoint not found")
+	})
+	m.HandleFunc("/agent/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusNotFound, "agent endpoint not found")
 	})
 
 	// Embedded PWA / SPA fallback

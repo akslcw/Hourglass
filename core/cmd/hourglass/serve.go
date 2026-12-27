@@ -23,6 +23,7 @@ func cmdServe(args []string) error {
 	addr := fs.String("addr", defaultListenAddr, "HTTP listen address (e.g. :7468)")
 	dataDir := fs.String("data", store.DefaultDataDir(), "data directory for SQLite database")
 	password := fs.String("password", os.Getenv("HOURGLASS_PASSWORD"), "account sync password (or HOURGLASS_PASSWORD env)")
+	agentKey := fs.String("agent-key", os.Getenv("HOURGLASS_AGENT_KEY"), "external AI agent API key (or HOURGLASS_AGENT_KEY env)")
 	enableWeb := fs.Bool("web", false, "also expose web UI (default false: headless sync server)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -42,6 +43,7 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ensure server device: %w", err)
 	}
+	_ = st.SeedDefaultAnchors()
 
 	tr, err := tracker.New(st, "linux_server")
 	if err != nil {
@@ -53,6 +55,9 @@ func cmdServe(args []string) error {
 	asst := assistant.New(st, tr.OpenSpan)
 	handler := api.New(st, tr, asst)
 	handler.ConfigureCloud(*password)
+	if *agentKey != "" {
+		handler.ConfigureAgentKey(*agentKey)
+	}
 	if *enableWeb {
 		handler.EnableCloudWeb()
 	}

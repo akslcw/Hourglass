@@ -1,0 +1,507 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/akslcw/hourglass/internal/assistant"
+	"github.com/akslcw/hourglass/internal/model"
+	"github.com/akslcw/hourglass/internal/store"
+	"github.com/akslcw/hourglass/internal/timeline"
+)
+
+const (
+	SettingAgentAPIKey     = "agent_api_key"
+	SettingAgentWebhookURL = "agent_webhook_url"
+)
+
+type anchorView struct {
+	model.Anchor
+	DaysUntil   *int   `json:"daysUntil,omitempty"`
+	NextDate    string `json:"nextDate,omitempty"`
+	ActualClock string `json:"actualClock,omitempty"`
+}
+
+type dailyBlockView struct {
+	model.DailyBlock
+	ActualMin int `json:"actualMin"`
+}
+
+type weekDayDot struct {
+	Date        string `json:"date"`
+	Weekday     int    `json:"weekday"`
+	DoneCount   int    `json:"doneCount"`
+	TotalCount  int    `json:"totalCount"`
+	ReportedOff bool   `json:"reportedOff"`
+	HasAnchor   bool   `json:"hasAnchor"`
+	AnchorTitle string `json:"anchorTitle,omitempty"`
+}
+
+func computeNextAnchor(a model.Anchor, today time.Time) (*int, string) {
+	if a.Kind != model.AnchorKindEvent {
+		return nil, ""
+	}
+	todayStart := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.Local)
+	if strings.TrimSpace(a.Date) != "" {
+		if d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(a.Date), time.Local); err == nil {
+			diff := int(d.Sub(todayStart).Hours() / 24)
+			return &diff, d.Format("2006-01-02")
+		}
+	}
+	if a.Weekday >= 0 && a.Weekday <= 6 {
+		diff := (a.Weekday - int(todayStart.Weekday()) + 7) % 7
+		next := todayStart.AddDate(0, 0, diff)
+		return &diff, next.Format("2006-01-02")
+	}
+	return nil, ""
+}
+
+func dayWakeAndLastClock(day timeline.DayView) (wake string, last string) {
+	if day.FirstActiveAt != nil && *day.FirstActiveAt > 0 {
+		wake = model.FromMs(*day.FirstActiveAt).Format("15:04")
+	}
+	if day.LastActiveAt != nil && *day.LastActiveAt > 0 {
+		last = model.FromMs(*day.LastActiveAt).Format("15:04")
+	}
+	return wake, last
+}
+
+func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
+	now := time.Now()
+	if strings.TrimSpace(date) == "" {
+		date = model.PhysiologicalDate(now)
+	}
+	todayTime, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	if err != nil {
+		todayTime = now
+		date = model.PhysiologicalDate(todayTime)
+	}
+
+	cfg := assistant.LoadConfig(srv.store)
+	dayView, _ := timeline.LoadDay(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	pv, _ := timeline.LoadPlan(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	wakeClock, lastClock := dayWakeAndLastClock(dayView)
+
+	// Task actual minutes map (for automatic progress bars on DailyBlocks linked to a taskId)
+	taskActualMin := map[string]int{}
+	for _, t := range pv.Tasks {
+		taskActualMin[t.ID] = int(t.TodayMs / 60000)
+	}
+
+	rawAnchors, err := srv.store.ListAnchors()
+	if err != nil {
+		return nil, err
+	}
+	anchors := make([]anchorView, 0, len(rawAnchors))
+	for _, a := range rawAnchors {
+		av := anchorView{Anchor: a}
+		if a.Kind == model.AnchorKindEvent {
+			days, nextDate := computeNextAnchor(a, todayTime)
+			av.DaysUntil = days
+			av.NextDate = nextDate
+		} else {
+			if strings.Contains(a.Title, "起") || strings.Contains(strings.ToLower(a.Title), "wake") {
+				av.ActualClock = wakeClock
+			} else {
+				av.ActualClock = lastClock
+			}
+		}
+		anchors = append(anchors, av)
+	}
+
+	rawBlocks, err := srv.store.ListDailyBlocks(date)
+	if err != nil {
+		return nil, err
+	}
+	blocks := make([]dailyBlockView, 0, len(rawBlocks))
+	for _, b := range rawBlocks {
+		actual := 0
+		if b.TaskID != "" {
+			actual = taskActualMin[b.TaskID]
+		}
+		blocks = append(blocks, dailyBlockView{
+			DailyBlock: b,
+			ActualMin:  actual,
+		})
+	}
+
+	// Build Monday..Sunday week rhythm dots around `date`
+	offsetToMon := (int(todayTime.Weekday()) + 6) % 7
+	mon := todayTime.AddDate(0, 0, -offsetToMon)
+	sun := mon.AddDate(0, 0, 6)
+	weekBlocks, _ := srv.store.ListDailyBlocksRange(mon.Format("2006-01-02"), sun.Format("2006-01-02"))
+	byDate := map[string][]model.DailyBlock{}
+	for _, wb := range weekBlocks {
+		byDate[wb.Date] = append(byDate[wb.Date], wb)
+	}
+	weekDots := make([]weekDayDot, 0, 7)
+	for i := 0; i < 7; i++ {
+		d := mon.AddDate(0, 0, i)
+		ds := d.Format("2006-01-02")
+		dot := weekDayDot{Date: ds, Weekday: int(d.Weekday())}
+		for _, wb := range byDate[ds] {
+			if wb.Status == model.BlockReportedOff {
+				dot.ReportedOff = true
+			} else {
+				dot.TotalCount++
+				if wb.Status == model.BlockDone {
+					dot.DoneCount++
+				}
+			}
+		}
+		for _, a := range rawAnchors {
+			if a.Kind != model.AnchorKindEvent {
+				continue
+			}
+			if a.Date == ds || (a.Date == "" && a.Weekday == int(d.Weekday())) {
+				dot.HasAnchor = true
+				dot.AnchorTitle = a.Title
+				break
+			}
+		}
+		weekDots = append(weekDots, dot)
+	}
+
+	notes, _ := srv.store.ListChangeNotes("", 15)
+	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
+
+	return map[string]any{
+		"date":             date,
+		"wakeClock":        wakeClock,
+		"lastActiveClock":  lastClock,
+		"anchors":          anchors,
+		"dailyBlocks":      blocks,
+		"weekRhythm":       weekDots,
+		"changeNotes":      notes,
+		"pendingProposals": pendingProposals,
+	}, nil
+}
+
+func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
+	date := r.URL.Query().Get("date")
+	snap, err := srv.buildOrbitSnapshot(date)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (srv *Server) handleListAnchors(w http.ResponseWriter, r *http.Request) {
+	anchors, err := srv.store.ListAnchors()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"anchors": anchors})
+}
+
+func (srv *Server) handleUpsertAnchor(w http.ResponseWriter, r *http.Request) {
+	var body model.Anchor
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved, err := srv.store.UpsertAnchor(body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (srv *Server) handleDeleteAnchor(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := srv.store.DeleteAnchor(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "anchor not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (srv *Server) handleAddAnchorScore(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var sc model.AnchorScore
+	if err := decodeJSON(w, r, &sc); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(sc.Score) == "" {
+		writeErr(w, http.StatusBadRequest, "score is required")
+		return
+	}
+	updated, err := srv.store.AppendAnchorScore(id, sc)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "anchor not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (srv *Server) handleUpsertDailyBlock(w http.ResponseWriter, r *http.Request) {
+	var body model.DailyBlock
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved, err := srv.store.UpsertDailyBlock(body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (srv *Server) handlePatchDailyBlock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Date      *string `json:"date"`
+		Slot      *string `json:"slot"`
+		Title     *string `json:"title"`
+		TargetMin *int    `json:"targetMin"`
+		TaskID    *string `json:"taskId"`
+		Status    *string `json:"status"`
+		Note      *string `json:"note"`
+		SortOrder *int    `json:"sortOrder"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := srv.store.UpdateDailyBlock(id, func(b *model.DailyBlock) {
+		if body.Date != nil && strings.TrimSpace(*body.Date) != "" {
+			b.Date = strings.TrimSpace(*body.Date)
+		}
+		if body.Slot != nil && model.ValidSlot(*body.Slot) {
+			b.Slot = *body.Slot
+		}
+		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
+			b.Title = strings.TrimSpace(*body.Title)
+		}
+		if body.TargetMin != nil && *body.TargetMin >= 0 {
+			b.TargetMin = *body.TargetMin
+		}
+		if body.TaskID != nil {
+			b.TaskID = strings.TrimSpace(*body.TaskID)
+		}
+		if body.Status != nil && model.ValidBlockStatus(*body.Status) {
+			b.Status = *body.Status
+		}
+		if body.Note != nil {
+			b.Note = strings.TrimSpace(*body.Note)
+		}
+		if body.SortOrder != nil {
+			b.SortOrder = *body.SortOrder
+		}
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "daily block not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (srv *Server) handleDeleteDailyBlock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := srv.store.DeleteDailyBlock(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "daily block not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (srv *Server) handleCreateChangeNote(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content       string   `json:"content"`
+		AffectedDates []string `json:"affectedDates"`
+		AutoPropose   bool     `json:"autoPropose"`
+		Date          string   `json:"date"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	note, err := srv.store.CreateChangeNote(body.Content, body.AffectedDates)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv.fireAgentWebhook("change_note.created", note)
+
+	resp := map[string]any{"note": note}
+	if body.AutoPropose && srv.assistant != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		if prop, err := srv.assistant.GenerateProposalFromNote(ctx, note, body.Date); err == nil {
+			resp["proposal"] = prop
+		}
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (srv *Server) handleProposeForNote(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	notes, err := srv.store.ListChangeNotes("", 50)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *model.ChangeNote
+	for i := range notes {
+		if notes[i].ID == id {
+			target = &notes[i]
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, http.StatusNotFound, "change note not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	prop, err := srv.assistant.GenerateProposalFromNote(ctx, *target, r.URL.Query().Get("date"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, prop)
+}
+
+func (srv *Server) handleApplyProposal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	applied, err := srv.store.ApplyProposal(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "proposal not found")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, applied)
+}
+
+func (srv *Server) handleRejectProposal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rejected, err := srv.store.RejectProposal(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "proposal not found")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, rejected)
+}
+
+func (srv *Server) fireAgentWebhook(event string, payload any) {
+	hookURL, _ := srv.store.GetSetting(SettingAgentWebhookURL)
+	hookURL = strings.TrimSpace(hookURL)
+	if hookURL == "" {
+		return
+	}
+	go func() {
+		body, _ := json.Marshal(map[string]any{
+			"event":     event,
+			"timestamp": time.Now().UnixMilli(),
+			"data":      payload,
+		})
+		req, err := http.NewRequest(http.MethodPost, hookURL, bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if key := srv.effectiveAgentKey(); key != "" {
+			req.Header.Set("X-Hourglass-Agent-Key", key)
+		}
+		client := &http.Client{Timeout: 6 * time.Second}
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+}
+
+func generateAgentKey() string {
+	var buf [24]byte
+	_, _ = rand.Read(buf[:])
+	return "hg_agent_" + hex.EncodeToString(buf[:])
+}
+
+func (srv *Server) handleGetAgentConfig(w http.ResponseWriter, r *http.Request) {
+	key := srv.effectiveAgentKey()
+	hookURL, _ := srv.store.GetSetting(SettingAgentWebhookURL)
+	masked := ""
+	if len(key) > 12 {
+		masked = key[:10] + "…" + key[len(key)-4:]
+	} else if key != "" {
+		masked = "••••"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": key != "",
+		"maskedKey":  masked,
+		"webhookUrl": strings.TrimSpace(hookURL),
+	})
+}
+
+func (srv *Server) handleRotateAgentConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RotateKey  bool    `json:"rotateKey"`
+		WebhookURL *string `json:"webhookUrl"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	newKey := ""
+	if body.RotateKey {
+		newKey = generateAgentKey()
+		if err := srv.store.SetSetting(SettingAgentAPIKey, newKey); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		srv.agentKey = newKey
+	}
+	if body.WebhookURL != nil {
+		_ = srv.store.SetSetting(SettingAgentWebhookURL, strings.TrimSpace(*body.WebhookURL))
+	}
+	hookURL, _ := srv.store.GetSetting(SettingAgentWebhookURL)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"agentKey":   newKey,
+		"webhookUrl": strings.TrimSpace(hookURL),
+	})
+}

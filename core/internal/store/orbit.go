@@ -1,0 +1,840 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/akslcw/hourglass/internal/model"
+)
+
+// ---- anchors ----
+
+// SeedDefaultAnchors inserts the user's initial 3 baseline anchors once when
+// the database has never been seeded and currently has no anchors.
+func (s *Store) SeedDefaultAnchors() error {
+	if v, ok := s.GetSetting("anchors_seeded_v1"); ok && v == "1" {
+		return nil
+	}
+	var cnt int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM anchors WHERE deleted=0`).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt == 0 {
+		defaults := []model.Anchor{
+			{
+				ID:        "anchor-default-wake",
+				Kind:      model.AnchorKindRhythm,
+				Title:     "起床目标",
+				TimeOfDay: "08:00",
+				Weekday:   -1,
+				Pinned:    true,
+			},
+			{
+				ID:        "anchor-default-mock",
+				Kind:      model.AnchorKindEvent,
+				Title:     "粉笔模考",
+				TimeOfDay: "09:00",
+				Weekday:   0, // Sunday
+				Pinned:    true,
+			},
+			{
+				ID:        "anchor-default-reconcile",
+				Kind:      model.AnchorKindRhythm,
+				Title:     "晚间对账",
+				TimeOfDay: "23:30",
+				Weekday:   -1,
+				Pinned:    true,
+			},
+		}
+		for _, a := range defaults {
+			if _, err := s.UpsertAnchor(a); err != nil {
+				return err
+			}
+		}
+	}
+	return s.SetSetting("anchors_seeded_v1", "1")
+}
+
+// ListAnchors returns all non-deleted anchors ordered by kind (rhythm/event) and time.
+func (s *Store) ListAnchors() ([]model.Anchor, error) {
+	rows, err := s.db.Query(`
+SELECT id, device_id, kind, title, time_of_day, date, weekday, pinned, scores_json, tz_offset_min, updated_at
+FROM anchors
+WHERE deleted=0
+ORDER BY CASE WHEN kind='event' THEN 0 ELSE 1 END, time_of_day ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Anchor{}
+	for rows.Next() {
+		var a model.Anchor
+		var pinned int
+		var scoresJSON string
+		if err := rows.Scan(&a.ID, &a.DeviceID, &a.Kind, &a.Title, &a.TimeOfDay, &a.Date, &a.Weekday, &pinned, &scoresJSON, &a.TZOffsetMin, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		a.Pinned = pinned != 0
+		a.Scores = []model.AnchorScore{}
+		if strings.TrimSpace(scoresJSON) != "" {
+			_ = json.Unmarshal([]byte(scoresJSON), &a.Scores)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// GetAnchor returns a single non-deleted anchor by id.
+func (s *Store) GetAnchor(id string) (model.Anchor, error) {
+	var a model.Anchor
+	var pinned int
+	var scoresJSON string
+	err := s.db.QueryRow(`
+SELECT id, device_id, kind, title, time_of_day, date, weekday, pinned, scores_json, tz_offset_min, updated_at
+FROM anchors WHERE id=? AND deleted=0`, id).Scan(
+		&a.ID, &a.DeviceID, &a.Kind, &a.Title, &a.TimeOfDay, &a.Date, &a.Weekday, &pinned, &scoresJSON, &a.TZOffsetMin, &a.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Anchor{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Anchor{}, err
+	}
+	a.Pinned = pinned != 0
+	a.Scores = []model.AnchorScore{}
+	if strings.TrimSpace(scoresJSON) != "" {
+		_ = json.Unmarshal([]byte(scoresJSON), &a.Scores)
+	}
+	return a, nil
+}
+
+// UpsertAnchor creates or updates an anchor and records it in change_log.
+func (s *Store) UpsertAnchor(a model.Anchor) (model.Anchor, error) {
+	if a.ID == "" {
+		a.ID = model.NewID()
+	}
+	if a.Kind != model.AnchorKindEvent && a.Kind != model.AnchorKindRhythm {
+		a.Kind = model.AnchorKindEvent
+	}
+	a.Title = strings.TrimSpace(a.Title)
+	if a.Title == "" {
+		return model.Anchor{}, errors.New("anchor title is required")
+	}
+	if a.DeviceID == "" {
+		a.DeviceID = s.SelfID
+	}
+	if a.Scores == nil {
+		a.Scores = []model.AnchorScore{}
+	}
+	scoresBytes, _ := json.Marshal(a.Scores)
+	a.TZOffsetMin = model.TZOffsetMin(time.Now())
+	a.UpdatedAt = nowMs()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.Anchor{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+INSERT INTO anchors(id, device_id, kind, title, time_of_day, date, weekday, pinned, scores_json, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,0)
+ON CONFLICT(id) DO UPDATE SET
+  kind=excluded.kind,
+  title=excluded.title,
+  time_of_day=excluded.time_of_day,
+  date=excluded.date,
+  weekday=excluded.weekday,
+  pinned=excluded.pinned,
+  scores_json=excluded.scores_json,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=0`,
+		a.ID, a.DeviceID, a.Kind, a.Title, strings.TrimSpace(a.TimeOfDay), strings.TrimSpace(a.Date),
+		a.Weekday, b2i(a.Pinned), string(scoresBytes), a.TZOffsetMin, a.UpdatedAt,
+	); err != nil {
+		return model.Anchor{}, err
+	}
+	if err := logChange(tx, "anchors", a.ID, s.SelfID); err != nil {
+		return model.Anchor{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Anchor{}, err
+	}
+	return a, nil
+}
+
+// AppendAnchorScore appends (or replaces same-date) score on an anchor.
+func (s *Store) AppendAnchorScore(anchorID string, sc model.AnchorScore) (model.Anchor, error) {
+	a, err := s.GetAnchor(anchorID)
+	if err != nil {
+		return model.Anchor{}, err
+	}
+	if strings.TrimSpace(sc.Date) == "" {
+		sc.Date = model.PhysiologicalDate(time.Now())
+	}
+	if sc.CreatedAt == 0 {
+		sc.CreatedAt = nowMs()
+	}
+	replaced := false
+	for i := range a.Scores {
+		if a.Scores[i].Date == sc.Date {
+			a.Scores[i] = sc
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.Scores = append(a.Scores, sc)
+	}
+	return s.UpsertAnchor(a)
+}
+
+// DeleteAnchor soft-deletes an anchor.
+func (s *Store) DeleteAnchor(id string) error {
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE anchors SET deleted=1, updated_at=? WHERE id=? AND deleted=0`, now, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	if err := logChange(tx, "anchors", id, s.SelfID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---- daily_blocks ----
+
+// ListDailyBlocks returns non-deleted daily blocks for a single date (YYYY-MM-DD).
+func (s *Store) ListDailyBlocks(date string) ([]model.DailyBlock, error) {
+	return s.ListDailyBlocksRange(date, date)
+}
+
+// ListDailyBlocksRange returns non-deleted daily blocks between startDate and endDate inclusive.
+func (s *Store) ListDailyBlocksRange(startDate, endDate string) ([]model.DailyBlock, error) {
+	rows, err := s.db.Query(`
+SELECT id, device_id, date, slot, title, target_min, task_id, status, source, note, sort_order, completed_at, tz_offset_min, updated_at
+FROM daily_blocks
+WHERE deleted=0 AND date >= ? AND date <= ?
+ORDER BY date ASC,
+  CASE slot
+    WHEN 'morning' THEN 0
+    WHEN 'afternoon' THEN 1
+    WHEN 'evening' THEN 2
+    WHEN 'flex' THEN 3
+    WHEN 'habit' THEN 4
+    ELSE 5
+  END,
+  sort_order ASC, id ASC`, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.DailyBlock{}
+	for rows.Next() {
+		var b model.DailyBlock
+		if err := rows.Scan(&b.ID, &b.DeviceID, &b.Date, &b.Slot, &b.Title, &b.TargetMin, &b.TaskID, &b.Status, &b.Source, &b.Note, &b.SortOrder, &b.CompletedAt, &b.TZOffsetMin, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// UpsertDailyBlock creates or updates a daily block and logs it for sync.
+func (s *Store) UpsertDailyBlock(b model.DailyBlock) (model.DailyBlock, error) {
+	if b.ID == "" {
+		b.ID = model.NewID()
+	}
+	b.Date = strings.TrimSpace(b.Date)
+	if b.Date == "" {
+		b.Date = model.PhysiologicalDate(time.Now())
+	}
+	if !model.ValidSlot(b.Slot) {
+		b.Slot = model.SlotMorning
+	}
+	b.Title = strings.TrimSpace(b.Title)
+	if b.Title == "" {
+		return model.DailyBlock{}, errors.New("daily block title is required")
+	}
+	if b.TargetMin < 0 {
+		b.TargetMin = 0
+	}
+	if !model.ValidBlockStatus(b.Status) {
+		b.Status = model.BlockTodo
+	}
+	if b.Status == model.BlockDone && b.CompletedAt == 0 {
+		b.CompletedAt = nowMs()
+	} else if b.Status != model.BlockDone {
+		b.CompletedAt = 0
+	}
+	if strings.TrimSpace(b.Source) == "" {
+		b.Source = "user"
+	}
+	if b.DeviceID == "" {
+		b.DeviceID = s.SelfID
+	}
+	b.TZOffsetMin = model.TZOffsetMin(time.Now())
+	b.UpdatedAt = nowMs()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.DailyBlock{}, err
+	}
+	defer tx.Rollback()
+	if err := upsertDailyBlockTx(tx, s.SelfID, b); err != nil {
+		return model.DailyBlock{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.DailyBlock{}, err
+	}
+	return b, nil
+}
+
+func upsertDailyBlockTx(tx *sql.Tx, selfID string, b model.DailyBlock) error {
+	if _, err := tx.Exec(`
+INSERT INTO daily_blocks(id, device_id, date, slot, title, target_min, task_id, status, source, note, sort_order, completed_at, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
+ON CONFLICT(id) DO UPDATE SET
+  date=excluded.date,
+  slot=excluded.slot,
+  title=excluded.title,
+  target_min=excluded.target_min,
+  task_id=excluded.task_id,
+  status=excluded.status,
+  source=excluded.source,
+  note=excluded.note,
+  sort_order=excluded.sort_order,
+  completed_at=excluded.completed_at,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=0`,
+		b.ID, b.DeviceID, b.Date, b.Slot, b.Title, b.TargetMin, b.TaskID, b.Status, b.Source, b.Note, b.SortOrder, b.CompletedAt, b.TZOffsetMin, b.UpdatedAt,
+	); err != nil {
+		return err
+	}
+	return logChange(tx, "daily_blocks", b.ID, selfID)
+}
+
+// UpdateDailyBlock patches an existing daily block.
+func (s *Store) UpdateDailyBlock(id string, patch func(*model.DailyBlock)) (model.DailyBlock, error) {
+	var b model.DailyBlock
+	err := s.db.QueryRow(`
+SELECT id, device_id, date, slot, title, target_min, task_id, status, source, note, sort_order, completed_at, tz_offset_min, updated_at
+FROM daily_blocks WHERE id=? AND deleted=0`, id).Scan(
+		&b.ID, &b.DeviceID, &b.Date, &b.Slot, &b.Title, &b.TargetMin, &b.TaskID, &b.Status, &b.Source, &b.Note, &b.SortOrder, &b.CompletedAt, &b.TZOffsetMin, &b.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.DailyBlock{}, ErrNotFound
+	}
+	if err != nil {
+		return model.DailyBlock{}, err
+	}
+	patch(&b)
+	return s.UpsertDailyBlock(b)
+}
+
+// DeleteDailyBlock soft-deletes a daily block.
+func (s *Store) DeleteDailyBlock(id string) error {
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE daily_blocks SET deleted=1, updated_at=? WHERE id=? AND deleted=0`, now, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	if err := logChange(tx, "daily_blocks", id, s.SelfID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---- change_notes ----
+
+// CreateChangeNote saves a natural-language user note on the Change Board.
+func (s *Store) CreateChangeNote(content string, affectedDates []string) (model.ChangeNote, error) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return model.ChangeNote{}, errors.New("change note content is required")
+	}
+	if affectedDates == nil {
+		affectedDates = []string{}
+	}
+	datesJSON, _ := json.Marshal(affectedDates)
+	now := nowMs()
+	n := model.ChangeNote{
+		ID:            model.NewID(),
+		Content:       content,
+		AffectedDates: affectedDates,
+		Status:        model.ChangeOpen,
+		CreatedAt:     now,
+		DeviceID:      s.SelfID,
+		TZOffsetMin:   model.TZOffsetMin(time.Now()),
+		UpdatedAt:     now,
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.ChangeNote{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+INSERT INTO change_notes(id, device_id, content, affected_dates_json, status, created_at, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,0)`,
+		n.ID, n.DeviceID, n.Content, string(datesJSON), n.Status, n.CreatedAt, n.TZOffsetMin, n.UpdatedAt,
+	); err != nil {
+		return model.ChangeNote{}, err
+	}
+	if err := logChange(tx, "change_notes", n.ID, s.SelfID); err != nil {
+		return model.ChangeNote{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.ChangeNote{}, err
+	}
+	return n, nil
+}
+
+// ListChangeNotes lists recent non-deleted change notes (optionally filtered by status).
+func (s *Store) ListChangeNotes(status string, limit int) ([]model.ChangeNote, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	query := `
+SELECT id, device_id, content, affected_dates_json, status, created_at, tz_offset_min, updated_at
+FROM change_notes
+WHERE deleted=0`
+	args := []any{}
+	if strings.TrimSpace(status) != "" {
+		query += ` AND status=?`
+		args = append(args, strings.TrimSpace(status))
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.ChangeNote{}
+	for rows.Next() {
+		var n model.ChangeNote
+		var datesJSON string
+		if err := rows.Scan(&n.ID, &n.DeviceID, &n.Content, &datesJSON, &n.Status, &n.CreatedAt, &n.TZOffsetMin, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		n.AffectedDates = []string{}
+		if strings.TrimSpace(datesJSON) != "" {
+			_ = json.Unmarshal([]byte(datesJSON), &n.AffectedDates)
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// UpdateChangeNoteStatus updates a change note's status.
+func (s *Store) UpdateChangeNoteStatus(id, status string) error {
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE change_notes SET status=?, updated_at=? WHERE id=? AND deleted=0`, status, now, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	if err := logChange(tx, "change_notes", id, s.SelfID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---- plan_proposals ----
+
+// CreateProposal stores a pending AI schedule/rebalance proposal without mutating live blocks.
+func (s *Store) CreateProposal(p model.PlanProposal) (model.PlanProposal, error) {
+	if p.ID == "" {
+		p.ID = model.NewID()
+	}
+	p.Summary = strings.TrimSpace(p.Summary)
+	if p.Summary == "" {
+		return model.PlanProposal{}, errors.New("proposal summary is required")
+	}
+	if len(p.Ops) == 0 {
+		return model.PlanProposal{}, errors.New("proposal must include at least one op")
+	}
+	if strings.TrimSpace(p.Author) == "" {
+		p.Author = "builtin"
+	}
+	p.Status = model.ProposalPending
+	now := nowMs()
+	if p.CreatedAt == 0 {
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	if p.DeviceID == "" {
+		p.DeviceID = s.SelfID
+	}
+	p.TZOffsetMin = model.TZOffsetMin(time.Now())
+	opsJSON, _ := json.Marshal(p.Ops)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+INSERT INTO plan_proposals(id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,0,?,?,0)`,
+		p.ID, p.DeviceID, strings.TrimSpace(p.NoteID), p.Author, p.Summary, string(opsJSON), p.Status, p.CreatedAt, p.TZOffsetMin, p.UpdatedAt,
+	); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if err := logChange(tx, "plan_proposals", p.ID, s.SelfID); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if strings.TrimSpace(p.NoteID) != "" {
+		if res, err := tx.Exec(`UPDATE change_notes SET status=?, updated_at=? WHERE id=? AND deleted=0 AND status=?`,
+			model.ChangeProposed, now, strings.TrimSpace(p.NoteID), model.ChangeOpen); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				_ = logChange(tx, "change_notes", strings.TrimSpace(p.NoteID), s.SelfID)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return model.PlanProposal{}, err
+	}
+	return p, nil
+}
+
+// ListProposals returns non-deleted proposals (optionally filtered by status).
+func (s *Store) ListProposals(status string, limit int) ([]model.PlanProposal, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	query := `
+SELECT id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at
+FROM plan_proposals
+WHERE deleted=0`
+	args := []any{}
+	if strings.TrimSpace(status) != "" {
+		query += ` AND status=?`
+		args = append(args, strings.TrimSpace(status))
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.PlanProposal{}
+	for rows.Next() {
+		var p model.PlanProposal
+		var opsJSON string
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.NoteID, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.Ops = []model.ProposalOp{}
+		if strings.TrimSpace(opsJSON) != "" {
+			_ = json.Unmarshal([]byte(opsJSON), &p.Ops)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// GetProposal returns a single proposal by id.
+func (s *Store) GetProposal(id string) (model.PlanProposal, error) {
+	var p model.PlanProposal
+	var opsJSON string
+	err := s.db.QueryRow(`
+SELECT id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at
+FROM plan_proposals WHERE id=? AND deleted=0`, id).Scan(
+		&p.ID, &p.DeviceID, &p.NoteID, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.PlanProposal{}, ErrNotFound
+	}
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	p.Ops = []model.ProposalOp{}
+	if strings.TrimSpace(opsJSON) != "" {
+		_ = json.Unmarshal([]byte(opsJSON), &p.Ops)
+	}
+	return p, nil
+}
+
+// ApplyProposal atomically applies a pending proposal after explicit user approval.
+func (s *Store) ApplyProposal(id string) (model.PlanProposal, error) {
+	p, err := s.GetProposal(id)
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	if p.Status == model.ProposalApplied {
+		return p, nil
+	}
+	if p.Status != model.ProposalPending {
+		return model.PlanProposal{}, fmt.Errorf("proposal is already %s", p.Status)
+	}
+
+	now := nowMs()
+	tz := model.TZOffsetMin(time.Now())
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	defer tx.Rollback()
+
+	for idx, op := range p.Ops {
+		switch op.Op {
+		case model.OpUpsertBlock:
+			bid := strings.TrimSpace(op.BlockID)
+			if bid == "" {
+				bid = model.NewID()
+			}
+			slot := op.Slot
+			if !model.ValidSlot(slot) {
+				slot = model.SlotMorning
+			}
+			st := op.Status
+			if !model.ValidBlockStatus(st) {
+				st = model.BlockTodo
+			}
+			date := strings.TrimSpace(op.Date)
+			if date == "" {
+				date = model.PhysiologicalDate(time.Now())
+			}
+			title := strings.TrimSpace(op.Title)
+			if title == "" {
+				continue
+			}
+			b := model.DailyBlock{
+				ID:          bid,
+				DeviceID:    s.SelfID,
+				Date:        date,
+				Slot:        slot,
+				Title:       title,
+				TargetMin:   op.TargetMin,
+				TaskID:      strings.TrimSpace(op.TaskID),
+				Status:      st,
+				Source:      p.Author,
+				Note:        strings.TrimSpace(op.Note),
+				SortOrder:   idx,
+				TZOffsetMin: tz,
+				UpdatedAt:   now,
+			}
+			if b.Status == model.BlockDone {
+				b.CompletedAt = now
+			}
+			if err := upsertDailyBlockTx(tx, s.SelfID, b); err != nil {
+				return model.PlanProposal{}, err
+			}
+
+		case model.OpMoveBlock:
+			bid := strings.TrimSpace(op.BlockID)
+			if bid == "" {
+				continue
+			}
+			var curDate, curSlot, curStatus, curNote string
+			if err := tx.QueryRow(`SELECT date, slot, status, note FROM daily_blocks WHERE id=? AND deleted=0`, bid).
+				Scan(&curDate, &curSlot, &curStatus, &curNote); err != nil {
+				continue
+			}
+			if strings.TrimSpace(op.Date) != "" {
+				curDate = strings.TrimSpace(op.Date)
+			}
+			if model.ValidSlot(op.Slot) {
+				curSlot = op.Slot
+			}
+			if model.ValidBlockStatus(op.Status) {
+				curStatus = op.Status
+			}
+			if strings.TrimSpace(op.Note) != "" {
+				curNote = strings.TrimSpace(op.Note)
+			}
+			if _, err := tx.Exec(`UPDATE daily_blocks SET date=?, slot=?, status=?, note=?, updated_at=? WHERE id=?`,
+				curDate, curSlot, curStatus, curNote, now, bid); err != nil {
+				return model.PlanProposal{}, err
+			}
+			if err := logChange(tx, "daily_blocks", bid, s.SelfID); err != nil {
+				return model.PlanProposal{}, err
+			}
+
+		case model.OpMarkDayReported:
+			date := strings.TrimSpace(op.Date)
+			if date == "" {
+				continue
+			}
+			title := strings.TrimSpace(op.Title)
+			if title == "" {
+				title = "已报备变动 / 休整"
+			}
+			// Mark existing todo blocks on that day as reported_off, and ensure a visible reported marker block exists.
+			rows, err := tx.Query(`SELECT id FROM daily_blocks WHERE date=? AND deleted=0 AND status='todo'`, date)
+			if err == nil {
+				var ids []string
+				for rows.Next() {
+					var id string
+					if rows.Scan(&id) == nil {
+						ids = append(ids, id)
+					}
+				}
+				rows.Close()
+				for _, bid := range ids {
+					_, _ = tx.Exec(`UPDATE daily_blocks SET status='reported_off', note=?, updated_at=? WHERE id=?`,
+						title, now, bid)
+					_ = logChange(tx, "daily_blocks", bid, s.SelfID)
+				}
+			}
+			marker := model.DailyBlock{
+				ID:          "reported-" + date,
+				DeviceID:    s.SelfID,
+				Date:        date,
+				Slot:        model.SlotFlex,
+				Title:       title,
+				TargetMin:   0,
+				Status:      model.BlockReportedOff,
+				Source:      p.Author,
+				Note:        strings.TrimSpace(op.Note),
+				SortOrder:   0,
+				TZOffsetMin: tz,
+				UpdatedAt:   now,
+			}
+			if err := upsertDailyBlockTx(tx, s.SelfID, marker); err != nil {
+				return model.PlanProposal{}, err
+			}
+
+		case model.OpUpsertAnchor:
+			aid := strings.TrimSpace(op.AnchorID)
+			if aid == "" {
+				aid = model.NewID()
+			}
+			title := strings.TrimSpace(op.Title)
+			if title == "" {
+				continue
+			}
+			kind := op.Kind
+			if kind != model.AnchorKindEvent && kind != model.AnchorKindRhythm {
+				kind = model.AnchorKindEvent
+			}
+			wd := -1
+			if op.Weekday != nil {
+				wd = *op.Weekday
+			}
+			pinned := true
+			if op.Pinned != nil {
+				pinned = *op.Pinned
+			}
+			if _, err := tx.Exec(`
+INSERT INTO anchors(id, device_id, kind, title, time_of_day, date, weekday, pinned, scores_json, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,'[]',?,?,0)
+ON CONFLICT(id) DO UPDATE SET
+  kind=excluded.kind,
+  title=excluded.title,
+  time_of_day=excluded.time_of_day,
+  date=excluded.date,
+  weekday=excluded.weekday,
+  pinned=excluded.pinned,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=0`,
+				aid, s.SelfID, kind, title, strings.TrimSpace(op.TimeOfDay), strings.TrimSpace(op.Date),
+				wd, b2i(pinned), tz, now,
+			); err != nil {
+				return model.PlanProposal{}, err
+			}
+			if err := logChange(tx, "anchors", aid, s.SelfID); err != nil {
+				return model.PlanProposal{}, err
+			}
+
+		case model.OpDeleteBlock:
+			bid := strings.TrimSpace(op.BlockID)
+			if bid == "" {
+				continue
+			}
+			if res, err := tx.Exec(`UPDATE daily_blocks SET deleted=1, updated_at=? WHERE id=? AND deleted=0`, now, bid); err == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					_ = logChange(tx, "daily_blocks", bid, s.SelfID)
+				}
+			}
+		}
+	}
+
+	if _, err := tx.Exec(`UPDATE plan_proposals SET status=?, applied_at=?, updated_at=? WHERE id=?`,
+		model.ProposalApplied, now, now, p.ID); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if err := logChange(tx, "plan_proposals", p.ID, s.SelfID); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if strings.TrimSpace(p.NoteID) != "" {
+		if res, err := tx.Exec(`UPDATE change_notes SET status=?, updated_at=? WHERE id=? AND deleted=0`,
+			model.ChangeApplied, now, strings.TrimSpace(p.NoteID)); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				_ = logChange(tx, "change_notes", strings.TrimSpace(p.NoteID), s.SelfID)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return model.PlanProposal{}, err
+	}
+	p.Status = model.ProposalApplied
+	p.AppliedAt = now
+	p.UpdatedAt = now
+	return p, nil
+}
+
+// RejectProposal marks a pending proposal as rejected without modifying live blocks.
+func (s *Store) RejectProposal(id string) (model.PlanProposal, error) {
+	p, err := s.GetProposal(id)
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.PlanProposal{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE plan_proposals SET status=?, updated_at=? WHERE id=?`,
+		model.ProposalRejected, now, id); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if err := logChange(tx, "plan_proposals", id, s.SelfID); err != nil {
+		return model.PlanProposal{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.PlanProposal{}, err
+	}
+	p.Status = model.ProposalRejected
+	p.UpdatedAt = now
+	return p, nil
+}

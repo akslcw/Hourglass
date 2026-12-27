@@ -40,6 +40,23 @@ var syncTableCols = map[string][]string{
 		"title", "target_daily_min", "match_pattern", "status", "sort_order",
 		"checklist_json", "tz_offset_min", "updated_at", "deleted",
 	},
+	"anchors": {
+		"id", "device_id", "kind", "title", "time_of_day", "date",
+		"weekday", "pinned", "scores_json", "tz_offset_min", "updated_at", "deleted",
+	},
+	"daily_blocks": {
+		"id", "device_id", "date", "slot", "title", "target_min",
+		"task_id", "status", "source", "note", "sort_order", "completed_at",
+		"tz_offset_min", "updated_at", "deleted",
+	},
+	"change_notes": {
+		"id", "device_id", "content", "affected_dates_json", "status",
+		"created_at", "tz_offset_min", "updated_at", "deleted",
+	},
+	"plan_proposals": {
+		"id", "device_id", "note_id", "author", "summary", "ops_json",
+		"status", "created_at", "applied_at", "tz_offset_min", "updated_at", "deleted",
+	},
 }
 
 func asString(v any) string {
@@ -299,6 +316,178 @@ ON CONFLICT(id) DO UPDATE SET
 			statusVal,
 			asInt64(ch.Row["sort_order"]),
 			chkJSON,
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
+		)
+	case "anchors":
+		kind := asString(ch.Row["kind"])
+		if kind == "" {
+			kind = "event"
+		}
+		wd := int64(-1)
+		if v, ok := ch.Row["weekday"]; ok {
+			wd = asInt64(v)
+		}
+		pinned := int64(1)
+		if v, ok := ch.Row["pinned"]; ok {
+			pinned = asInt64(v)
+		}
+		scoresJSON := asString(ch.Row["scores_json"])
+		if scoresJSON == "" {
+			scoresJSON = "[]"
+		}
+		_, err = tx.Exec(`
+INSERT INTO anchors(
+  id, device_id, kind, title, time_of_day, date, weekday, pinned, scores_json,
+  tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  device_id=excluded.device_id,
+  kind=excluded.kind,
+  title=excluded.title,
+  time_of_day=excluded.time_of_day,
+  date=excluded.date,
+  weekday=excluded.weekday,
+  pinned=excluded.pinned,
+  scores_json=excluded.scores_json,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["device_id"]),
+			kind,
+			asString(ch.Row["title"]),
+			asString(ch.Row["time_of_day"]),
+			asString(ch.Row["date"]),
+			wd,
+			pinned,
+			scoresJSON,
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
+		)
+	case "daily_blocks":
+		slot := asString(ch.Row["slot"])
+		if slot == "" {
+			slot = "morning"
+		}
+		statusVal := asString(ch.Row["status"])
+		if statusVal == "" {
+			statusVal = "todo"
+		}
+		sourceVal := asString(ch.Row["source"])
+		if sourceVal == "" {
+			sourceVal = "auto"
+		}
+		_, err = tx.Exec(`
+INSERT INTO daily_blocks(
+  id, device_id, date, slot, title, target_min, task_id, status, source, note,
+  sort_order, completed_at, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  device_id=excluded.device_id,
+  date=excluded.date,
+  slot=excluded.slot,
+  title=excluded.title,
+  target_min=excluded.target_min,
+  task_id=excluded.task_id,
+  status=excluded.status,
+  source=excluded.source,
+  note=excluded.note,
+  sort_order=excluded.sort_order,
+  completed_at=excluded.completed_at,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["device_id"]),
+			asString(ch.Row["date"]),
+			slot,
+			asString(ch.Row["title"]),
+			asInt64(ch.Row["target_min"]),
+			asString(ch.Row["task_id"]),
+			statusVal,
+			sourceVal,
+			asString(ch.Row["note"]),
+			asInt64(ch.Row["sort_order"]),
+			asInt64(ch.Row["completed_at"]),
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
+		)
+	case "change_notes":
+		datesJSON := asString(ch.Row["affected_dates_json"])
+		if datesJSON == "" {
+			datesJSON = "[]"
+		}
+		statusVal := asString(ch.Row["status"])
+		if statusVal == "" {
+			statusVal = "open"
+		}
+		_, err = tx.Exec(`
+INSERT INTO change_notes(
+  id, device_id, content, affected_dates_json, status, created_at,
+  tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  device_id=excluded.device_id,
+  content=excluded.content,
+  affected_dates_json=excluded.affected_dates_json,
+  status=excluded.status,
+  created_at=excluded.created_at,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["device_id"]),
+			asString(ch.Row["content"]),
+			datesJSON,
+			statusVal,
+			asInt64(ch.Row["created_at"]),
+			asInt64(ch.Row["tz_offset_min"]),
+			incomingUpdatedAt,
+			asInt64(ch.Row["deleted"]),
+		)
+	case "plan_proposals":
+		opsJSON := asString(ch.Row["ops_json"])
+		if opsJSON == "" {
+			opsJSON = "[]"
+		}
+		statusVal := asString(ch.Row["status"])
+		if statusVal == "" {
+			statusVal = "pending"
+		}
+		author := asString(ch.Row["author"])
+		if author == "" {
+			author = "builtin"
+		}
+		_, err = tx.Exec(`
+INSERT INTO plan_proposals(
+  id, device_id, note_id, author, summary, ops_json, status,
+  created_at, applied_at, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  device_id=excluded.device_id,
+  note_id=excluded.note_id,
+  author=excluded.author,
+  summary=excluded.summary,
+  ops_json=excluded.ops_json,
+  status=excluded.status,
+  created_at=excluded.created_at,
+  applied_at=excluded.applied_at,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=excluded.deleted`,
+			id,
+			asString(ch.Row["device_id"]),
+			asString(ch.Row["note_id"]),
+			author,
+			asString(ch.Row["summary"]),
+			opsJSON,
+			statusVal,
+			asInt64(ch.Row["created_at"]),
+			asInt64(ch.Row["applied_at"]),
 			asInt64(ch.Row["tz_offset_min"]),
 			incomingUpdatedAt,
 			asInt64(ch.Row["deleted"]),

@@ -78,7 +78,7 @@ func (srv *Server) allowRequest(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	return strings.HasPrefix(p, "/sync/v1/") || p == "/api/ping"
+	return strings.HasPrefix(p, "/sync/v1/") || strings.HasPrefix(p, "/agent/v1/") || p == "/api/ping"
 }
 
 func listenPortFromRequest(r *http.Request) int {
