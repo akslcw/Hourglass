@@ -726,6 +726,46 @@ object SyncClient {
     }
   }
 
+  suspend fun clearGoals(
+    context: Context,
+    includeEventAnchors: Boolean = true,
+    includeTodos: Boolean = false,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing()
+      ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/goals/clear").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      }
+      try {
+        val payload = JSONObject()
+          .put("includeEventAnchors", includeEventAnchors)
+          .put("includeTodos", includeTodos)
+          .toString()
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val obj = runCatching { JSONObject(respText) }.getOrNull()
+        if (code !in 200..299) {
+          return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "请求失败（HTTP $code）"))
+        }
+        Result.success("已清空当前目标（作息节点与时间记录已保留）")
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
   suspend fun saveGuardrails(
     context: Context,
     driftLimitMin: Int,

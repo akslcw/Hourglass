@@ -491,9 +491,12 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
         <template v-else>
           <strong>今天还没有排推进格</strong>
           <p class="muted">从当前阶段计划切出今天的 3–4 个弹性推进格，确认后再开始。</p>
-          <div style="margin-top: 8px; display: flex; gap: 8px">
+          <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap">
             <button type="button" class="btn btn-primary btn-sm" :disabled="planDayBusy" @click="triggerPlanDay">
               {{ planDayBusy ? '生成中…' : '帮我排今天' }}
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" @click="router.push('/goals')">
+              去定一个目标
             </button>
             <button type="button" class="btn btn-soft btn-sm" @click="sayBarRef?.focusWith('', 'change')">
               自己说一句

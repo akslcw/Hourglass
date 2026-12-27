@@ -143,6 +143,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/say", srv.handleSay)
 	m.HandleFunc("PUT /api/guardrails", srv.handlePutGuardrails)
 	m.HandleFunc("POST /api/goals/generate", srv.handleGenerateGoalBlueprint)
+	m.HandleFunc("POST /api/goals/clear", srv.handleClearGoals)
 	m.HandleFunc("POST /api/classify/ai", srv.handleClassifyAI)
 	m.HandleFunc("GET /api/agent/config", srv.handleGetAgentConfig)
 	m.HandleFunc("POST /api/agent/config", srv.handleRotateAgentConfig)
@@ -180,6 +181,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /sync/v1/say", srv.withSyncBearer(srv.handleSay))
 	m.HandleFunc("PUT /sync/v1/guardrails", srv.withSyncBearer(srv.handlePutGuardrails))
 	m.HandleFunc("POST /sync/v1/goals/generate", srv.withSyncBearer(srv.handleGenerateGoalBlueprint))
+	m.HandleFunc("POST /sync/v1/goals/clear", srv.withSyncBearer(srv.handleClearGoals))
 	m.HandleFunc("POST /sync/v1/classify/ai", srv.withSyncBearer(srv.handleClassifyAI))
 
 	// External AI Agent REST API + Built-in Streamable HTTP MCP Endpoint

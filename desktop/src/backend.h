@@ -158,6 +158,7 @@ public:
     Q_INVOKABLE void clearSayReply();
     Q_INVOKABLE void planDay();
     Q_INVOKABLE void generateGoalBlueprint(const QString &text, bool immediate);
+    Q_INVOKABLE void clearGoals(bool includeEventAnchors = true, bool includeTodos = false);
     Q_INVOKABLE void saveGuardrails(int driftLimitMin, const QString &bedtime, const QString &proposalOwner);
     Q_INVOKABLE void classifyOtherApps();
     Q_INVOKABLE void triageBlock(const QString &blockId, const QString &action);

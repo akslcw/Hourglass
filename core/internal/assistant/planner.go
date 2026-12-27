@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,6 +12,9 @@ import (
 	"github.com/akslcw/hourglass/internal/model"
 	"github.com/akslcw/hourglass/internal/timeline"
 )
+
+// ErrNoGoalsOrTodos is returned when generating a daily draft with no active plan tasks and no uncompleted todos.
+var ErrNoGoalsOrTodos = errors.New("还没有设定目标或待办，请先到「目标」页用一句话定目标")
 
 // GenerateProposalFromNote reads the user's real context (anchors, stage plan,
 // upcoming daily blocks, and today's actual activity) and produces a pending
@@ -60,7 +64,7 @@ func (svc *Service) generateProposalWithAI(
 	b.WriteString("你是用户的个人节奏与日程调度员（Hourglass 内置助手）。\n")
 	b.WriteString("用户刚刚在「变动板」写了一句自然语言，请你结合他的真实状态，给出一份清晰、克制、可执行的日程草案。\n\n")
 	b.WriteString("【硬规则】\n")
-	b.WriteString("1. 所有带 pinned=true 的硬锚点（例如周日09:00粉笔模考）绝对不能被删除或挪走。\n")
+	b.WriteString("1. 所有带 pinned=true 的硬锚点（例如周测/阶段验收）绝对不能被删除或挪走。\n")
 	b.WriteString("2. 不要按小时死排，只用 5 个弹性时段槽：morning（上午）、afternoon（下午）、evening（晚间）、flex（弹性换脑）、habit（每日小格20-30分）。\n")
 	b.WriteString("3. 如果用户报备某天跨年/外出/有事/状态差，用 mark_day_reported 标记该日为报备变动日，并把重要主线提前匀到前几天或顺延到后面，不要把单日塞爆。\n")
 	b.WriteString("4. 只输出一个合法 JSON 对象，不要包含 Markdown 代码块之外的多余解释：\n")
@@ -295,19 +299,33 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 		})
 	}
 	if len(ops) == 0 {
-		for i, sl := range allowedSlots {
-			if i >= 3 {
+		todos, _ := svc.store.ListUnscheduledTodos()
+		for _, td := range todos {
+			if td.Status == model.BlockDone || strings.TrimSpace(td.Title) == "" {
+				continue
+			}
+			if len(ops) >= len(allowedSlots) {
 				break
 			}
 			ops = append(ops, model.ProposalOp{
-				Op:        model.OpUpsertBlock,
-				Date:      targetDate,
-				Slot:      sl,
-				Title:     fmt.Sprintf("核心主线推进（第 %d 格）", i+1),
-				TargetMin: 45,
-				Status:    model.BlockTodo,
+				Op:      model.OpMoveBlock,
+				BlockID: td.ID,
+				Date:    targetDate,
+				Slot:    allowedSlots[len(ops)],
+				Title:   td.Title,
+				Status:  model.BlockTodo,
+				Note:    "从待办池排入",
 			})
 		}
+		if len(ops) == 0 {
+			return model.PlanProposal{}, ErrNoGoalsOrTodos
+		}
+		summary := fmt.Sprintf("已从待办池为你排入%s（%s %s）的 %d 项待办，确认后生效。", dayHint, targetDate, weekdayCN(targetDate), len(ops))
+		return svc.store.CreateProposal(model.PlanProposal{
+			Author:  author,
+			Summary: summary,
+			Ops:     ops,
+		})
 	}
 
 	planLabel := "当前阶段计划"
@@ -325,6 +343,11 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 // GenerateGoalBlueprintProposal turns a user's one-sentence goal description into a pending
 // PlanProposal containing a complete StagePlan blueprint (upsert_blueprint) + anchors + next-day blocks.
 func (svc *Service) GenerateGoalBlueprintProposal(ctx context.Context, goalText string, today string) (model.PlanProposal, error) {
+	return svc.GenerateGoalBlueprintProposalForNote(ctx, goalText, today, "")
+}
+
+// GenerateGoalBlueprintProposalForNote is like GenerateGoalBlueprintProposal and links the resulting proposal to noteID.
+func (svc *Service) GenerateGoalBlueprintProposalForNote(ctx context.Context, goalText string, today string, noteID string) (model.PlanProposal, error) {
 	goalText = strings.TrimSpace(goalText)
 	if goalText == "" {
 		return model.PlanProposal{}, fmt.Errorf("goal text is required")
@@ -364,7 +387,7 @@ func (svc *Service) GenerateGoalBlueprintProposal(ctx context.Context, goalText 
     ]
   },
   "anchors": [
-    {"kind":"event","title":"如粉笔模考","timeOfDay":"09:00","date":"","weekday":0,"pinned":true}
+    {"kind":"event","title":"如阶段验收","timeOfDay":"09:00","date":"","weekday":0,"pinned":true}
   ],
   "blocks": [
     {"date":"%s","slot":"morning|afternoon|evening|flex|habit","title":"具体推进格标题","targetMin":60,"note":"简短提示"}
@@ -442,6 +465,7 @@ func (svc *Service) GenerateGoalBlueprintProposal(ctx context.Context, goalText 
 						sum = fmt.Sprintf("已按你的目标生成「%s」阶段蓝图（%d 个模块）及 %s 推进格草案。", parsed.Blueprint.Title, len(parsed.Blueprint.Tasks), targetDate)
 					}
 					return svc.store.CreateProposal(model.PlanProposal{
+						NoteID:  noteID,
 						Author:  "builtin",
 						Summary: sum,
 						Ops:     ops,
@@ -466,6 +490,7 @@ func (svc *Service) GenerateGoalBlueprintProposal(ctx context.Context, goalText 
 		},
 	}
 	return svc.store.CreateProposal(model.PlanProposal{
+		NoteID:  noteID,
 		Author:  "builtin",
 		Summary: fmt.Sprintf("已按你的目标生成基础阶段蓝图「%s」与 %s 推进格草案（确认后生效）。", bp.Title, targetDate),
 		Ops: []model.ProposalOp{

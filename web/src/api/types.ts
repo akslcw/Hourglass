@@ -496,5 +496,6 @@ export interface Api {
   deleteAnchor(id: string): Promise<void>
   addAnchorScore(id: string, input: { date?: string; score: string; detail?: string }): Promise<AnchorView>
   generateGoalBlueprint(input: { text: string; immediate: boolean; date?: string }): Promise<{ message?: string; proposal?: PlanProposal; note?: ChangeNote }>
+  clearGoals(input?: { includeEventAnchors?: boolean; includeTodos?: boolean }): Promise<{ ok: boolean; cleared: Record<string, number> }>
   classifyAI(): Promise<{ classified: { app: string; label: string; category: string; updatedSpans: number }[]; totalUpdatedSpans: number; usedAi: boolean }>
 }

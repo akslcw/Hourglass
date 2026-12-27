@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/akslcw/hourglass/internal/assistant"
 	"github.com/akslcw/hourglass/internal/model"
@@ -42,11 +43,23 @@ func newTestOrbitServer(t *testing.T) (*Server, *store.Store) {
 func TestOrbitAgentProposalAndMCPFlow(t *testing.T) {
 	srv, st := newTestOrbitServer(t)
 
-	// 1. Default 3 anchors seeded
+	// 1. Default 2 neutral rhythm anchors seeded (no hardcoded exam anchor)
 	anchors, err := st.ListAnchors()
-	if err != nil || len(anchors) != 3 {
-		t.Fatalf("expected 3 default anchors, got %d (err=%v)", len(anchors), err)
+	if err != nil || len(anchors) != 2 {
+		t.Fatalf("expected 2 default rhythm anchors, got %d (err=%v)", len(anchors), err)
 	}
+	mockAnchor, err := st.UpsertAnchor(model.Anchor{
+		ID:        "anchor-test-mock",
+		Kind:      model.AnchorKindEvent,
+		Title:     "粉笔模考",
+		TimeOfDay: "09:00",
+		Weekday:   0,
+		Pinned:    true,
+	})
+	if err != nil {
+		t.Fatalf("seed test event anchor: %v", err)
+	}
+	_ = mockAnchor
 
 	// 2. Unauthorized agent request rejected
 	reqUnauth := httptest.NewRequest(http.MethodGet, "/agent/v1/context?date=2026-12-27&days=3", nil)
@@ -187,8 +200,277 @@ func TestOrbitAgentProposalAndMCPFlow(t *testing.T) {
 	if len(peerBlocks) != 1 || peerBlocks[0].Title != "资料分析 4篇限时32分钟" {
 		t.Fatalf("peer missing synced daily block: %+v", peerBlocks)
 	}
-	peerMock, err := peer.GetAnchor("anchor-default-mock")
+	peerMock, err := peer.GetAnchor("anchor-test-mock")
 	if err != nil || len(peerMock.Scores) != 1 || peerMock.Scores[0].Score != "71.5" {
 		t.Fatalf("peer missing synced anchor score: %+v err=%v", peerMock, err)
+	}
+}
+
+func newLocalTestOrbitServer(t *testing.T) (*Server, *store.Store) {
+	t.Helper()
+	st, err := store.OpenFile(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if _, err := st.EnsureSelfDevice("test-host", "linux"); err != nil {
+		t.Fatalf("ensure device: %v", err)
+	}
+	if err := st.SeedDefaultAnchors(); err != nil {
+		t.Fatalf("seed anchors: %v", err)
+	}
+	tr, err := tracker.New(st, "linux")
+	if err != nil {
+		t.Fatalf("new tracker: %v", err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	asst := assistant.New(st, tr.OpenSpan)
+	srv := New(st, tr, asst)
+	return srv, st
+}
+
+func TestClearAllGoalsAndSyncTombstones(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+
+	// Populate old goal artifacts + a todo + an event anchor + historical activity span
+	plan, err := st.UpsertActiveStagePlan("旧目标", "红线")
+	if err != nil {
+		t.Fatalf("UpsertActiveStagePlan: %v", err)
+	}
+	_, err = st.CreatePlanTask(model.PlanTask{
+		PlanID:         plan.ID,
+		Code:           "T1",
+		Title:          "旧任务",
+		TargetDailyMin: 60,
+	})
+	if err != nil {
+		t.Fatalf("CreatePlanTask: %v", err)
+	}
+	today := model.PhysiologicalDate(time.Now())
+	_, _ = st.UpsertDailyBlock(model.DailyBlock{
+		ID:        "blk-sched-1",
+		Date:      today,
+		Slot:      model.SlotMorning,
+		Title:     "旧推进格",
+		TargetMin: 60,
+		Status:    model.BlockTodo,
+	})
+	todoBlk, err := st.UpsertDailyBlock(model.DailyBlock{
+		ID:     "blk-todo-1",
+		Date:   "",
+		Slot:   model.SlotTodo,
+		Title:  "保留待办",
+		Status: model.BlockTodo,
+	})
+	if err != nil {
+		t.Fatalf("Create todo: %v", err)
+	}
+	_, _ = st.UpsertAnchor(model.Anchor{
+		ID:        "anchor-old-event",
+		Kind:      model.AnchorKindEvent,
+		Title:     "旧模考",
+		TimeOfDay: "09:00",
+		Weekday:   0,
+		Pinned:    true,
+	})
+	_, _ = st.CreateChangeNote("旧变动", []string{today})
+	_, _ = st.CreateProposal(model.PlanProposal{
+		Author:  "builtin",
+		Summary: "旧草案",
+		Ops:     []model.ProposalOp{{Op: model.OpUpsertBlock, Date: today, Slot: model.SlotMorning, Title: "旧"}},
+	})
+	_ = st.SetSetting("auto_draft_v2_"+today, "1")
+
+	nowMs := time.Now().UnixMilli()
+	sp := model.Span{
+		ID:        "span-keep-1",
+		DeviceID:  st.SelfID,
+		App:       "code",
+		Category:  model.CatWork,
+		StartedAt: nowMs - 600000,
+		EndedAt:   nowMs,
+	}
+	if err := st.InsertSpan(&sp); err != nil {
+		t.Fatalf("InsertSpan: %v", err)
+	}
+
+	// Sync initial state to peer
+	peer, err := store.OpenFile(filepath.Join(t.TempDir(), "peer.db"))
+	if err != nil {
+		t.Fatalf("open peer: %v", err)
+	}
+	defer peer.Close()
+	_, _ = peer.EnsureSelfDevice("peer-dev", "android")
+
+	ch1, cursor, _, err := st.PullSyncChanges("peer-dev", 0, 500)
+	if err != nil {
+		t.Fatalf("pull1: %v", err)
+	}
+	for _, ch := range ch1 {
+		if _, err := peer.ApplySyncChange("test-host", ch); err != nil {
+			t.Fatalf("apply1 %s: %v", ch.Table, err)
+		}
+	}
+
+	// Call POST /api/goals/clear
+	reqClear := httptest.NewRequest(http.MethodPost, "/api/goals/clear", bytes.NewBufferString(`{"includeEventAnchors":true,"includeTodos":false}`))
+	recClear := httptest.NewRecorder()
+	srv.ServeHTTP(recClear, reqClear)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("clear goals failed: %d %s", recClear.Code, recClear.Body.String())
+	}
+
+	// Local assertions
+	if p, _, _ := st.ListActivePlanTasks(); p != nil {
+		t.Fatalf("expected nil stage plan after clear, got %+v", p)
+	}
+	if blks, _ := st.ListDailyBlocks(today); len(blks) != 0 {
+		t.Fatalf("expected 0 scheduled blocks after clear, got %+v", blks)
+	}
+	if todos, _ := st.ListUnscheduledTodos(); len(todos) != 1 || todos[0].ID != todoBlk.ID {
+		t.Fatalf("expected unscheduled todo preserved, got %+v", todos)
+	}
+	if props, _ := st.ListProposals("", 20); len(props) != 0 {
+		t.Fatalf("expected 0 proposals after clear, got %+v", props)
+	}
+	if notes, _ := st.ListChangeNotes("", 20); len(notes) != 0 {
+		t.Fatalf("expected 0 change notes after clear, got %+v", notes)
+	}
+	anchors, _ := st.ListAnchors()
+	if len(anchors) != 2 {
+		t.Fatalf("expected 2 rhythm anchors preserved, got %+v", anchors)
+	}
+	for _, a := range anchors {
+		if a.Kind != model.AnchorKindRhythm {
+			t.Fatalf("unexpected non-rhythm anchor left: %+v", a)
+		}
+	}
+	if _, ok := st.GetSetting("auto_draft_v2_" + today); ok {
+		t.Fatalf("expected auto_draft setting deleted")
+	}
+
+	// Activity span must be untouched
+	spans, err := st.SpansInRange(nowMs-700000, nowMs+1000)
+	if err != nil || len(spans) != 1 {
+		t.Fatalf("expected activity span untouched, got %d err=%v", len(spans), err)
+	}
+
+	// Sync tombstones to peer and verify peer has 0 old goal items (no resurrection!)
+	ch2, _, _, err := st.PullSyncChanges("peer-dev", cursor, 500)
+	if err != nil {
+		t.Fatalf("pull2: %v", err)
+	}
+	for _, ch := range ch2 {
+		if _, err := peer.ApplySyncChange("test-host", ch); err != nil {
+			t.Fatalf("apply2 %s: %v", ch.Table, err)
+		}
+	}
+	if p, _, _ := peer.ListActivePlanTasks(); p != nil {
+		t.Fatalf("peer still has stage plan after tombstone sync: %+v", p)
+	}
+	if blks, _ := peer.ListDailyBlocks(today); len(blks) != 0 {
+		t.Fatalf("peer still has scheduled blocks after tombstone sync: %+v", blks)
+	}
+	if peerAnchors, _ := peer.ListAnchors(); len(peerAnchors) != 2 {
+		t.Fatalf("peer expected 2 rhythm anchors after tombstone sync, got %+v", peerAnchors)
+	}
+}
+
+func TestBlueprintReplaceAndEmptyPlanDay(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+	today := model.PhysiologicalDate(time.Now())
+
+	// 1. Empty goals and empty todos -> POST /api/orbit/plan-day returns 400
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/orbit/plan-day", bytes.NewBufferString(`{"date":"`+today+`"}`))
+	recEmpty := httptest.NewRecorder()
+	srv.ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty plan-day, got %d %s", recEmpty.Code, recEmpty.Body.String())
+	}
+
+	// 2. With an unscheduled todo -> schedules that todo instead of fabricating fake blocks
+	td, err := st.UpsertDailyBlock(model.DailyBlock{
+		ID:     "todo-real-1",
+		Date:   "",
+		Slot:   model.SlotTodo,
+		Title:  "整理开题报告提纲",
+		Status: model.BlockTodo,
+	})
+	if err != nil {
+		t.Fatalf("create todo: %v", err)
+	}
+	reqTodo := httptest.NewRequest(http.MethodPost, "/api/orbit/plan-day", bytes.NewBufferString(`{"date":"`+today+`"}`))
+	recTodo := httptest.NewRecorder()
+	srv.ServeHTTP(recTodo, reqTodo)
+	if recTodo.Code != http.StatusOK {
+		t.Fatalf("expected 200 for todo plan-day, got %d %s", recTodo.Code, recTodo.Body.String())
+	}
+	var todoProp model.PlanProposal
+	if err := json.Unmarshal(recTodo.Body.Bytes(), &todoProp); err != nil {
+		t.Fatalf("unmarshal todoProp: %v", err)
+	}
+	if len(todoProp.Ops) != 1 || todoProp.Ops[0].Op != model.OpMoveBlock || todoProp.Ops[0].BlockID != td.ID {
+		t.Fatalf("expected move_block op for todo %s, got %+v", td.ID, todoProp.Ops)
+	}
+
+	// 3. ApplyPolicy OpUpsertBlueprint replaces old plans, old tasks, and old uncompleted scheduled blocks
+	//    while preserving done blocks and unscheduled todos.
+	oldPlan1, _ := st.UpsertActiveStagePlan("旧计划1", "")
+	_, _ = st.CreatePlanTask(model.PlanTask{PlanID: oldPlan1.ID, Code: "T1", Title: "旧任务1", TargetDailyMin: 30})
+	_, _ = st.UpsertDailyBlock(model.DailyBlock{ID: "blk-done-keep", Date: today, Slot: model.SlotMorning, Title: "已完成格", Status: model.BlockDone})
+	_, _ = st.UpsertDailyBlock(model.DailyBlock{ID: "blk-old-todo", Date: today, Slot: model.SlotAfternoon, Title: "旧未完成格", Status: model.BlockTodo})
+	staleProp, _ := st.CreateProposal(model.PlanProposal{Author: "builtin", Summary: "旧待确认草案", Ops: []model.ProposalOp{{Op: model.OpUpsertBlock, Date: today, Slot: model.SlotEvening, Title: "过期"}}})
+
+	newProp, err := st.CreateProposal(model.PlanProposal{
+		Author:  "builtin",
+		Summary: "切换新蓝图",
+		Ops: []model.ProposalOp{
+			{
+				Op:    model.OpUpsertBlueprint,
+				Title: "新蓝图",
+				Blueprint: &model.BlueprintSpec{
+					Title:     "新蓝图",
+					Guardrail: "新红线",
+					Tasks: []model.BlueprintTaskSpec{
+						{Code: "N1", GroupName: "主线", Title: "新核心任务", TargetDailyMin: 60},
+					},
+				},
+			},
+			{Op: model.OpUpsertBlock, Date: today, Slot: model.SlotMorning, Title: "新推进格", TargetMin: 60},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal blueprint: %v", err)
+	}
+	if _, err := st.ApplyProposal(newProp.ID); err != nil {
+		t.Fatalf("ApplyProposal blueprint: %v", err)
+	}
+
+	activePlan, _, _ := st.ListActivePlanTasks()
+	if activePlan == nil || activePlan.Title != "新蓝图" {
+		t.Fatalf("expected active plan 新蓝图, got %+v", activePlan)
+	}
+	blks, _ := st.ListDailyBlocks(today)
+	hasDone, hasOldTodo, hasNew := false, false, false
+	for _, b := range blks {
+		switch b.ID {
+		case "blk-done-keep":
+			hasDone = true
+		case "blk-old-todo":
+			hasOldTodo = true
+		}
+		if b.Title == "新推进格" {
+			hasNew = true
+		}
+	}
+	if !hasDone || hasOldTodo || !hasNew {
+		t.Fatalf("unexpected blocks after blueprint replace: hasDone=%v hasOldTodo=%v hasNew=%v blocks=%+v", hasDone, hasOldTodo, hasNew, blks)
+	}
+	if todos, _ := st.ListUnscheduledTodos(); len(todos) != 1 || todos[0].ID != td.ID {
+		t.Fatalf("expected unscheduled todo preserved after blueprint replace, got %+v", todos)
+	}
+	oldCheck, _ := st.GetProposal(staleProp.ID)
+	if oldCheck.Status != model.ProposalRejected {
+		t.Fatalf("expected stale pending proposal rejected, got %s", oldCheck.Status)
 	}
 }

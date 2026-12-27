@@ -34,14 +34,6 @@ func (s *Store) SeedDefaultAnchors() error {
 				Pinned:    true,
 			},
 			{
-				ID:        "anchor-default-mock",
-				Kind:      model.AnchorKindEvent,
-				Title:     "粉笔模考",
-				TimeOfDay: "09:00",
-				Weekday:   0, // Sunday
-				Pinned:    true,
-			},
-			{
 				ID:        "anchor-default-reconcile",
 				Kind:      model.AnchorKindRhythm,
 				Title:     "晚间对账",
@@ -834,23 +826,49 @@ ON CONFLICT(id) DO UPDATE SET
 			if err := logChange(tx, "stage_plans", planID, s.SelfID); err != nil {
 				return model.PlanProposal{}, err
 			}
-			if len(op.Blueprint.Tasks) > 0 {
-				// Soft-delete existing active tasks under this plan
-				rows, err := tx.Query(`SELECT id FROM plan_tasks WHERE plan_id=? AND deleted=0`, planID)
-				if err == nil {
-					var oldIDs []string
-					for rows.Next() {
-						var oid string
-						if rows.Scan(&oid) == nil {
-							oldIDs = append(oldIDs, oid)
-						}
+			// Soft-delete any other active stage_plans
+			if err := tombstoneRowsTx(tx, s.SelfID, "stage_plans", `deleted=0 AND id<>?`, now, planID); err != nil {
+				return model.PlanProposal{}, err
+			}
+			// Soft-delete all existing active plan_tasks (prevents orphaned tasks from other plans)
+			if err := tombstoneRowsTx(tx, s.SelfID, "plan_tasks", `deleted=0`, now); err != nil {
+				return model.PlanProposal{}, err
+			}
+			// Soft-delete uncompleted scheduled daily_blocks from today onward (preserve done history & unscheduled todos)
+			todayStr := model.PhysiologicalDate(time.Now())
+			if err := tombstoneRowsTx(tx, s.SelfID, "daily_blocks", `deleted=0 AND slot<>'todo' AND status<>'done' AND date>=?`, now, todayStr); err != nil {
+				return model.PlanProposal{}, err
+			}
+			// Reject any other pending proposals so stale drafts don't linger
+			{
+				rows, err := tx.Query(`SELECT id FROM plan_proposals WHERE deleted=0 AND status=? AND id<>?`, model.ProposalPending, p.ID)
+				if err != nil {
+					return model.PlanProposal{}, err
+				}
+				var oldPropIDs []string
+				for rows.Next() {
+					var oid string
+					if err := rows.Scan(&oid); err != nil {
+						rows.Close()
+						return model.PlanProposal{}, err
 					}
-					rows.Close()
-					for _, oid := range oldIDs {
-						_, _ = tx.Exec(`UPDATE plan_tasks SET deleted=1, updated_at=? WHERE id=?`, now, oid)
-						_ = logChange(tx, "plan_tasks", oid, s.SelfID)
+					oldPropIDs = append(oldPropIDs, oid)
+				}
+				rows.Close()
+				for _, oid := range oldPropIDs {
+					if _, err := tx.Exec(`UPDATE plan_proposals SET status=?, updated_at=? WHERE id=?`, model.ProposalRejected, now, oid); err != nil {
+						return model.PlanProposal{}, err
+					}
+					if err := logChange(tx, "plan_proposals", oid, s.SelfID); err != nil {
+						return model.PlanProposal{}, err
 					}
 				}
+			}
+			// Reset auto_draft_* flags so the new blueprint gets fresh drafts
+			if _, err := tx.Exec(`DELETE FROM settings WHERE key LIKE 'auto_draft_%'`); err != nil {
+				return model.PlanProposal{}, err
+			}
+			if len(op.Blueprint.Tasks) > 0 {
 				for idx, ts := range op.Blueprint.Tasks {
 					title := strings.TrimSpace(ts.Title)
 					if title == "" {
@@ -942,6 +960,95 @@ func (s *Store) RejectProposal(id string) (model.PlanProposal, error) {
 	p.Status = model.ProposalRejected
 	p.UpdatedAt = now
 	return p, nil
+}
+
+// ClearGoalsResult reports how many rows were tombstoned by ClearAllGoals.
+type ClearGoalsResult struct {
+	StagePlans   int `json:"stagePlans"`
+	PlanTasks    int `json:"planTasks"`
+	DailyBlocks  int `json:"dailyBlocks"`
+	Proposals    int `json:"proposals"`
+	ChangeNotes  int `json:"changeNotes"`
+	EventAnchors int `json:"eventAnchors"`
+}
+
+func tombstoneRowsCountTx(tx *sql.Tx, selfID, table, whereSQL string, now int64, args ...any) (int, error) {
+	rows, err := tx.Query(fmt.Sprintf(`SELECT id FROM %s WHERE %s`, table, whereSQL), args...)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET deleted=1, updated_at=? WHERE id=?`, table), now, id); err != nil {
+			return 0, err
+		}
+		if err := logChange(tx, table, id, selfID); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}
+
+func tombstoneRowsTx(tx *sql.Tx, selfID, table, whereSQL string, now int64, args ...any) error {
+	_, err := tombstoneRowsCountTx(tx, selfID, table, whereSQL, now, args...)
+	return err
+}
+
+// ClearAllGoals atomically tombstones all goal-related tables and logs every
+// tombstone into change_log so deletions replicate cleanly without resurrection.
+// Rhythm anchors (wake/reconcile) and historical activity/life records are never touched.
+func (s *Store) ClearAllGoals(includeEventAnchors, includeTodos bool) (ClearGoalsResult, error) {
+	var res ClearGoalsResult
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+
+	if res.StagePlans, err = tombstoneRowsCountTx(tx, s.SelfID, "stage_plans", `deleted=0`, now); err != nil {
+		return res, err
+	}
+	if res.PlanTasks, err = tombstoneRowsCountTx(tx, s.SelfID, "plan_tasks", `deleted=0`, now); err != nil {
+		return res, err
+	}
+	blockWhere := `deleted=0 AND slot<>'todo'`
+	if includeTodos {
+		blockWhere = `deleted=0`
+	}
+	if res.DailyBlocks, err = tombstoneRowsCountTx(tx, s.SelfID, "daily_blocks", blockWhere, now); err != nil {
+		return res, err
+	}
+	if res.Proposals, err = tombstoneRowsCountTx(tx, s.SelfID, "plan_proposals", `deleted=0`, now); err != nil {
+		return res, err
+	}
+	if res.ChangeNotes, err = tombstoneRowsCountTx(tx, s.SelfID, "change_notes", `deleted=0`, now); err != nil {
+		return res, err
+	}
+	if includeEventAnchors {
+		if res.EventAnchors, err = tombstoneRowsCountTx(tx, s.SelfID, "anchors", `deleted=0 AND kind='event'`, now); err != nil {
+			return res, err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key LIKE 'auto_draft_%'`); err != nil {
+		return res, err
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // ReclassifyOtherSpansByApp updates recent activity_spans for `app` that are still

@@ -162,7 +162,7 @@ internal fun AiMentorSheetContent(
           )
           Text(
             text = reviewText.ifEmpty {
-              "今天还没有生成复盘。点右上角「生成今日复盘」，AI 会结合三端时长与省考/论文进度给出总结，并自动同步到电脑端。"
+              "今天还没有生成复盘。点右上角「生成今日复盘」，AI 会结合三端时长与目标进度给出总结，并自动同步到电脑端。"
             },
             fontSize = 13.5.sp,
             lineHeight = 20.sp,
@@ -199,7 +199,7 @@ internal fun AiMentorSheetContent(
         value = inputText,
         onValueChange = { inputText = it },
         enabled = !busy,
-        placeholder = { Text("问一句：今天省考进度够吗？", fontSize = 13.sp, color = inkMuted) },
+        placeholder = { Text("问一句：今天进度够吗？", fontSize = 13.sp, color = inkMuted) },
         singleLine = true,
         colors = OutlinedTextFieldDefaults.colors(
           focusedBorderColor = accentColor,

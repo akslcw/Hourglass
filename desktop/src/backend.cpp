@@ -425,7 +425,7 @@ void Backend::rebuildFilteredModules() {
 
 void Backend::applyPlanJson(const QJsonObject &obj) {
     const QJsonObject plan = obj.value("plan").toObject();
-    m_planTitle = plan.value("title").toString(QStringLiteral("阶段计划"));
+    m_planTitle = plan.value("title").toString();
     m_planGuardrail = plan.value("guardrail").toString();
     m_rawTasks = obj.value("tasks").toArray();
 
@@ -1144,6 +1144,29 @@ void Backend::generateGoalBlueprint(const QString &text, bool immediate) {
                      fetchOrbit();
                  } else {
                      setStatusMessage(QStringLiteral("生成失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::clearGoals(bool includeEventAnchors, bool includeTodos) {
+    if (m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    QJsonObject body{
+        {"includeEventAnchors", includeEventAnchors},
+        {"includeTodos", includeTodos},
+    };
+    sendJson("POST", QStringLiteral("/api/goals/clear"), body,
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已清空旧目标（作息节点与时间记录已保留）"));
+                     fetchPlan();
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("清空失败：") + err);
                  }
                  emit changed();
              });

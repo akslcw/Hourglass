@@ -823,7 +823,6 @@ export function createMockApi(): Api {
         wakeClock: '08:12',
         lastActiveClock: '22:45',
         anchors: [
-          { id: 'a-mock', kind: 'event', title: '粉笔模考', timeOfDay: '09:00', weekday: 0, pinned: true, scores: [], updatedAt: Date.now(), daysUntil: 3 },
           { id: 'a-wake', kind: 'rhythm', title: '起床目标', timeOfDay: '08:00', weekday: -1, pinned: true, scores: [], updatedAt: Date.now(), actualClock: '08:12' },
           { id: 'a-rec', kind: 'rhythm', title: '晚间对账', timeOfDay: '23:30', weekday: -1, pinned: true, scores: [], updatedAt: Date.now(), actualClock: '22:45' },
         ],
@@ -913,7 +912,7 @@ export function createMockApi(): Api {
       delay({
         id,
         kind: 'event',
-        title: '粉笔模考',
+        title: '阶段验收',
         timeOfDay: '09:00',
         weekday: 0,
         pinned: true,
@@ -921,6 +920,7 @@ export function createMockApi(): Api {
         updatedAt: Date.now(),
       }),
     generateGoalBlueprint: () => delay({ message: '已生成蓝图草案' }),
+    clearGoals: () => delay({ ok: true, cleared: { stagePlans: 0, planTasks: 0, dailyBlocks: 0, proposals: 0, changeNotes: 0, eventAnchors: 0 } }),
     classifyAI: () => delay({ classified: [], totalUpdatedSpans: 0, usedAi: false }),
   }
 }

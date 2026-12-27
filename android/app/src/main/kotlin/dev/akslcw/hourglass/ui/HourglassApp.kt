@@ -628,6 +628,7 @@ private fun HourglassAppContent() {
               inkPrimary = InkEspresso,
               inkMuted = InkSand,
               accentColor = SandAccent,
+              dangerColor = RustDanger,
               onChanged = { triggerSync(quiet = true) },
             )
             PlanTab(

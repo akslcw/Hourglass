@@ -1389,7 +1389,7 @@ ApplicationWindow {
                                         id: goalGenInput
                                         Layout.fillWidth: true
                                         implicitHeight: 38
-                                        placeholderText: qsTr("如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文…")
+                                        placeholderText: qsTr("如：3个月通过职业资格考试，同时完成毕业设计，每天抽 20 分钟练英语或运动…")
                                         font.pixelSize: 13
                                         color: theme.foreground
                                         enabled: !backend.orbitBusy
@@ -1403,6 +1403,12 @@ ApplicationWindow {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 8
+                                        Button {
+                                            text: qsTr("清空旧目标")
+                                            enabled: !backend.orbitBusy && (backend.planTitle.length > 0 || backend.planGroups.length > 0 || backend.anchors.length > 2)
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: clearGoalsDialog.open()
+                                        }
                                         Item { Layout.fillWidth: true }
                                         Button {
                                             text: qsTr("立即出蓝图")
@@ -1551,7 +1557,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 4
                                     Label {
-                                        text: backend.planTitle.length > 0 ? backend.planTitle : qsTr("阶段计划")
+                                        text: backend.planTitle.length > 0 ? backend.planTitle : qsTr("还没有设定阶段目标")
                                         font.pixelSize: 24
                                         font.bold: true
                                         color: theme.foreground
@@ -1567,7 +1573,7 @@ ApplicationWindow {
                                 }
 
                                 Button {
-                                    text: qsTr("导入 Keep/Gemini")
+                                    text: qsTr("导入 Markdown")
                                     Material.roundedScale: theme.radius
                                     focusPolicy: Qt.NoFocus
                                     onClicked: importDialog.open()
@@ -1592,7 +1598,7 @@ ApplicationWindow {
 
                             Label {
                                 visible: backend.planGroups.length === 0
-                                text: qsTr("还没有阶段计划任务，点右上角「导入 Keep/Gemini」或「+ 新建任务」开始。")
+                                text: qsTr("还没有阶段计划任务，在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始。")
                                 color: win.mutedColor
                                 font.pixelSize: 13
                                 Layout.topMargin: 16
@@ -1966,7 +1972,7 @@ ApplicationWindow {
             TextField {
                 id: taskGroupField
                 Layout.fillWidth: true
-                placeholderText: qsTr("目标分组（如：3月省考 / 本科毕业论文）")
+                placeholderText: qsTr("目标分组（如：阶段冲刺目标 / 长期项目）")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2153,6 +2159,23 @@ ApplicationWindow {
         }
     }
 
+    Dialog {
+        id: clearGoalsDialog
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(420, win.width - 48)
+        title: qsTr("清空旧目标")
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onAccepted: backend.clearGoals(true, false)
+        Label {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("将清空当前目标、任务、推进格、草案与事件锚点；作息节点与历史时间记录会保留。")
+            color: theme.foreground
+            font.pixelSize: 13
+        }
+    }
+
     // ============================================================
     // AI REVIEW & CHAT POPUP (A)
     // ============================================================
@@ -2239,7 +2262,7 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: backend.reviewText.length > 0 ? backend.reviewText : qsTr("今天还没有生成复盘。点击右上角「生成今日复盘」，AI 会结合三端时长与省考/论文进度给出总结与明日建议。")
+                                text: backend.reviewText.length > 0 ? backend.reviewText : qsTr("今天还没有生成复盘。点击右上角「生成今日复盘」，AI 会结合三端时长与目标进度给出总结与明日建议。")
                                 font.pixelSize: 13
                                 color: backend.reviewText.length > 0 ? theme.foreground : win.mutedColor
                                 wrapMode: Text.Wrap
@@ -2278,7 +2301,7 @@ ApplicationWindow {
                     id: aiInput
                     Layout.fillWidth: true
                     enabled: !backend.aiBusy
-                    placeholderText: qsTr("随手问一句，比如：今天省考进度够吗？明天怎么排？")
+                    placeholderText: qsTr("随手问一句，比如：今天进度够吗？明天怎么排？")
                     onAccepted: {
                         if (text.trim().length > 0) {
                             backend.sendChatMessage(text)

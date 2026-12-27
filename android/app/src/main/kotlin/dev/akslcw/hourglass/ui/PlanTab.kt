@@ -288,7 +288,7 @@ internal fun PlanTab(
       ) {
         Text("尚未连接私人云服务器", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
         Text(
-          "在右上角设置中扫码配对后，你的省考与毕业论文计划及清单会自动与电脑端双向同步。",
+          "在右上角设置中登录账号后，你的阶段目标、任务及清单会自动与电脑端双向同步。",
           fontSize = 13.sp,
           color = inkMuted,
         )
@@ -323,7 +323,7 @@ internal fun PlanTab(
       border = BorderStroke(1.dp, hairlineColor),
       modifier = Modifier.weight(1f),
     ) {
-      Text("导入 Keep / Gemini", fontSize = 13.sp, color = inkPrimary)
+      Text("导入 Markdown", fontSize = 13.sp, color = inkPrimary)
     }
   }
 
@@ -336,7 +336,7 @@ internal fun PlanTab(
       border = BorderStroke(1.dp, hairlineColor),
     ) {
       Text(
-        text = "还没有阶段任务。点上方「导入 Keep / Gemini」或「+ 新建任务」开始规划。",
+        text = "还没有阶段任务。可在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始规划。",
         fontSize = 13.sp,
         color = inkMuted,
         modifier = Modifier.padding(20.dp),
@@ -432,7 +432,7 @@ internal fun PlanTab(
           OutlinedTextField(
             value = group,
             onValueChange = { group = it },
-            label = { Text("目标分组（如：3月省考 / 本科毕业论文）") },
+            label = { Text("目标分组（如：阶段冲刺目标 / 长期项目）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
@@ -477,7 +477,7 @@ internal fun PlanTab(
     AlertDialog(
       onDismissRequest = { showImportDialog = false },
       containerColor = surfaceColor,
-      title = { Text("从 Keep / Gemini 导入", color = inkPrimary) },
+      title = { Text("从 Markdown 导入", color = inkPrimary) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           OutlinedTextField(

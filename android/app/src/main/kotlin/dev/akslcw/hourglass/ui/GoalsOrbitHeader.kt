@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -19,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +48,7 @@ fun GoalsOrbitHeader(
   inkPrimary: Color,
   inkMuted: Color,
   accentColor: Color,
+  dangerColor: Color = Color(0xFFB84A39),
   onChanged: () -> Unit = {},
 ) {
   val context = LocalContext.current
@@ -58,6 +61,7 @@ fun GoalsOrbitHeader(
   var proposalOwner by remember { mutableStateOf("muse_first") }
   var busy by remember { mutableStateOf(false) }
   var msg by remember { mutableStateOf<String?>(null) }
+  var showClearConfirm by remember { mutableStateOf(false) }
 
   fun reload() {
     scope.launch {
@@ -106,7 +110,7 @@ fun GoalsOrbitHeader(
           modifier = Modifier.fillMaxWidth(),
           minLines = 2,
           placeholder = {
-            Text("例如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文…", fontSize = 12.5.sp, color = inkMuted)
+            Text("例如：3个月通过职业资格考试，同时完成毕业设计…", fontSize = 12.5.sp, color = inkMuted)
           },
           shape = RoundedCornerShape(14.dp),
           colors = fieldColors,
@@ -116,8 +120,17 @@ fun GoalsOrbitHeader(
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
+          TextButton(
+            onClick = { showClearConfirm = true },
+            enabled = !busy,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          ) {
+            Text("清空目标", fontSize = 12.sp, color = dangerColor)
+          }
+          Spacer(Modifier.weight(1f))
           OutlinedButton(
             onClick = {
               if (busy || goalText.isBlank()) return@OutlinedButton
@@ -294,5 +307,44 @@ fun GoalsOrbitHeader(
         }
       }
     }
+  }
+
+  if (showClearConfirm) {
+    AlertDialog(
+      onDismissRequest = { showClearConfirm = false },
+      containerColor = surfaceColor,
+      title = { Text("清空旧目标", color = inkPrimary) },
+      text = {
+        Text(
+          "将清空当前目标、任务、推进格、草案与事件锚点；作息节点与历史时间记录会保留。",
+          fontSize = 13.sp,
+          color = inkMuted,
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showClearConfirm = false
+            if (busy) return@TextButton
+            busy = true
+            scope.launch {
+              SyncClient.clearGoals(context)
+                .onSuccess { m ->
+                  msg = m
+                  reload()
+                  onChanged()
+                }
+                .onFailure { msg = it.message }
+              busy = false
+            }
+          },
+        ) { Text("确认清空", color = dangerColor, fontWeight = FontWeight.SemiBold) }
+      },
+      dismissButton = {
+        TextButton(onClick = { showClearConfirm = false }) {
+          Text("取消", color = inkMuted)
+        }
+      },
+    )
   }
 }

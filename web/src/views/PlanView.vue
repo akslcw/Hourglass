@@ -8,39 +8,33 @@ import { formatDuration, formatDurationShort } from '../lib/format'
 
 const { selectedDate } = useAppState()
 
-const GEMINI_PROMPT = `请把我现有的备考与论文计划（Google Keep 笔记内容见下方）重新整理成「沙漏 Hourglass」可直接导入的标准 Markdown 格式。
+const GEMINI_PROMPT = `请把我现有的阶段计划（笔记内容见下方）重新整理成「沙漏 Hourglass」可直接导入的标准 Markdown 格式。
 
 请严格遵守以下格式规范（不要添加多余开场白或代码块外解释）：
 1. 第一行用 \`# 阶段主题：...\` 概括当前阶段核心目标；
 2. 第二行用 \`> 红线：...\` 写一句最核心的防偏航底线；
-3. 用 \`## 目标：目标名 | 截止：YYYY-MM-DD\` 分组每个大目标（例如 3月省考、本科毕业论文）；
+3. 用 \`## 目标：目标名 | 截止：YYYY-MM-DD\` 分组每个大目标（例如 阶段冲刺目标、长期项目）；
 4. 每个大目标下拆出 2~4 个可执行的时间模块，格式：
    \`### 模块名称 | 每日：XX分钟 | 关键词：词1,词2,词3\`
-   （关键词填我在电脑/手机学习该模块时常打开的 App、网站或文档关键词，用英文逗号分隔，方便沙漏自动归账）；
+   （关键词填我在电脑/手机推进该模块时常打开的 App、网站或文档关键词，用英文逗号分隔，方便沙漏自动归账）；
 5. 每个模块下面列出 2~4 条具体、今天或本周就能勾掉的小待办，格式：
    \`- [ ] 具体待办内容\`
 
 示例：
-# 阶段主题：3月省考 + 本科毕业论文
-> 红线：晚间减少刷抖音与社交，优先保底行测与论文核心推进
+# 阶段主题：核心冲刺 + 长期项目
+> 红线：晚间减少刷短视频与社交，优先保底核心模块推进
 
-## 目标：3月省考 | 截止：2027-03-15
-### 行测刷题 | 每日：120分钟 | 关键词：粉笔,行测,言语,资料分析,判断推理
-- [ ] 完成一套资料分析真题（20道）并复盘错题
-- [ ] 整理判断推理高频考点笔记
+## 目标：阶段冲刺目标 | 截止：2027-03-15
+### 专项练习 | 每日：90分钟 | 关键词：题库,练习,笔记
+- [ ] 完成一套专项练习并复盘错题
+- [ ] 整理高频考点笔记
 
-### 申论积累 | 每日：60分钟 | 关键词：申论,人民日报,半月谈
-- [ ] 精读1篇评论员文章并摘抄结构与金句
+## 目标：长期项目 | 截止：2027-05-01
+### 资料与正文 | 每日：60分钟 | 关键词：zotero,arxiv,pdf,wps,word,latex
+- [ ] 精读2篇核心参考资料并整理提纲
 
-## 目标：本科毕业论文 | 截止：2027-05-01
-### 文献与实验 | 每日：60分钟 | 关键词：知网,cnki,zotero,arxiv,pdf
-- [ ] 精读2篇核心参考论文并记录实验指标
-
-### 正文撰写 | 每日：60分钟 | 关键词：wps,word,latex,overleaf,论文,毕设
-- [ ] 完成第三章方法论初稿 800 字
-
-下面是我目前在 Google Keep 里的原始计划内容，请帮我优化、去重、补齐合理每日时长后按上述格式输出：
-（把你的 Keep 计划粘贴在这里）`
+下面是我目前的原始计划内容，请帮我优化、去重、补齐合理每日时长后按上述格式输出：
+（把你的计划粘贴在这里）`
 
 const planData = ref<PlanResponse | null>(null)
 const loading = ref(true)
@@ -180,6 +174,18 @@ async function savePlan() {
   }
 }
 
+async function clearAllGoals() {
+  const ok = window.confirm('清空当前目标、任务、推进格、草案与事件锚点？\n（作息节点与历史时间记录会保留）')
+  if (!ok) return
+  try {
+    await api.clearGoals({ includeEventAnchors: true, includeTodos: false })
+    showToast('已清空当前目标（作息节点与时间记录已保留）', 'ok')
+    await loadPlan()
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  }
+}
+
 async function addTask() {
   if (!taskTitle.value.trim()) {
     showToast('请填写子任务名称', 'error')
@@ -293,8 +299,16 @@ function taskPct(t: PlanTaskView): number {
           <div class="goal-head">
             <span class="goal-label">当前阶段计划</span>
             <div class="head-actions">
+              <button
+                v-if="planData?.plan || planData?.tasks.length"
+                type="button"
+                class="btn btn-ghost btn-sm text-danger"
+                @click="clearAllGoals"
+              >
+                清空目标
+              </button>
               <button type="button" class="btn btn-soft btn-sm" @click="importing = !importing">
-                {{ importing ? '收起导入' : '从 Keep / Gemini 导入' }}
+                {{ importing ? '收起导入' : '从 Markdown 导入' }}
               </button>
               <button type="button" class="btn btn-soft btn-sm" @click="editingPlan = true">
                 {{ planData?.plan ? '编辑' : '设定目标' }}
@@ -302,10 +316,13 @@ function taskPct(t: PlanTaskView): number {
             </div>
           </div>
 
-          <h1 class="goal-title">{{ planData?.plan?.title || '给自己定一个这一阶段想突破的目标' }}</h1>
-          <p v-if="planData?.plan?.guardrail" class="goal-guardrail">{{ planData.plan.guardrail }}</p>
+          <h1 class="goal-title">{{ planData?.plan?.title || '还没有设定阶段目标' }}</h1>
+          <p v-if="!planData?.plan && !planData?.tasks.length" class="goal-guardrail">
+            在上方「一句话定目标」输入你的方向，或点击右上角手动/Markdown 导入。
+          </p>
+          <p v-else-if="planData?.plan?.guardrail" class="goal-guardrail">{{ planData.plan.guardrail }}</p>
 
-          <div class="goal-stats tabular">
+          <div v-if="planData?.plan || planData?.tasks.length" class="goal-stats tabular">
             <div class="g-stat">
               <span class="muted">今日已推进</span>
               <strong>{{ formatDuration(planData?.todayInvestedMs ?? 0) }}</strong>
@@ -326,11 +343,11 @@ function taskPct(t: PlanTaskView): number {
         <form v-else class="edit-form" @submit.prevent="savePlan">
           <label class="field">
             <span>阶段主题</span>
-            <input v-model="planTitle" type="text" class="input" placeholder="例如：3月省考 + 本科毕业论文" />
+            <input v-model="planTitle" type="text" class="input" placeholder="例如：阶段冲刺目标 + 长期项目" />
           </label>
           <label class="field">
             <span>底线与防偏航原则（可选）</span>
-            <input v-model="planGuardrail" type="text" class="input" placeholder="例如：晚间减少刷抖音，优先保底行测与论文" />
+            <input v-model="planGuardrail" type="text" class="input" placeholder="例如：晚间减少刷短视频，优先保底核心模块推进" />
           </label>
           <div class="form-actions">
             <button type="button" class="btn btn-ghost btn-sm" @click="editingPlan = false">取消</button>
@@ -339,23 +356,23 @@ function taskPct(t: PlanTaskView): number {
         </form>
       </section>
 
-      <!-- One-click Import Card (Keep / Gemini Markdown) -->
+      <!-- One-click Import Card (Markdown) -->
       <section v-if="importing" class="app-card import-card">
         <div class="import-head">
           <div>
-            <h2>从 Google Keep / Gemini 一键平移计划</h2>
+            <h2>从 Markdown / AI 整理结果一键导入</h2>
             <p class="muted" style="margin: 4px 0 0; font-size: 13px">
-              先点右侧复制提示词发给 Gemini 整理你的 Keep 计划，再把结果直接粘贴到下方即可自动拆出目标、倒计时、匹配词与待办勾选。
+              先点右侧复制提示词让 AI 整理你的计划，再把结果直接粘贴到下方即可自动拆出目标、倒计时、匹配词与待办勾选。
             </p>
           </div>
-          <button type="button" class="btn btn-soft btn-sm" @click="copyGeminiPrompt">复制 Gemini 提示词</button>
+          <button type="button" class="btn btn-soft btn-sm" @click="copyGeminiPrompt">复制 AI 整理提示词</button>
         </div>
 
         <textarea
           v-model="importText"
           class="textarea import-textarea"
           rows="8"
-          placeholder="把 Gemini 整理好的 Markdown 计划（或 Google Keep 清单）粘贴到这里…"
+          placeholder="把整理好的 Markdown 计划清单粘贴到这里…"
         ></textarea>
 
         <div class="form-actions">
@@ -392,7 +409,7 @@ function taskPct(t: PlanTaskView): number {
           <div class="two-col">
             <label class="field">
               <span>所属大目标（可选）</span>
-              <input v-model="taskGroup" type="text" class="input" placeholder="例如：3月省考、本科毕业论文" />
+              <input v-model="taskGroup" type="text" class="input" placeholder="例如：阶段冲刺目标、长期项目" />
             </label>
             <label class="field">
               <span>截止日期（可选）</span>
@@ -401,7 +418,7 @@ function taskPct(t: PlanTaskView): number {
           </div>
           <label class="field">
             <span>模块名称</span>
-            <input v-model="taskTitle" type="text" class="input" placeholder="例如：行测刷题、论文正文撰写" />
+            <input v-model="taskTitle" type="text" class="input" placeholder="例如：核心专项练习、正文撰写" />
           </label>
           <div class="two-col">
             <label class="field">
@@ -410,7 +427,7 @@ function taskPct(t: PlanTaskView): number {
             </label>
             <label class="field">
               <span>自动匹配关键词（逗号分隔）</span>
-              <input v-model="taskPattern" type="text" class="input" placeholder="例如：粉笔,行测,资料分析" />
+              <input v-model="taskPattern" type="text" class="input" placeholder="例如：题库,练习,笔记" />
             </label>
           </div>
           <div class="form-actions">
@@ -421,7 +438,7 @@ function taskPct(t: PlanTaskView): number {
 
         <div v-if="!planData?.tasks.length" class="app-card empty-state">
           <strong>还没有拆解计划模块</strong>
-          <p class="muted">点右上角「从 Keep / Gemini 导入」可 5 秒把备考与论文计划整套搬进来，也可以手动新增。</p>
+          <p class="muted">可在上方「一句话定目标」生成，或点「从 Markdown 导入」/「+ 新增模块」手动添加。</p>
         </div>
 
         <!-- Grouped Goal Blocks with Countdown + Keep-Style Checklist -->

@@ -18,6 +18,8 @@ const savingGuard = ref(false)
 // One-sentence goal generator
 const goalPrompt = ref('')
 const goalBusy = ref(false)
+const clearBusy = ref(false)
+const planRefreshKey = ref(0)
 
 // Add anchor inline form
 const showAddAnchor = ref(false)
@@ -64,6 +66,23 @@ async function submitOneSentenceGoal(immediate: boolean) {
     showToast(errorMessage(e), 'error')
   } finally {
     goalBusy.value = false
+  }
+}
+
+async function handleClearAllGoals() {
+  if (clearBusy.value) return
+  const ok = window.confirm('清空当前目标、任务、推进格、草案与事件锚点？\n（作息节点与历史时间记录会保留）')
+  if (!ok) return
+  clearBusy.value = true
+  try {
+    await api.clearGoals({ includeEventAnchors: true, includeTodos: false })
+    showToast('已清空当前目标、推进格与事件锚点（作息节点与时间记录已保留）', 'ok')
+    await loadOrbitConfig()
+    planRefreshKey.value++
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    clearBusy.value = false
   }
 }
 
@@ -146,26 +165,36 @@ const WEEKDAY_LABELS = ['每周日', '每周一', '每周二', '每周三', '每
         v-model="goalPrompt"
         class="textarea"
         rows="2"
-        placeholder="例如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文，每天抽 20 分钟练英语或运动…"
+        placeholder="例如：3个月通过职业资格考试，同时完成毕业设计，每天抽 20 分钟练英语或运动…"
         :disabled="goalBusy"
       ></textarea>
-      <div style="display: flex; justify-content: flex-end; gap: 8px">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
         <button
           type="button"
-          class="btn btn-soft btn-sm"
-          :disabled="goalBusy || !goalPrompt.trim()"
-          @click="submitOneSentenceGoal(true)"
+          class="text-btn is-danger"
+          :disabled="clearBusy"
+          @click="handleClearAllGoals"
         >
-          {{ goalBusy ? '生成中…' : '立即生成蓝图草案' }}
+          {{ clearBusy ? '清空中…' : '清空旧目标' }}
         </button>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="goalBusy || !goalPrompt.trim()"
-          @click="submitOneSentenceGoal(false)"
-        >
-          交给 Muse 规划
-        </button>
+        <div style="display: flex; gap: 8px">
+          <button
+            type="button"
+            class="btn btn-soft btn-sm"
+            :disabled="goalBusy || !goalPrompt.trim()"
+            @click="submitOneSentenceGoal(true)"
+          >
+            {{ goalBusy ? '生成中…' : '立即生成蓝图草案' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="goalBusy || !goalPrompt.trim()"
+            @click="submitOneSentenceGoal(false)"
+          >
+            交给 Muse 规划
+          </button>
+        </div>
       </div>
     </section>
 
@@ -268,7 +297,7 @@ const WEEKDAY_LABELS = ['每周日', '每周一', '每周二', '每周三', '每
     </template>
 
     <!-- 3. Stage Plan Blueprint (Material Library for AI) -->
-    <PlanView v-else />
+    <PlanView v-else :key="planRefreshKey" />
   </div>
 </template>
 

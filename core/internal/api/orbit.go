@@ -357,11 +357,43 @@ func (srv *Server) handlePlanDay(w http.ResponseWriter, r *http.Request) {
 	}
 	prop, err := srv.assistant.GenerateDailyDraft(r.Context(), date, "builtin")
 	if err != nil {
+		if errors.Is(err, assistant.ErrNoGoalsOrTodos) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, prop)
+}
+
+func (srv *Server) handleClearGoals(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IncludeEventAnchors *bool `json:"includeEventAnchors"`
+		IncludeTodos        *bool `json:"includeTodos"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decodeJSON(w, r, &body)
+	}
+	includeEvents := true
+	if body.IncludeEventAnchors != nil {
+		includeEvents = *body.IncludeEventAnchors
+	}
+	includeTodos := false
+	if body.IncludeTodos != nil {
+		includeTodos = *body.IncludeTodos
+	}
+	res, err := srv.store.ClearAllGoals(includeEvents, includeTodos)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"cleared": res,
+	})
 }
 
 func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Request) {
