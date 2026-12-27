@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -175,20 +178,15 @@ internal fun TodayFocusStrip(
   }
 }
 
-@Composable
-internal fun PlanTab(
+internal fun LazyListScope.planTabItems(
   pairing: PairingConfig?,
   plan: MergedPlan?,
-  syncing: Boolean,
-  bannerMsg: String?,
-  bannerIsError: Boolean,
   onOpenSettings: () -> Unit,
-  onSyncNow: () -> Unit,
+  onOpenAddDialog: () -> Unit,
+  onOpenImportDialog: () -> Unit,
   onToggleTask: (MergedPlanTask) -> Unit,
   onUpdateChecklist: (MergedPlanTask, List<PlanChecklistItem>) -> Unit,
-  onCreateTask: (title: String, groupName: String, deadline: String, targetMin: Int) -> Unit,
   onDeleteTask: (MergedPlanTask) -> Unit,
-  onImportMarkdown: (text: String, replace: Boolean) -> Unit,
   surfaceColor: Color,
   surfaceWarmColor: Color,
   hairlineColor: Color,
@@ -196,159 +194,9 @@ internal fun PlanTab(
   inkSecondary: Color,
   inkMuted: Color,
   accentColor: Color,
-  warnColor: Color,
 ) {
-  var showAddDialog by remember { mutableStateOf(false) }
-  var showImportDialog by remember { mutableStateOf(false) }
-
-  // Header
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-      Text(
-        text = plan?.title?.ifEmpty { "阶段计划" } ?: "阶段计划",
-        fontSize = 26.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp,
-        color = inkPrimary,
-      )
-      if (!plan?.guardrail.isNullOrBlank()) {
-        Text(
-          text = plan!!.guardrail,
-          fontSize = 12.sp,
-          color = inkMuted,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Surface(
-        modifier = Modifier
-          .clip(RoundedCornerShape(999.dp))
-          .clickable { onSyncNow() },
-        shape = RoundedCornerShape(999.dp),
-        color = surfaceColor,
-        border = BorderStroke(1.dp, hairlineColor),
-      ) {
-        Text(
-          text = if (syncing) "同步中…" else "刷新",
-          fontSize = 12.sp,
-          color = inkSecondary,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-      }
-      Surface(
-        modifier = Modifier
-          .clip(CircleShape)
-          .clickable { onOpenSettings() },
-        shape = CircleShape,
-        color = surfaceColor,
-        border = BorderStroke(1.dp, hairlineColor),
-      ) {
-        Text(
-          text = "⚙",
-          fontSize = 15.sp,
-          color = inkSecondary,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-      }
-    }
-  }
-
-  if (bannerMsg != null) {
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(14.dp),
-      color = if (bannerIsError) warnColor.copy(alpha = 0.12f) else accentColor.copy(alpha = 0.10f),
-    ) {
-      Text(
-        text = bannerMsg,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-        fontSize = 13.sp,
-        color = if (bannerIsError) warnColor else accentColor,
-      )
-    }
-  }
-
   if (pairing == null) {
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(20.dp),
-      color = surfaceColor,
-      border = BorderStroke(1.dp, hairlineColor),
-    ) {
-      Column(
-        modifier = Modifier.padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text("尚未连接私人云服务器", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
-        Text(
-          "在右上角设置中登录账号后，你的阶段目标、任务及清单会自动与电脑端双向同步。",
-          fontSize = 13.sp,
-          color = inkMuted,
-        )
-        Button(
-          onClick = onOpenSettings,
-          colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-          shape = RoundedCornerShape(12.dp),
-        ) {
-          Text("前往配对", color = Color.White)
-        }
-      }
-    }
-    return
-  }
-
-  // Action bar: + 新建任务 / 导入 Keep & Gemini
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    Button(
-      onClick = { showAddDialog = true },
-      colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-      shape = RoundedCornerShape(12.dp),
-      modifier = Modifier.weight(1f),
-    ) {
-      Text("+ 新建任务", fontSize = 13.sp, color = Color.White)
-    }
-    OutlinedButton(
-      onClick = { showImportDialog = true },
-      shape = RoundedCornerShape(12.dp),
-      border = BorderStroke(1.dp, hairlineColor),
-      modifier = Modifier.weight(1f),
-    ) {
-      Text("导入 Markdown", fontSize = 13.sp, color = inkPrimary)
-    }
-  }
-
-  val tasks = plan?.tasks.orEmpty()
-  if (tasks.isEmpty()) {
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(20.dp),
-      color = surfaceColor,
-      border = BorderStroke(1.dp, hairlineColor),
-    ) {
-      Text(
-        text = "还没有阶段任务。可在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始规划。",
-        fontSize = 13.sp,
-        color = inkMuted,
-        modifier = Modifier.padding(20.dp),
-      )
-    }
-  } else {
-    val grouped = tasks.groupBy { it.groupName.ifEmpty { "阶段任务" } }
-    grouped.forEach { (groupName, groupTasks) ->
-      val doneCount = groupTasks.count { it.status == "done" }
-      val deadline = groupTasks.firstNotNullOfOrNull { it.deadline.takeIf { d -> d.isNotEmpty() } }.orEmpty()
-      val dlText = computeDaysLeftText(deadline)
-
+    item(key = "plan-unpaired") {
       Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -356,20 +204,155 @@ internal fun PlanTab(
         border = BorderStroke(1.dp, hairlineColor),
       ) {
         Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.padding(20.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          Text("尚未连接私人云服务器", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
+          Text(
+            "在右上角设置中登录账号后，你的阶段目标、任务及清单会自动与电脑端双向同步。",
+            fontSize = 13.sp,
+            color = inkMuted,
+          )
+          Button(
+            onClick = onOpenSettings,
+            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+            shape = RoundedCornerShape(12.dp),
           ) {
+            Text("前往配对", color = Color.White)
+          }
+        }
+      }
+    }
+    return
+  }
+
+  val tasks = plan?.tasks.orEmpty()
+  val doneTotal = tasks.count { it.status == "done" }
+
+  // Stage Blueprint Summary Card + Actions (no duplicate 26sp top header)
+  item(key = "plan-blueprint-card") {
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(20.dp),
+      color = surfaceColor,
+      border = BorderStroke(1.dp, hairlineColor),
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = plan?.title?.ifEmpty { "阶段蓝图" } ?: "阶段蓝图",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = inkPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          if (tasks.isNotEmpty()) {
             Text(
-              text = groupName,
-              fontSize = 15.sp,
-              fontWeight = FontWeight.Bold,
-              color = inkPrimary,
+              text = "$doneTotal / ${tasks.size}",
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium,
+              color = inkMuted,
             )
+          }
+        }
+        if (!plan?.guardrail.isNullOrBlank()) {
+          Text(
+            text = plan!!.guardrail,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            color = inkSecondary,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Button(
+            onClick = onOpenAddDialog,
+            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f),
+          ) {
+            Text("+ 新建任务", fontSize = 13.sp, color = Color.White)
+          }
+          OutlinedButton(
+            onClick = onOpenImportDialog,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, hairlineColor),
+            modifier = Modifier.weight(1f),
+          ) {
+            Text("导入 Markdown", fontSize = 13.sp, color = inkPrimary)
+          }
+        }
+      }
+    }
+  }
+
+  if (tasks.isEmpty()) {
+    item(key = "plan-empty") {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Text(
+          text = "还没有阶段任务。可在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始规划。",
+          fontSize = 13.sp,
+          color = inkMuted,
+          modifier = Modifier.padding(20.dp),
+        )
+      }
+    }
+    return
+  }
+
+  val groupedEntries = tasks.groupBy { it.groupName.ifEmpty { "阶段任务" } }.entries.toList()
+  items(
+    items = groupedEntries,
+    key = { (groupName, _) -> "grp-$groupName" },
+  ) { (groupName, groupTasks) ->
+    val doneCount = groupTasks.count { it.status == "done" }
+    val deadline = groupTasks.firstNotNullOfOrNull { it.deadline.takeIf { d -> d.isNotEmpty() } }.orEmpty()
+    val dlText = computeDaysLeftText(deadline)
+
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(20.dp),
+      color = surfaceColor,
+      border = BorderStroke(1.dp, hairlineColor),
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = groupName,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = inkPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
             if (dlText.isNotEmpty()) {
               Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -380,35 +363,51 @@ internal fun PlanTab(
                   fontSize = 11.sp,
                   fontWeight = FontWeight.Medium,
                   color = accentColor,
+                  maxLines = 1,
                   modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
               }
             }
-            Spacer(Modifier.weight(1f))
             Text(
               text = "$doneCount / ${groupTasks.size}",
               fontSize = 12.sp,
               color = inkMuted,
+              maxLines = 1,
             )
           }
+        }
 
-          groupTasks.forEachIndexed { idx, task ->
-            if (idx > 0) HorizontalDivider(color = hairlineColor.copy(alpha = 0.6f))
-            PlanTaskCardRow(
-              task = task,
-              onToggleTask = { onToggleTask(task) },
-              onUpdateChecklist = { onUpdateChecklist(task, it) },
-              onDeleteTask = { onDeleteTask(task) },
-              surfaceWarmColor = surfaceWarmColor,
-              inkPrimary = inkPrimary,
-              inkMuted = inkMuted,
-              accentColor = accentColor,
-            )
-          }
+        groupTasks.forEachIndexed { idx, task ->
+          if (idx > 0) HorizontalDivider(color = hairlineColor.copy(alpha = 0.6f))
+          PlanTaskCardRow(
+            task = task,
+            onToggleTask = { onToggleTask(task) },
+            onUpdateChecklist = { onUpdateChecklist(task, it) },
+            onDeleteTask = { onDeleteTask(task) },
+            surfaceWarmColor = surfaceWarmColor,
+            inkPrimary = inkPrimary,
+            inkMuted = inkMuted,
+            accentColor = accentColor,
+          )
         }
       }
     }
   }
+}
+
+@Composable
+internal fun PlanTabDialogs(
+  showAddDialog: Boolean,
+  showImportDialog: Boolean,
+  onDismissAdd: () -> Unit,
+  onDismissImport: () -> Unit,
+  onCreateTask: (title: String, groupName: String, deadline: String, targetMin: Int) -> Unit,
+  onImportMarkdown: (text: String, replace: Boolean) -> Unit,
+  surfaceColor: Color,
+  inkPrimary: Color,
+  inkMuted: Color,
+  accentColor: Color,
+) {
 
   if (showAddDialog) {
     var title by remember { mutableStateOf("") }
@@ -417,7 +416,7 @@ internal fun PlanTab(
     var mins by remember { mutableStateOf("60") }
 
     AlertDialog(
-      onDismissRequest = { showAddDialog = false },
+      onDismissRequest = onDismissAdd,
       containerColor = surfaceColor,
       title = { Text("新建计划任务", color = inkPrimary) },
       text = {
@@ -459,13 +458,13 @@ internal fun PlanTab(
           onClick = {
             if (title.isNotBlank()) {
               onCreateTask(title, group, deadline, mins.toIntOrNull() ?: 60)
-              showAddDialog = false
+              onDismissAdd()
             }
           },
         ) { Text("保存", color = accentColor) }
       },
       dismissButton = {
-        TextButton(onClick = { showAddDialog = false }) { Text("取消", color = inkMuted) }
+        TextButton(onClick = onDismissAdd) { Text("取消", color = inkMuted) }
       },
     )
   }
@@ -475,7 +474,7 @@ internal fun PlanTab(
     var replaceMode by remember { mutableStateOf(false) }
 
     AlertDialog(
-      onDismissRequest = { showImportDialog = false },
+      onDismissRequest = onDismissImport,
       containerColor = surfaceColor,
       title = { Text("从 Markdown 导入", color = inkPrimary) },
       text = {
@@ -499,13 +498,13 @@ internal fun PlanTab(
           onClick = {
             if (rawText.isNotBlank()) {
               onImportMarkdown(rawText, replaceMode)
-              showImportDialog = false
+              onDismissImport()
             }
           },
         ) { Text("导入", color = accentColor) }
       },
       dismissButton = {
-        TextButton(onClick = { showImportDialog = false }) { Text("取消", color = inkMuted) }
+        TextButton(onClick = onDismissImport) { Text("取消", color = inkMuted) }
       },
     )
   }
@@ -529,68 +528,85 @@ private fun PlanTaskCardRow(
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
       modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.Top,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      Box(
+      // Whole left area (checkbox + title + meta) is clickable for effortless tapping
+      Row(
         modifier = Modifier
-          .padding(top = 2.dp)
-          .size(20.dp)
-          .clip(RoundedCornerShape(6.dp))
-          .background(if (done) accentColor else Color.Transparent)
-          .border(1.5.dp, if (done) accentColor else inkMuted, RoundedCornerShape(6.dp))
-          .clickable { onToggleTask() },
-        contentAlignment = Alignment.Center,
+          .weight(1f)
+          .clip(RoundedCornerShape(10.dp))
+          .clickable { onToggleTask() }
+          .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        if (done) Text("✓", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+        Box(
+          modifier = Modifier
+            .padding(top = 1.dp)
+            .size(22.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (done) accentColor else Color.Transparent)
+            .border(1.5.dp, if (done) accentColor else inkMuted, RoundedCornerShape(6.dp)),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (done) Text("✓", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Bold)
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = task.title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None,
+            color = if (done) inkMuted else inkPrimary,
+          )
+          Text(
+            text = "${task.targetDailyMin} 分/天" + if (task.checklist.isNotEmpty()) " · 子项 ${task.checklist.count { it.done }}/${task.checklist.size}" else "",
+            fontSize = 11.5.sp,
+            color = inkMuted,
+          )
+        }
       }
 
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = task.title,
-          fontSize = 14.sp,
-          fontWeight = FontWeight.Medium,
-          textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None,
-          color = if (done) inkMuted else inkPrimary,
-        )
-        Text(
-          text = "${task.targetDailyMin} 分/天" + if (task.checklist.isNotEmpty()) " · 子项 ${task.checklist.count { it.done }}/${task.checklist.size}" else "",
-          fontSize = 11.sp,
-          color = inkMuted,
-        )
+      Surface(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(CircleShape)
+          .clickable { showSubInput = !showSubInput },
+        shape = CircleShape,
+        color = surfaceWarmColor.copy(alpha = 0.7f),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(text = "+", fontSize = 17.sp, color = accentColor, fontWeight = FontWeight.Medium)
+        }
       }
 
-      Text(
-        text = "+",
-        fontSize = 16.sp,
-        color = accentColor,
+      Surface(
         modifier = Modifier
+          .size(34.dp)
           .clip(CircleShape)
-          .clickable { showSubInput = !showSubInput }
-          .padding(horizontal = 6.dp, vertical = 2.dp),
-      )
-
-      Text(
-        text = "×",
-        fontSize = 16.sp,
-        color = inkMuted,
-        modifier = Modifier
-          .clip(CircleShape)
-          .clickable { onDeleteTask() }
-          .padding(horizontal = 6.dp, vertical = 2.dp),
-      )
+          .clickable { onDeleteTask() },
+        shape = CircleShape,
+        color = surfaceWarmColor.copy(alpha = 0.7f),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(text = "×", fontSize = 17.sp, color = inkMuted)
+        }
+      }
     }
 
     // Keep-style checklist
     if (task.checklist.isNotEmpty()) {
       Column(
-        modifier = Modifier.padding(start = 30.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(start = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         task.checklist.forEach { item ->
           Row(
             modifier = Modifier
               .fillMaxWidth()
+              .heightIn(min = 36.dp)
               .clip(RoundedCornerShape(8.dp))
               .clickable {
                 val updated = task.checklist.map {
@@ -598,23 +614,24 @@ private fun PlanTaskCardRow(
                 }
                 onUpdateChecklist(updated)
               }
-              .padding(vertical = 2.dp),
+              .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Box(
               modifier = Modifier
-                .size(16.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
                 .background(if (item.done) accentColor else Color.Transparent)
-                .border(1.2.dp, if (item.done) accentColor else inkMuted, RoundedCornerShape(4.dp)),
+                .border(1.2.dp, if (item.done) accentColor else inkMuted, RoundedCornerShape(5.dp)),
               contentAlignment = Alignment.Center,
             ) {
-              if (item.done) Text("✓", fontSize = 10.sp, color = Color.White)
+              if (item.done) Text("✓", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
             }
             Text(
               text = item.text,
               fontSize = 13.sp,
+              lineHeight = 18.sp,
               textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
               color = if (item.done) inkMuted else inkPrimary,
               modifier = Modifier.weight(1f),

@@ -1609,7 +1609,7 @@ ApplicationWindow {
                                 delegate: Rectangle {
                                     required property var modelData
                                     Layout.fillWidth: true
-                                    implicitHeight: grpCol.implicitHeight + 28
+                                    implicitHeight: grpCol.implicitHeight + 32
                                     radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
                                     color: win.surfaceColor
                                     border.color: win.borderColor
@@ -1617,7 +1617,9 @@ ApplicationWindow {
 
                                     ColumnLayout {
                                         id: grpCol
-                                        anchors.fill: parent
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
                                         anchors.margins: 16
                                         spacing: 12
 
@@ -1698,6 +1700,11 @@ ApplicationWindow {
                                                         font.strikeout: taskItemCol.modelData.done
                                                         color: taskItemCol.modelData.done ? win.mutedColor : theme.foreground
                                                         wrapMode: Text.Wrap
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.toggleTaskStatus(taskItemCol.modelData.id)
+                                                        }
                                                     }
 
                                                     Label {

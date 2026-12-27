@@ -520,7 +520,9 @@ fun OrbitSection(
               Button(
                 onClick = {
                   scope.launch {
-                    SyncClient.toggleDailyBlock(context, nowBlock.id, "done").onSuccess { reload() }
+                    SyncClient.toggleDailyBlock(context, nowBlock.id, "done")
+                      .onSuccess { reload() }
+                      .onFailure { statusMsg = it.message ?: "操作失败" }
                   }
                 },
                 shape = RoundedCornerShape(999.dp),
@@ -597,7 +599,9 @@ fun OrbitSection(
                 .clickable {
                   val next = if (isDone) "todo" else "done"
                   scope.launch {
-                    SyncClient.toggleDailyBlock(context, blk.id, next).onSuccess { reload() }
+                    SyncClient.toggleDailyBlock(context, blk.id, next)
+                      .onSuccess { reload() }
+                      .onFailure { statusMsg = it.message ?: "操作失败" }
                   }
                 },
               shape = RoundedCornerShape(16.dp),
@@ -658,7 +662,9 @@ fun OrbitSection(
                   .clip(RoundedCornerShape(10.dp))
                   .clickable {
                     scope.launch {
-                      SyncClient.toggleDailyBlock(context, todo.id, "done").onSuccess { reload() }
+                      SyncClient.toggleDailyBlock(context, todo.id, "done")
+                        .onSuccess { reload() }
+                        .onFailure { statusMsg = it.message ?: "操作失败" }
                     }
                   }
                   .padding(vertical = 5.dp, horizontal = 4.dp),

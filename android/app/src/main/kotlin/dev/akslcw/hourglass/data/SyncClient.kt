@@ -3,11 +3,17 @@ package dev.akslcw.hourglass.data
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 sealed class SyncOutcome {
   data class Success(val accepted: Int, val totalSent: Int, val url: String) : SyncOutcome()
@@ -21,6 +27,62 @@ object SyncClient {
   private const val LOOKBACK_OVERLAP_MS = 5 * 60_000L
   private const val MAX_CATCHUP_MS = 7L * 24 * 60 * 60 * 1000L
   private const val BATCH_SIZE = 200
+  private const val URL_CACHE_TTL_MS = 60_000L
+  private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+  private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+    .readTimeout(30_000L, TimeUnit.MILLISECONDS)
+    .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
+    .retryOnConnectionFailure(true)
+    .build()
+
+  @Volatile
+  private var cachedUrl: String? = null
+
+  @Volatile
+  private var cachedUrlAt: Long = 0L
+
+  private suspend fun resolveActiveUrl(urls: List<String>, forceRefresh: Boolean = false): String? {
+    val now = System.currentTimeMillis()
+    val cur = cachedUrl
+    if (!forceRefresh && cur != null && cur in urls && (now - cachedUrlAt) < URL_CACHE_TTL_MS) {
+      return cur
+    }
+    val found = pingHost(urls).getOrNull()?.first
+    if (found != null) {
+      cachedUrl = found
+      cachedUrlAt = System.currentTimeMillis()
+    } else if (forceRefresh) {
+      cachedUrl = null
+      cachedUrlAt = 0L
+    }
+    return found
+  }
+
+  private fun executePlanHttp(
+    baseUrl: String,
+    token: String,
+    method: String,
+    path: String,
+    payload: JSONObject?,
+  ): Pair<Int, String> {
+    val reqBuilder = Request.Builder()
+      .url("$baseUrl$path")
+      .header("Authorization", "Bearer $token")
+    val body = payload?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
+    when (method.uppercase()) {
+      "GET" -> reqBuilder.get()
+      "DELETE" -> if (body != null) reqBuilder.delete(body) else reqBuilder.delete()
+      "POST" -> reqBuilder.post(body ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+      "PUT" -> reqBuilder.put(body ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+      "PATCH" -> reqBuilder.patch(body ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+      else -> reqBuilder.method(method.uppercase(), body)
+    }
+    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+      return resp.code to (resp.body?.string().orEmpty())
+    }
+  }
 
   suspend fun loginWithAccount(
     context: Context,
@@ -262,34 +324,28 @@ object SyncClient {
     method: String,
     path: String,
     payload: JSONObject? = null,
+    refreshSummary: Boolean = true,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val prefs = PrefsStore(context)
     val cfg = prefs.loadPairing() ?: return@withContext Result.failure(IllegalStateException("尚未连接云端主机"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    var activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接到同步主机"))
     try {
-      val conn = (URL("$activeUrl$path").openConnection() as HttpURLConnection).apply {
-        requestMethod = method
-        connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = READ_TIMEOUT_MS
-        setRequestProperty("Authorization", "Bearer ${cfg.token}")
-        if (payload != null) {
-          doOutput = true
-          setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
+      val (code, respText) = try {
+        executePlanHttp(activeUrl, cfg.token, method, path, payload)
+      } catch (_: IOException) {
+        // Cached URL might be stale (e.g. switched Wi-Fi / LAN -> WAN). Re-resolve once.
+        activeUrl = resolveActiveUrl(cfg.urls, forceRefresh = true)
+          ?: return@withContext Result.failure(IllegalStateException("无法连接到同步主机"))
+        executePlanHttp(activeUrl, cfg.token, method, path, payload)
       }
-      try {
-        if (payload != null) {
-          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-        }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-          return@withContext Result.failure(IllegalStateException("请求失败（HTTP $code）"))
-        }
-      } finally {
-        conn.disconnect()
+      if (code !in 200..299) {
+        val errMsg = runCatching { JSONObject(respText).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() }
+        return@withContext Result.failure(IllegalStateException(errMsg ?: "请求失败（HTTP $code）"))
       }
-      pullMergedSummary(activeUrl, cfg.token, prefs, System.currentTimeMillis())
+      if (refreshSummary) {
+        pullMergedSummary(activeUrl, cfg.token, prefs, System.currentTimeMillis())
+      }
       Result.success(Unit)
     } catch (e: Exception) {
       Result.failure(e)
@@ -356,7 +412,7 @@ object SyncClient {
 
   suspend fun getAiReview(context: Context): Result<Pair<String, String>?> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/assistant/review").openConnection() as HttpURLConnection).apply {
@@ -381,7 +437,7 @@ object SyncClient {
   suspend fun generateAiReview(context: Context): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/assistant/review").openConnection() as HttpURLConnection).apply {
@@ -414,7 +470,7 @@ object SyncClient {
   suspend fun chatWithAi(context: Context, history: List<Pair<String, String>>): Result<String> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     val arr = JSONArray()
     for ((role, content) in history) {
@@ -510,7 +566,7 @@ object SyncClient {
 
   suspend fun fetchOrbit(context: Context): Result<OrbitSnapshot?> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/orbit").openConnection() as HttpURLConnection).apply {
@@ -696,7 +752,7 @@ object SyncClient {
   suspend fun generateGoalBlueprint(context: Context, text: String, immediate: Boolean): Result<String> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/goals/generate").openConnection() as HttpURLConnection).apply {
@@ -733,7 +789,7 @@ object SyncClient {
   ): Result<String> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/goals/clear").openConnection() as HttpURLConnection).apply {
@@ -789,7 +845,7 @@ object SyncClient {
   ): Result<SayResult> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/say").openConnection() as HttpURLConnection).apply {
@@ -830,7 +886,7 @@ object SyncClient {
   suspend fun classifyAI(context: Context): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val conn = (URL("$activeUrl/sync/v1/classify/ai").openConnection() as HttpURLConnection).apply {

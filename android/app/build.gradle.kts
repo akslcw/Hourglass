@@ -26,8 +26,8 @@ android {
     applicationId = "dev.akslcw.hourglass"
     minSdk = 26
     targetSdk = 35
-    versionCode = 11
-    versionName = "0.7.1"
+    versionCode = 12
+    versionName = "0.7.2"
   }
 
   signingConfigs {
@@ -88,6 +88,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.zxing.android.embedded)
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.okhttp)
 
   debugImplementation(libs.androidx.compose.ui.tooling)
   testImplementation(libs.junit)

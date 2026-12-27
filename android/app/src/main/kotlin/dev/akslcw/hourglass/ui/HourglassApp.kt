@@ -14,6 +14,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,7 +105,10 @@ import dev.akslcw.hourglass.data.SyncClient
 import dev.akslcw.hourglass.data.SyncOutcome
 import dev.akslcw.hourglass.data.UsageCollector
 import dev.akslcw.hourglass.work.SyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -228,6 +234,9 @@ private fun HourglassAppContent() {
 
   var showManualDialog by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var showAddTaskDialog by remember { mutableStateOf(false) }
+  var showImportPlanDialog by remember { mutableStateOf(false) }
+  var orbitRefreshTick by remember { mutableIntStateOf(0) }
   var showAiSheet by remember { mutableStateOf(false) }
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
@@ -247,24 +256,89 @@ private fun HourglassAppContent() {
     }
   }
 
+  fun refreshSummaryOnly() {
+    scope.launch(Dispatchers.IO) {
+      val loaded = prefs.loadMergedSummary()
+      withContext(Dispatchers.Main) {
+        mergedSummary = loaded
+      }
+    }
+  }
+
   fun refreshLocal() {
-    hasUsageAccess = UsageCollector.hasUsageAccess(context)
-    pairing = prefs.loadPairing()
-    lastSyncedAt = prefs.lastSyncedAt()
-    lastStatus = prefs.lastSyncStatus()
-    excludedPkgs = prefs.excludedPackages()
-    mergedSummary = prefs.loadMergedSummary()
-    val dayStart = UsageCollector.physiologicalTodayStartMs()
-    todayLife = prefs.lifeEntries().filter { it.endedAt >= dayStart }
-    if (hasUsageAccess) {
-      val (total, apps) = UsageCollector.todaySummary(context, excludedPkgs)
-      todayTotalMs = total
-      todayApps = apps
-      localModules = UsageCollector.todayLocalModules(context, excludedPkgs, pairing?.deviceName ?: "本机").second
-    } else {
-      todayTotalMs = 0L
-      todayApps = emptyList()
-      localModules = emptyList()
+    scope.launch(Dispatchers.IO) {
+      val access = UsageCollector.hasUsageAccess(context)
+      val loadedPairing = prefs.loadPairing()
+      val loadedSyncedAt = prefs.lastSyncedAt()
+      val loadedStatus = prefs.lastSyncStatus()
+      val loadedExcluded = prefs.excludedPackages()
+      val loadedMerged = prefs.loadMergedSummary()
+      val dayStart = UsageCollector.physiologicalTodayStartMs()
+      val loadedLife = prefs.lifeEntries().filter { it.endedAt >= dayStart }
+      val total: Long
+      val apps: List<AppUsageSummary>
+      val mods: List<MergedAppModule>
+      if (access) {
+        val sum = UsageCollector.todaySummary(context, loadedExcluded)
+        total = sum.first
+        apps = sum.second
+        mods = UsageCollector.todayLocalModules(context, loadedExcluded, loadedPairing?.deviceName ?: "本机").second
+      } else {
+        total = 0L
+        apps = emptyList()
+        mods = emptyList()
+      }
+      withContext(Dispatchers.Main) {
+        hasUsageAccess = access
+        pairing = loadedPairing
+        lastSyncedAt = loadedSyncedAt
+        lastStatus = loadedStatus
+        excludedPkgs = loadedExcluded
+        mergedSummary = loadedMerged
+        todayLife = loadedLife
+        todayTotalMs = total
+        todayApps = apps
+        localModules = mods
+      }
+    }
+  }
+
+  fun toggleTaskOptimistic(task: MergedPlanTask) {
+    val prev = mergedSummary ?: return
+    val prevPlan = prev.plan ?: return
+    val nextStatus = if (task.status == "done") "active" else "done"
+    mergedSummary = prev.copy(
+      plan = prevPlan.copy(
+        tasks = prevPlan.tasks.map { if (it.id == task.id) it.copy(status = nextStatus) else it },
+      ),
+    )
+    scope.launch {
+      SyncClient.togglePlanTaskStatus(context, task.id, nextStatus)
+        .onSuccess { refreshSummaryOnly() }
+        .onFailure { err ->
+          mergedSummary = prev
+          bannerIsError = true
+          bannerMsg = err.message ?: "更新任务失败"
+        }
+    }
+  }
+
+  fun updateChecklistOptimistic(task: MergedPlanTask, items: List<PlanChecklistItem>) {
+    val prev = mergedSummary ?: return
+    val prevPlan = prev.plan ?: return
+    mergedSummary = prev.copy(
+      plan = prevPlan.copy(
+        tasks = prevPlan.tasks.map { if (it.id == task.id) it.copy(checklist = items) else it },
+      ),
+    )
+    scope.launch {
+      SyncClient.updatePlanTaskChecklist(context, task.id, items)
+        .onSuccess { refreshSummaryOnly() }
+        .onFailure { err ->
+          mergedSummary = prev
+          bannerIsError = true
+          bannerMsg = err.message ?: "更新子任务失败"
+        }
     }
   }
 
@@ -306,6 +380,7 @@ private fun HourglassAppContent() {
         }
       }
       refreshLocal()
+      orbitRefreshTick++
       syncing = false
     }
   }
@@ -400,18 +475,145 @@ private fun HourglassAppContent() {
     }
   }
 
+  LaunchedEffect(bannerMsg, bannerIsError) {
+    if (bannerMsg != null && !bannerIsError) {
+      delay(4000L)
+      bannerMsg = null
+    }
+  }
+
   Scaffold(containerColor = CanvasSand) { innerPadding ->
     Box(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding),
     ) {
+      val contentBoxModifier = Modifier
+        .fillMaxSize()
+        .widthIn(max = 680.dp)
+        .align(Alignment.TopCenter)
+
+      if (selectedTab == 2) {
+        val goalsSurface = SurfaceIvory
+        val goalsSurfaceWarm = SurfacePill
+        val goalsHairline = HairlineWarm
+        val goalsInkPrimary = InkEspresso
+        val goalsInkSecondary = InkStone
+        val goalsInkMuted = InkSand
+        val goalsAccent = SandAccent
+        val goalsDanger = RustDanger
+        val goalsCanvas = CanvasSand
+        val goalsSage = SageOk
+        val goalsWarn = OchreWarn
+        LazyColumn(
+          modifier = contentBoxModifier,
+          contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 128.dp),
+          verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          item(key = "goals-topbar") {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "目标",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                color = goalsInkPrimary,
+              )
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Surface(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                      if (pairing == null) showSettingsSheet = true else triggerSync()
+                    },
+                  shape = RoundedCornerShape(999.dp),
+                  color = goalsSurface,
+                  border = BorderStroke(1.dp, goalsHairline),
+                ) {
+                  val dotColor = when {
+                    syncing -> goalsAccent
+                    pairing == null -> goalsInkMuted
+                    lastSyncedAt > 0L -> goalsSage
+                    else -> goalsWarn
+                  }
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                      text = if (syncing) "同步中" else if (pairing == null) "登录" else "刷新",
+                      fontSize = 11.5.sp,
+                      fontWeight = FontWeight.Medium,
+                      color = goalsInkSecondary,
+                    )
+                  }
+                }
+                Surface(
+                  modifier = Modifier.size(34.dp).clip(CircleShape).clickable { showSettingsSheet = true },
+                  shape = CircleShape,
+                  color = goalsSurface,
+                  border = BorderStroke(1.dp, goalsHairline),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(text = "⚙", fontSize = 15.sp, color = goalsInkSecondary)
+                  }
+                }
+              }
+            }
+          }
+
+          item(key = "goals-orbit-header") {
+            GoalsOrbitHeader(
+              refreshKey = orbitRefreshTick,
+              canvasColor = goalsCanvas,
+              surfaceColor = goalsSurface,
+              hairlineColor = goalsHairline,
+              inkPrimary = goalsInkPrimary,
+              inkMuted = goalsInkMuted,
+              accentColor = goalsAccent,
+              dangerColor = goalsDanger,
+              onChanged = {
+                orbitRefreshTick++
+                triggerSync(quiet = true)
+              },
+            )
+          }
+
+          planTabItems(
+            pairing = pairing,
+            plan = mergedSummary?.plan,
+            onOpenSettings = { showSettingsSheet = true },
+            onOpenAddDialog = { showAddTaskDialog = true },
+            onOpenImportDialog = { showImportPlanDialog = true },
+            onToggleTask = { task -> toggleTaskOptimistic(task) },
+            onUpdateChecklist = { task, items -> updateChecklistOptimistic(task, items) },
+            onDeleteTask = { task ->
+              runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
+            },
+            surfaceColor = goalsSurface,
+            surfaceWarmColor = goalsSurfaceWarm,
+            hairlineColor = goalsHairline,
+            inkPrimary = goalsInkPrimary,
+            inkSecondary = goalsInkSecondary,
+            inkMuted = goalsInkMuted,
+            accentColor = goalsAccent,
+          )
+        }
+      } else {
       Column(
-        modifier = Modifier
-          .fillMaxSize()
+        modifier = contentBoxModifier
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 22.dp)
-          .padding(top = 20.dp, bottom = 104.dp),
+          .padding(horizontal = 20.dp)
+          .padding(top = 20.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
         availableUpdate?.let { upd ->
@@ -618,57 +820,54 @@ private fun HourglassAppContent() {
               },
             )
           }
-          else -> {
-            // Goals Tab (One-sentence goal generator + Guardrails + Anchors + Stage Blueprint)
-            GoalsOrbitHeader(
-              refreshKey = mergedSummary to lastSyncedAt,
-              canvasColor = CanvasSand,
-              surfaceColor = SurfaceIvory,
-              hairlineColor = HairlineWarm,
-              inkPrimary = InkEspresso,
-              inkMuted = InkSand,
-              accentColor = SandAccent,
-              dangerColor = RustDanger,
-              onChanged = { triggerSync(quiet = true) },
-            )
-            PlanTab(
-              pairing = pairing,
-              plan = mergedSummary?.plan,
-              syncing = syncing,
-              bannerMsg = bannerMsg,
-              bannerIsError = bannerIsError,
-              onOpenSettings = { showSettingsSheet = true },
-              onSyncNow = { triggerSync() },
-              onToggleTask = { task ->
-                val next = if (task.status == "done") "active" else "done"
-                runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
-              },
-              onUpdateChecklist = { task, items ->
-                runPlanAction { SyncClient.updatePlanTaskChecklist(context, task.id, items) }
-              },
-              onCreateTask = { title, group, deadline, mins ->
-                runPlanAction("已添加计划任务") {
-                  SyncClient.createPlanTask(context, title, group, deadline, mins)
-                }
-              },
-              onDeleteTask = { task ->
-                runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
-              },
-              onImportMarkdown = { text, replace ->
-                runPlanAction("已导入计划") { SyncClient.importPlanMarkdown(context, text, replace) }
-              },
-              surfaceColor = SurfaceIvory,
-              surfaceWarmColor = SurfacePill,
-              hairlineColor = HairlineWarm,
-              inkPrimary = InkEspresso,
-              inkSecondary = InkStone,
-              inkMuted = InkSand,
-              accentColor = SandAccent,
-              warnColor = OchreWarn,
-            )
-          }
+          else -> Unit
         }
       }
+      }
+
+      // Always-visible floating banner toast (visible even when scrolled down)
+      bannerMsg?.let { msg ->
+        Surface(
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+            .widthIn(max = 560.dp)
+            .shadow(6.dp, RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(999.dp))
+            .clickable { bannerMsg = null },
+          shape = RoundedCornerShape(999.dp),
+          color = if (bannerIsError) RustDanger else InkEspresso,
+        ) {
+          Text(
+            text = msg,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      PlanTabDialogs(
+        showAddDialog = showAddTaskDialog,
+        showImportDialog = showImportPlanDialog,
+        onDismissAdd = { showAddTaskDialog = false },
+        onDismissImport = { showImportPlanDialog = false },
+        onCreateTask = { title, group, deadline, mins ->
+          runPlanAction("已添加计划任务") {
+            SyncClient.createPlanTask(context, title, group, deadline, mins)
+          }
+        },
+        onImportMarkdown = { text, replace ->
+          runPlanAction("已导入计划") { SyncClient.importPlanMarkdown(context, text, replace) }
+        },
+        surfaceColor = SurfaceIvory,
+        inkPrimary = InkEspresso,
+        inkMuted = InkSand,
+        accentColor = SandAccent,
+      )
 
       // Floating Capsule Bottom Dock
       FloatingCapsuleDock(
