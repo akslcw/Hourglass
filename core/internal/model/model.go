@@ -248,6 +248,7 @@ const (
 	SlotEvening   = "evening"
 	SlotFlex      = "flex"
 	SlotHabit     = "habit"
+	SlotTodo      = "todo"
 
 	BlockTodo        = "todo"
 	BlockDone        = "done"
@@ -258,7 +259,7 @@ const (
 // ValidSlot reports whether s is a valid daily block time slot.
 func ValidSlot(s string) bool {
 	switch s {
-	case SlotMorning, SlotAfternoon, SlotEvening, SlotFlex, SlotHabit:
+	case SlotMorning, SlotAfternoon, SlotEvening, SlotFlex, SlotHabit, SlotTodo:
 		return true
 	}
 	return false

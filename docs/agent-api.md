@@ -51,6 +51,12 @@ hourglass mcp
 curl -s -H "Authorization: Bearer $HOURGLASS_AGENT_KEY" \
   "http://<YOUR_SERVER>:7468/agent/v1/context?date=2026-12-27&days=7"
 ```
+The response includes:
+- `days`: merged multi-device active time, actual wake/last-active clock, top apps, offline gaps;
+- `anchors`: immovable events (with `daysUntil` / `passedToday` / `scores`) & rhythm targets;
+- `dailyBlocks`: already-scheduled elastic blocks (`date-1` to `date+7`);
+- `unscheduledTodos`: loose todos (`slot: "todo", date: ""`) dropped by the user — **as the user's schedule assistant, slot these into appropriate free time windows** using `move_block` in `POST /agent/v1/proposals`;
+- `openChangeNotes`: natural-language changes and `[目标]` goal statements awaiting scheduling proposals.
 
 ### 2. Poll Open Change-Board Notes (Cheap Heartbeat)
 ```bash

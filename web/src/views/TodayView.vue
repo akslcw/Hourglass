@@ -64,6 +64,9 @@ const doneBlocks = computed(() => actionableBlocks.value.filter((b) => b.status 
 const reportedBlocks = computed(() =>
   (orbit.value?.dailyBlocks ?? []).filter((b) => b.status === 'reported_off'),
 )
+const unscheduledTodos = computed(() =>
+  (orbit.value?.unscheduledTodos ?? []).filter((b) => b.status !== 'done'),
+)
 const nowBlock = computed<DailyBlockView | null>(() => todoBlocks.value[0] ?? null)
 const restTodoBlocks = computed<DailyBlockView[]>(() => todoBlocks.value.slice(1))
 
@@ -522,6 +525,26 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
         </button>
       </section>
 
+      <!-- Unscheduled Todo Pool (waiting for Muse to slot into free time, or tap to finish) -->
+      <section v-if="unscheduledTodos.length" class="app-card todo-pool">
+        <div class="card-head-row">
+          <strong style="font-size: 13px">待办池（{{ unscheduledTodos.length }}）</strong>
+          <span class="muted" style="font-size: 11.5px">Muse 会自动安排进空闲时间</span>
+        </div>
+        <div class="block-list">
+          <button
+            v-for="t in unscheduledTodos"
+            :key="t.id"
+            type="button"
+            class="todo-row"
+            @click="toggleBlock(t)"
+          >
+            <span class="chk-box" aria-hidden="true"></span>
+            <span class="row-title">{{ t.title }}</span>
+          </button>
+        </div>
+      </section>
+
       <!-- Unified "待你确认" Inbox Row (only shown when proposals or offline gaps exist) -->
       <button
         v-if="confirmCount > 0"
@@ -814,6 +837,29 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
 .row-min {
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.todo-pool {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  text-align: left;
+}
+
+.todo-row:hover {
+  background: var(--surface-subtle);
 }
 
 .inbox-row {

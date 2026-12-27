@@ -253,17 +253,40 @@ ORDER BY date ASC,
 	return out, rows.Err()
 }
 
+// ListUnscheduledTodos returns non-deleted unscheduled todo items (date == "" and slot == "todo")
+// waiting for Muse / the user to slot into free time or check off directly.
+func (s *Store) ListUnscheduledTodos() ([]model.DailyBlock, error) {
+	rows, err := s.db.Query(`
+SELECT id, device_id, date, slot, title, target_min, task_id, status, source, note, sort_order, completed_at, tz_offset_min, updated_at
+FROM daily_blocks
+WHERE deleted=0 AND slot='todo' AND date=''
+ORDER BY CASE WHEN status='done' THEN 1 ELSE 0 END, updated_at DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.DailyBlock{}
+	for rows.Next() {
+		var b model.DailyBlock
+		if err := rows.Scan(&b.ID, &b.DeviceID, &b.Date, &b.Slot, &b.Title, &b.TargetMin, &b.TaskID, &b.Status, &b.Source, &b.Note, &b.SortOrder, &b.CompletedAt, &b.TZOffsetMin, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // UpsertDailyBlock creates or updates a daily block and logs it for sync.
 func (s *Store) UpsertDailyBlock(b model.DailyBlock) (model.DailyBlock, error) {
 	if b.ID == "" {
 		b.ID = model.NewID()
 	}
-	b.Date = strings.TrimSpace(b.Date)
-	if b.Date == "" {
-		b.Date = model.PhysiologicalDate(time.Now())
-	}
 	if !model.ValidSlot(b.Slot) {
 		b.Slot = model.SlotMorning
+	}
+	b.Date = strings.TrimSpace(b.Date)
+	if b.Date == "" && b.Slot != model.SlotTodo {
+		b.Date = model.PhysiologicalDate(time.Now())
 	}
 	b.Title = strings.TrimSpace(b.Title)
 	if b.Title == "" {

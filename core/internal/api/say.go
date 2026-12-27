@@ -38,7 +38,14 @@ func ClassifySayIntent(text string) string {
 	}
 	lower := strings.ToLower(t)
 
-	// 1. Explicit add-block commands
+	// 1. Explicit todo / unscheduled backlog items (for Muse to schedule into free time)
+	for _, p := range []string{"待办", "代办", "记得", "别忘了", "todo", "TODO"} {
+		if strings.HasPrefix(t, p) {
+			return "todo"
+		}
+	}
+
+	// 2. Explicit add-block commands
 	for _, p := range []string{"加一格", "加格", "补一格", "排一格", "新增推进格", "加个任务"} {
 		if strings.HasPrefix(t, p) {
 			return "block"
@@ -229,6 +236,35 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch intent {
+	case "todo":
+		clean := text
+		for _, p := range []string{"待办", "代办", "记得", "别忘了", "todo", "TODO"} {
+			clean = strings.TrimPrefix(clean, p)
+		}
+		clean = strings.TrimLeft(clean, "：: ，,")
+		if clean == "" {
+			clean = text
+		}
+		blk, err := srv.store.UpsertDailyBlock(model.DailyBlock{
+			Date:      "",
+			Slot:      model.SlotTodo,
+			Title:     clean,
+			TargetMin: 0,
+			Status:    model.BlockTodo,
+			Source:    "user",
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		srv.fireAgentWebhook("todo.created", blk)
+		srv.triggerAsyncSync()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"intent":  "todo",
+			"block":   blk,
+			"message": "已放入待办池（Muse 会帮你排进空闲时间）",
+		})
+
 	case "block":
 		blk, err := srv.store.UpsertDailyBlock(parseBlockFromSay(text, date))
 		if err != nil {

@@ -291,6 +291,8 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 		yesterdayReview = map[string]any{"date": rv.Date, "content": rv.Content, "model": rv.Model, "createdAt": rv.CreatedAt}
 	}
 
+	unscheduledTodos, _ := srv.store.ListUnscheduledTodos()
+
 	return map[string]any{
 		"date":             date,
 		"wakeClock":        wakeClock,
@@ -298,6 +300,7 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 		"activeMs":         dayView.ActiveMs,
 		"anchors":          anchors,
 		"dailyBlocks":      blocks,
+		"unscheduledTodos": unscheduledTodos,
 		"weekRhythm":       weekDots,
 		"changeNotes":      notes,
 		"pendingProposals": pendingProposals,

@@ -170,6 +170,7 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 	proposedNotes, _ := srv.store.ListChangeNotes(model.ChangeProposed, 10)
 	allActiveNotes := append(openNotes, proposedNotes...)
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
+	unscheduledTodos, _ := srv.store.ListUnscheduledTodos()
 
 	return map[string]any{
 		"version":          model.Version,
@@ -180,6 +181,7 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 		"stagePlan":        pv.Plan,
 		"planTasks":        pv.Tasks,
 		"dailyBlocks":      upcomingBlocks,
+		"unscheduledTodos": unscheduledTodos,
 		"openChangeNotes":  allActiveNotes,
 		"pendingProposals": pendingProposals,
 	}, nil

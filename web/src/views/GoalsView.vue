@@ -15,6 +15,10 @@ const bedtime = ref('00:00')
 const proposalOwner = ref<'muse_first' | 'builtin' | 'muse_only'>('muse_first')
 const savingGuard = ref(false)
 
+// One-sentence goal generator
+const goalPrompt = ref('')
+const goalBusy = ref(false)
+
 // Add anchor inline form
 const showAddAnchor = ref(false)
 const newKind = ref<'event' | 'rhythm'>('event')
@@ -43,6 +47,29 @@ async function loadOrbitConfig() {
 }
 
 onMounted(() => void loadOrbitConfig())
+
+async function submitOneSentenceGoal(immediate: boolean) {
+  const txt = goalPrompt.value.trim()
+  if (!txt || goalBusy.value) return
+  goalBusy.value = true
+  try {
+    const res = await api.createChangeNote({
+      content: `[目标] ${txt}`,
+      autoPropose: immediate,
+      date: todayKey(),
+    })
+    goalPrompt.value = ''
+    if (res.proposal) {
+      showToast('已生成目标与日程草案，请回「今天」确认应用', 'ok')
+    } else {
+      showToast('已发给 Muse，排好后会推送草案让你确认', 'ok')
+    }
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    goalBusy.value = false
+  }
+}
 
 async function saveGuardrails() {
   savingGuard.value = true
@@ -119,6 +146,39 @@ const WEEKDAY_LABELS = ['每周日', '每周一', '每周二', '每周三', '每
     </div>
 
     <template v-if="section === 'anchors'">
+      <!-- 0. One-Sentence Goal Generator -->
+      <section class="app-card cfg-card">
+        <div class="cfg-head">
+          <strong>一句话定目标</strong>
+          <span class="muted" style="font-size: 12px">说清方向，交给 Muse 或助手拆成日程与待办</span>
+        </div>
+        <textarea
+          v-model="goalPrompt"
+          class="textarea"
+          rows="2"
+          placeholder="例如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文，每天抽 20 分钟练英语或运动…"
+          :disabled="goalBusy"
+        ></textarea>
+        <div style="display: flex; justify-content: flex-end; gap: 8px">
+          <button
+            type="button"
+            class="btn btn-soft btn-sm"
+            :disabled="goalBusy || !goalPrompt.trim()"
+            @click="submitOneSentenceGoal(true)"
+          >
+            立即出草案
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="goalBusy || !goalPrompt.trim()"
+            @click="submitOneSentenceGoal(false)"
+          >
+            {{ goalBusy ? '发送中…' : '交给 Muse 规划' }}
+          </button>
+        </div>
+      </section>
+
       <!-- 1. Guardrails & Proposal Mode -->
       <section class="app-card cfg-card">
         <div class="cfg-head">

@@ -330,7 +330,7 @@ export interface AnchorView {
 export interface DailyBlockView {
   id: string
   date: string
-  slot: 'morning' | 'afternoon' | 'evening' | 'flex' | 'habit'
+  slot: 'morning' | 'afternoon' | 'evening' | 'flex' | 'habit' | 'todo'
   title: string
   targetMin: number
   taskId?: string
@@ -425,6 +425,7 @@ export interface OrbitSnapshot {
   activeMs?: number
   anchors: AnchorView[]
   dailyBlocks: DailyBlockView[]
+  unscheduledTodos?: DailyBlockView[]
   weekRhythm: WeekDayDot[]
   changeNotes: ChangeNote[]
   pendingProposals: PlanProposal[]
@@ -434,10 +435,10 @@ export interface OrbitSnapshot {
   yesterdayReview?: OrbitReviewLite | null
 }
 
-export type SayIntent = 'auto' | 'note' | 'change' | 'block' | 'ask'
+export type SayIntent = 'auto' | 'note' | 'change' | 'block' | 'todo' | 'ask'
 
 export interface SayResponse {
-  intent: 'note' | 'change' | 'block' | 'ask'
+  intent: 'note' | 'change' | 'block' | 'todo' | 'ask'
   message?: string
   entry?: LifeEntry
   block?: DailyBlockView
