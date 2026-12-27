@@ -209,29 +209,56 @@ func weekdayCN(date string) string {
 }
 
 // GenerateDailyDraft slices the user's active StagePlan (T1-T6 + unchecked checklist items)
-// into 3-5 elastic daily blocks as a pending PlanProposal awaiting 1-tap confirmation.
+// into time-aware elastic daily blocks as a pending PlanProposal awaiting 1-tap confirmation.
+// When called late in the evening (>= 21:00) for today, it automatically plans TOMORROW instead
+// of stuffing morning/afternoon blocks into a day that is almost over.
 func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author string) (model.PlanProposal, error) {
 	now := time.Now()
+	realToday := model.PhysiologicalDate(now)
 	if strings.TrimSpace(date) == "" {
-		date = model.PhysiologicalDate(now)
+		date = realToday
 	}
 	if strings.TrimSpace(author) == "" {
 		author = "builtin"
 	}
+
+	targetDate := date
+	allowedSlots := []string{model.SlotMorning, model.SlotMorning, model.SlotAfternoon, model.SlotEvening}
+	dayHint := "今日"
+	if targetDate > realToday {
+		dayHint = "明天"
+	} else if targetDate == realToday {
+		clockMin := now.Hour()*60 + now.Minute()
+		switch {
+		case clockMin >= 21*60 || clockMin < 4*60:
+			// Late night: plan TOMORROW's full day instead of today
+			if t, err := time.ParseInLocation("2006-01-02", realToday, time.Local); err == nil {
+				targetDate = t.AddDate(0, 0, 1).Format("2006-01-02")
+			}
+			dayHint = "明天"
+		case clockMin >= 18*60+30:
+			// Evening: only 1-2 light evening/flex blocks left tonight
+			allowedSlots = []string{model.SlotEvening, model.SlotFlex}
+			dayHint = "今晚"
+		case clockMin >= 13*60:
+			// Afternoon: skip morning, only afternoon + evening
+			allowedSlots = []string{model.SlotAfternoon, model.SlotAfternoon, model.SlotEvening}
+			dayHint = "今天剩余时段"
+		}
+	}
+
 	cfg := LoadConfig(svc.store)
-	pv, err := timeline.LoadPlan(svc.store, date, now, svc.openSpan(), cfg.OfflineGapMinutes)
+	pv, err := timeline.LoadPlan(svc.store, realToday, now, svc.openSpan(), cfg.OfflineGapMinutes)
 	if err != nil {
 		return model.PlanProposal{}, err
 	}
 
-	// Build a crisp 3-5 block elastic schedule from active tasks & their next unchecked checklist item.
-	slots := []string{model.SlotMorning, model.SlotMorning, model.SlotAfternoon, model.SlotEvening, model.SlotFlex}
 	ops := []model.ProposalOp{}
 	for _, t := range pv.Tasks {
 		if t.Status != model.TaskStatusActive {
 			continue
 		}
-		if len(ops) >= 4 {
+		if len(ops) >= len(allowedSlots) {
 			break
 		}
 		title := t.Title
@@ -242,19 +269,23 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 				break
 			}
 		}
-		slot := slots[len(ops)]
+		slot := allowedSlots[len(ops)]
 		if strings.Contains(t.Title, "论文") || strings.Contains(t.GroupName, "论文") {
 			slot = model.SlotFlex
-		} else if strings.Contains(t.Title, "复盘") || strings.Contains(t.Title, "常识") {
+		} else if (strings.Contains(t.Title, "复盘") || strings.Contains(t.Title, "常识")) && len(allowedSlots) > 2 {
 			slot = model.SlotEvening
 		}
 		target := t.TargetDailyMin
 		if target <= 0 {
 			target = 45
 		}
+		// Keep evening-only blocks realistic (cap at 45m if it's already past 18:30)
+		if dayHint == "今晚" && target > 45 {
+			target = 45
+		}
 		ops = append(ops, model.ProposalOp{
 			Op:        model.OpUpsertBlock,
-			Date:      date,
+			Date:      targetDate,
 			Slot:      slot,
 			Title:     title,
 			TargetMin: target,
@@ -264,21 +295,182 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 		})
 	}
 	if len(ops) == 0 {
-		ops = append(ops,
-			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotMorning, Title: "核心主线推进（第 1 格）", TargetMin: 60, Status: model.BlockTodo},
-			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotAfternoon, Title: "核心主线推进（第 2 格）", TargetMin: 60, Status: model.BlockTodo},
-			model.ProposalOp{Op: model.OpUpsertBlock, Date: date, Slot: model.SlotHabit, Title: "每日小格（英语 / 练字 / 运动）", TargetMin: 25, Status: model.BlockTodo},
-		)
+		for i, sl := range allowedSlots {
+			if i >= 3 {
+				break
+			}
+			ops = append(ops, model.ProposalOp{
+				Op:        model.OpUpsertBlock,
+				Date:      targetDate,
+				Slot:      sl,
+				Title:     fmt.Sprintf("核心主线推进（第 %d 格）", i+1),
+				TargetMin: 45,
+				Status:    model.BlockTodo,
+			})
+		}
 	}
 
 	planLabel := "当前阶段计划"
 	if pv.Plan != nil && strings.TrimSpace(pv.Plan.Title) != "" {
 		planLabel = pv.Plan.Title
 	}
-	summary := fmt.Sprintf("已从「%s」为你切出 %s（%s）的 %d 个弹性推进格，确认后立即开始。", planLabel, date, weekdayCN(date), len(ops))
+	summary := fmt.Sprintf("已从「%s」为你切出%s（%s %s）的 %d 个弹性推进格，确认后生效。", planLabel, dayHint, targetDate, weekdayCN(targetDate), len(ops))
 	return svc.store.CreateProposal(model.PlanProposal{
 		Author:  author,
 		Summary: summary,
 		Ops:     ops,
+	})
+}
+
+// GenerateGoalBlueprintProposal turns a user's one-sentence goal description into a pending
+// PlanProposal containing a complete StagePlan blueprint (upsert_blueprint) + anchors + next-day blocks.
+func (svc *Service) GenerateGoalBlueprintProposal(ctx context.Context, goalText string, today string) (model.PlanProposal, error) {
+	goalText = strings.TrimSpace(goalText)
+	if goalText == "" {
+		return model.PlanProposal{}, fmt.Errorf("goal text is required")
+	}
+	now := time.Now()
+	realToday := model.PhysiologicalDate(now)
+	if strings.TrimSpace(today) == "" {
+		today = realToday
+	}
+	targetDate := today
+	if targetDate == realToday && (now.Hour() >= 21 || now.Hour() < 4) {
+		if t, err := time.ParseInLocation("2006-01-02", realToday, time.Local); err == nil {
+			targetDate = t.AddDate(0, 0, 1).Format("2006-01-02")
+		}
+	}
+
+	cfg := LoadConfig(svc.store)
+	if cfg.Configured() {
+		sys := fmt.Sprintf(`你是用户的个人规划与日程助理。用户用一句话描述了他的目标，请你帮他梳理成清晰的「阶段蓝图 + 硬锚点 + 首个完整日的弹性推进格」。
+今天是 %s（%s），首个完整推进日设为 %s（%s）。
+请严格只输出一个 JSON 对象，格式如下：
+{
+  "summary": "2-3句大白话说明蓝图怎么拆、每天大约投入多少、怎么防偏航",
+  "blueprint": {
+    "title": "简短阶段主题（20字内）",
+    "guardrail": "一句话防偏航红线",
+    "tasks": [
+      {
+        "code": "T1",
+        "groupName": "大目标分组名",
+        "deadline": "YYYY-MM-DD（无明确截止可留空）",
+        "title": "可执行模块名",
+        "targetDailyMin": 60,
+        "matchPattern": "逗号分隔的常用App或网站关键词",
+        "checklist": ["具体子任务1", "具体子任务2"]
+      }
+    ]
+  },
+  "anchors": [
+    {"kind":"event","title":"如粉笔模考","timeOfDay":"09:00","date":"","weekday":0,"pinned":true}
+  ],
+  "blocks": [
+    {"date":"%s","slot":"morning|afternoon|evening|flex|habit","title":"具体推进格标题","targetMin":60,"note":"简短提示"}
+  ]
+}`, realToday, weekdayCN(realToday), targetDate, weekdayCN(targetDate), targetDate)
+
+		if raw, err := svc.callChat(ctx, cfg, []ChatMessage{
+			{Role: "system", Content: sys},
+			{Role: "user", Content: goalText},
+		}, 1600); err == nil {
+			if js := extractJSONObject(raw); js != "" {
+				var parsed struct {
+					Summary   string              `json:"summary"`
+					Blueprint model.BlueprintSpec `json:"blueprint"`
+					Anchors   []struct {
+						Kind      string `json:"kind"`
+						Title     string `json:"title"`
+						TimeOfDay string `json:"timeOfDay"`
+						Date      string `json:"date"`
+						Weekday   int    `json:"weekday"`
+						Pinned    bool   `json:"pinned"`
+					} `json:"anchors"`
+					Blocks []struct {
+						Date      string `json:"date"`
+						Slot      string `json:"slot"`
+						Title     string `json:"title"`
+						TargetMin int    `json:"targetMin"`
+						Note      string `json:"note"`
+					} `json:"blocks"`
+				}
+				if err := json.Unmarshal([]byte(js), &parsed); err == nil && strings.TrimSpace(parsed.Blueprint.Title) != "" {
+					ops := []model.ProposalOp{
+						{
+							Op:        model.OpUpsertBlueprint,
+							Title:     parsed.Blueprint.Title,
+							Blueprint: &parsed.Blueprint,
+						},
+					}
+					for _, a := range parsed.Anchors {
+						if strings.TrimSpace(a.Title) == "" {
+							continue
+						}
+						wd := a.Weekday
+						pin := a.Pinned
+						ops = append(ops, model.ProposalOp{
+							Op:        model.OpUpsertAnchor,
+							Kind:      a.Kind,
+							Title:     a.Title,
+							TimeOfDay: a.TimeOfDay,
+							Date:      a.Date,
+							Weekday:   &wd,
+							Pinned:    &pin,
+						})
+					}
+					for _, b := range parsed.Blocks {
+						if strings.TrimSpace(b.Title) == "" {
+							continue
+						}
+						d := strings.TrimSpace(b.Date)
+						if d == "" {
+							d = targetDate
+						}
+						ops = append(ops, model.ProposalOp{
+							Op:        model.OpUpsertBlock,
+							Date:      d,
+							Slot:      b.Slot,
+							Title:     b.Title,
+							TargetMin: b.TargetMin,
+							Status:    model.BlockTodo,
+							Note:      b.Note,
+						})
+					}
+					sum := strings.TrimSpace(parsed.Summary)
+					if sum == "" {
+						sum = fmt.Sprintf("已按你的目标生成「%s」阶段蓝图（%d 个模块）及 %s 推进格草案。", parsed.Blueprint.Title, len(parsed.Blueprint.Tasks), targetDate)
+					}
+					return svc.store.CreateProposal(model.PlanProposal{
+						Author:  "builtin",
+						Summary: sum,
+						Ops:     ops,
+					})
+				}
+			}
+		}
+	}
+
+	// Offline fallback: create a clean single-module blueprint + tomorrow block
+	bp := model.BlueprintSpec{
+		Title:     truncateRunes(goalText, 24),
+		Guardrail: "减少短视频刷屏，按时作息，先完成每日核心格",
+		Tasks: []model.BlueprintTaskSpec{
+			{
+				Code:           "T1",
+				GroupName:      "核心目标",
+				Title:          truncateRunes(goalText, 30),
+				TargetDailyMin: 60,
+				Checklist:      []string{"拆解第一周核心动作", "每日按格推进并复盘"},
+			},
+		},
+	}
+	return svc.store.CreateProposal(model.PlanProposal{
+		Author:  "builtin",
+		Summary: fmt.Sprintf("已按你的目标生成基础阶段蓝图「%s」与 %s 推进格草案（确认后生效）。", bp.Title, targetDate),
+		Ops: []model.ProposalOp{
+			{Op: model.OpUpsertBlueprint, Title: bp.Title, Blueprint: &bp},
+			{Op: model.OpUpsertBlock, Date: targetDate, Slot: model.SlotMorning, Title: bp.Tasks[0].Title, TargetMin: 60, Status: model.BlockTodo},
+		},
 	})
 }

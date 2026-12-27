@@ -20,6 +20,7 @@ const {
   dismissedOfflineIds,
   markReachable,
   markUnreachable,
+  showToast,
 } = useAppState()
 
 const scope = ref<'day' | 'week'>('day')
@@ -28,6 +29,7 @@ const timeline = ref<Timeline | null>(null)
 const planData = ref<PlanResponse | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+const classifyBusy = ref(false)
 const filterCategory = ref<string | null>(null)
 const filterDevice = ref<string | null>(null)
 const selectedAppSummary = ref<AppSummary | null>(null)
@@ -95,6 +97,28 @@ const filteredAppSummaries = computed<AppSummary[]>(() => {
 })
 
 const maxAppMs = computed(() => Math.max(1, filteredAppSummaries.value[0]?.totalMs ?? 1))
+
+const hasOtherApps = computed(() =>
+  (timeline.value?.totals ?? []).some((t) => t.category === 'other' && t.durationMs >= 5 * 60_000),
+)
+
+async function runAIClassify() {
+  if (classifyBusy.value) return
+  classifyBusy.value = true
+  try {
+    const res = await api.classifyAI()
+    if (res.classified.length > 0) {
+      showToast(`AI 已自动归类 ${res.classified.length} 个应用（刷新 ${res.totalUpdatedSpans} 条记录）`, 'ok')
+      await loadDay(selectedDate.value, true)
+    } else {
+      showToast('未发现需要重新归类的应用', 'info')
+    }
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    classifyBusy.value = false
+  }
+}
 
 const lifeAndOfflineSegments = computed<Segment[]>(() => {
   if (!timeline.value) return []
@@ -166,8 +190,17 @@ const filteredSegments = computed<Segment[]>(() => {
           <button type="button" :class="{ active: viewMode === 'stream' }" @click="viewMode = 'stream'">完整时间流</button>
         </div>
 
-        <div v-if="deviceFilters.length" class="dev-pills">
-          <button type="button" class="dev-pill" :class="{ active: filterDevice === null }" @click="filterDevice = null">全部</button>
+        <div v-if="deviceFilters.length || hasOtherApps" class="dev-pills">
+          <button
+            v-if="hasOtherApps"
+            type="button"
+            class="dev-pill is-ai"
+            :disabled="classifyBusy"
+            @click="runAIClassify"
+          >
+            {{ classifyBusy ? 'AI 归类中…' : 'AI 归类「其他」' }}
+          </button>
+          <button v-if="deviceFilters.length" type="button" class="dev-pill" :class="{ active: filterDevice === null }" @click="filterDevice = null">全部</button>
           <button
             v-for="d in deviceFilters"
             :key="d.id"
@@ -376,6 +409,12 @@ const filteredSegments = computed<Segment[]>(() => {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-ink);
   border-color: transparent;
+}
+
+.dev-pill.is-ai {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-text);
 }
 
 .module-card {

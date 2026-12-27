@@ -57,6 +57,8 @@ function opDiffText(op: PlanProposal['ops'][number]): string {
       return `顺延至此（${op.note || SLOT_SHORT[op.slot ?? ''] || '调整'}）`
     case 'upsert_anchor':
       return `锚点 · ${op.title} ${op.timeOfDay || ''}`.trim()
+    case 'upsert_blueprint':
+      return `更新阶段蓝图：${op.blueprint?.title || op.title || ''}${op.blueprint?.tasks?.length ? `（${op.blueprint.tasks.length} 个模块）` : ''}`
     case 'delete_block':
       return '移除旧推进格'
     default:

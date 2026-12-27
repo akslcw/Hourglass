@@ -141,5 +141,7 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
       await r('DELETE', `/api/anchors/${q(id)}`)
     },
     addAnchorScore: (id, input) => r('POST', `/api/anchors/${q(id)}/scores`, input),
+    generateGoalBlueprint: (input) => r('POST', '/api/goals/generate', input),
+    classifyAI: () => r('POST', '/api/classify/ai', {}),
   }
 }

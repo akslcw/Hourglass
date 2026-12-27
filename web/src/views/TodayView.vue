@@ -101,6 +101,12 @@ const confirmSummaryText = computed(() => {
   return parts.join(' · ')
 })
 
+const proposalIsForTomorrow = computed(() => {
+  const firstProp = pendingProposals.value[0]
+  if (!firstProp) return false
+  const tom = shiftDate(selectedDate.value, 1)
+  return firstProp.ops.some((op) => op.date === tom)
+})
 const morningPreviewBlocks = computed(() => {
   if (actionableBlocks.value.length) return actionableBlocks.value
   const firstProp = pendingProposals.value[0]
@@ -305,7 +311,9 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
 
       <section class="app-card block-card">
         <div class="card-head-row">
-          <strong>{{ pendingProposals.length ? '今天的草案（待确认）' : `今天的 ${totalCount} 格` }}</strong>
+          <strong>
+            {{ pendingProposals.length ? (proposalIsForTomorrow ? '明天的草案（待确认）' : '今天的草案（待确认）') : `今天的 ${totalCount} 格` }}
+          </strong>
           <span v-if="nextEventAnchor && nextEventAnchor.daysUntil !== undefined" class="muted tabular" style="font-size: 12px">
             距{{ nextEventAnchor.title }} {{ nextEventAnchor.daysUntil }} 天
           </span>
@@ -326,7 +334,7 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
 
         <div class="morning-actions">
           <button type="button" class="btn btn-primary" @click="startToday">
-            {{ pendingProposals.length ? '确认并开始今天' : '开始今天' }}
+            {{ pendingProposals.length ? (proposalIsForTomorrow ? '确认明天安排' : '确认并开始今天') : '开始今天' }}
           </button>
           <button
             type="button"

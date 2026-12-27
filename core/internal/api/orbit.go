@@ -227,14 +227,26 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 	notes, _ := srv.store.ListChangeNotes("", 15)
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
 
-	// Auto-generate today's pending draft once if today has 0 blocks, 0 pending proposals, and an active StagePlan exists.
+	// Auto-generate pending draft once if active StagePlan exists:
+	// - Before 21:00: plan today (or remaining slots) if today has 0 blocks & 0 pending proposals.
+	// - From 21:00 onwards: plan TOMORROW instead of stuffing morning/afternoon blocks into tonight!
 	isRealToday := date == model.PhysiologicalDate(now)
-	if isRealToday && len(blocks) == 0 && len(pendingProposals) == 0 && len(pv.Tasks) > 0 && srv.assistant != nil {
-		seedKey := "auto_draft_" + date
-		if v, ok := srv.store.GetSetting(seedKey); !ok || v != "1" {
-			_ = srv.store.SetSetting(seedKey, "1")
-			if prop, err := srv.assistant.GenerateDailyDraft(context.Background(), date, "builtin"); err == nil {
-				pendingProposals = append(pendingProposals, prop)
+	if isRealToday && len(pendingProposals) == 0 && len(pv.Tasks) > 0 && srv.assistant != nil {
+		clockMin := now.Hour()*60 + now.Minute()
+		autoDate := date
+		needDraft := len(blocks) == 0
+		if clockMin >= 21*60 || clockMin < 4*60 {
+			autoDate = todayTime.AddDate(0, 0, 1).Format("2006-01-02")
+			tomBlocks, _ := srv.store.ListDailyBlocks(autoDate)
+			needDraft = len(tomBlocks) == 0
+		}
+		if needDraft {
+			seedKey := "auto_draft_v2_" + autoDate
+			if v, ok := srv.store.GetSetting(seedKey); !ok || v != "1" {
+				_ = srv.store.SetSetting(seedKey, "1")
+				if prop, err := srv.assistant.GenerateDailyDraft(context.Background(), autoDate, "builtin"); err == nil {
+					pendingProposals = append(pendingProposals, prop)
+				}
 			}
 		}
 	}
@@ -350,6 +362,72 @@ func (srv *Server) handlePlanDay(w http.ResponseWriter, r *http.Request) {
 	}
 	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, prop)
+}
+
+func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text      string `json:"text"`
+		Immediate bool   `json:"immediate"`
+		Date      string `json:"date"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	if text == "" {
+		writeErr(w, http.StatusBadRequest, "请输入你的目标")
+		return
+	}
+	if !body.Immediate {
+		note, err := srv.store.CreateChangeNote("[目标] "+text, nil)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		srv.fireAgentWebhook("goal.created", note)
+		srv.scheduleMuseFallback(note, body.Date, 10*time.Minute)
+		srv.triggerAsyncSync()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"note":    note,
+			"message": "已发给 Muse 规划（10 分钟未回将由内置助手自动生成蓝图草案）",
+		})
+		return
+	}
+	if srv.assistant == nil {
+		writeErr(w, http.StatusServiceUnavailable, "assistant unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	prop, err := srv.assistant.GenerateGoalBlueprintProposal(ctx, text, body.Date)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proposal": prop,
+		"message":  "已生成阶段蓝图与日程草案，请确认应用",
+	})
+}
+
+func (srv *Server) handleClassifyAI(w http.ResponseWriter, r *http.Request) {
+	if srv.assistant == nil {
+		writeErr(w, http.StatusServiceUnavailable, "assistant unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	res, err := srv.assistant.ClassifyOtherAppsWithAI(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if res.TotalSpans > 0 {
+		srv.triggerAsyncSync()
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (srv *Server) handleListAnchors(w http.ResponseWriter, r *http.Request) {

@@ -807,6 +807,88 @@ ON CONFLICT(id) DO UPDATE SET
 					_ = logChange(tx, "daily_blocks", bid, s.SelfID)
 				}
 			}
+
+		case model.OpUpsertBlueprint:
+			if op.Blueprint == nil || strings.TrimSpace(op.Blueprint.Title) == "" {
+				continue
+			}
+			// Find or create active stage_plan
+			var planID string
+			if err := tx.QueryRow(`SELECT id FROM stage_plans WHERE deleted=0 AND active=1 ORDER BY updated_at DESC LIMIT 1`).Scan(&planID); err != nil {
+				planID = model.NewID()
+			}
+			if _, err := tx.Exec(`
+INSERT INTO stage_plans(id, device_id, title, guardrail, active, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,1,?,?,0)
+ON CONFLICT(id) DO UPDATE SET
+  title=excluded.title,
+  guardrail=excluded.guardrail,
+  active=1,
+  tz_offset_min=excluded.tz_offset_min,
+  updated_at=excluded.updated_at,
+  deleted=0`,
+				planID, s.SelfID, strings.TrimSpace(op.Blueprint.Title), strings.TrimSpace(op.Blueprint.Guardrail), tz, now,
+			); err != nil {
+				return model.PlanProposal{}, err
+			}
+			if err := logChange(tx, "stage_plans", planID, s.SelfID); err != nil {
+				return model.PlanProposal{}, err
+			}
+			if len(op.Blueprint.Tasks) > 0 {
+				// Soft-delete existing active tasks under this plan
+				rows, err := tx.Query(`SELECT id FROM plan_tasks WHERE plan_id=? AND deleted=0`, planID)
+				if err == nil {
+					var oldIDs []string
+					for rows.Next() {
+						var oid string
+						if rows.Scan(&oid) == nil {
+							oldIDs = append(oldIDs, oid)
+						}
+					}
+					rows.Close()
+					for _, oid := range oldIDs {
+						_, _ = tx.Exec(`UPDATE plan_tasks SET deleted=1, updated_at=? WHERE id=?`, now, oid)
+						_ = logChange(tx, "plan_tasks", oid, s.SelfID)
+					}
+				}
+				for idx, ts := range op.Blueprint.Tasks {
+					title := strings.TrimSpace(ts.Title)
+					if title == "" {
+						continue
+					}
+					tid := model.NewID()
+					code := strings.TrimSpace(ts.Code)
+					if code == "" {
+						code = fmt.Sprintf("T%d", idx+1)
+					}
+					targetMin := ts.TargetDailyMin
+					if targetMin <= 0 {
+						targetMin = 45
+					}
+					chkItems := make([]model.ChecklistItem, 0, len(ts.Checklist))
+					for _, ct := range ts.Checklist {
+						ct = strings.TrimSpace(ct)
+						if ct != "" {
+							chkItems = append(chkItems, model.ChecklistItem{ID: model.NewID(), Text: ct, Done: false})
+						}
+					}
+					chkBytes, _ := json.Marshal(chkItems)
+					if _, err := tx.Exec(`
+INSERT INTO plan_tasks(
+  id, plan_id, device_id, code, group_name, deadline, title, target_daily_min, match_pattern,
+  status, sort_order, checklist_json, tz_offset_min, updated_at, deleted
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+						tid, planID, s.SelfID, code, strings.TrimSpace(ts.GroupName), strings.TrimSpace(ts.Deadline),
+						title, targetMin, strings.TrimSpace(ts.MatchPattern), model.TaskStatusActive, idx,
+						string(chkBytes), tz, now,
+					); err != nil {
+						return model.PlanProposal{}, err
+					}
+					if err := logChange(tx, "plan_tasks", tid, s.SelfID); err != nil {
+						return model.PlanProposal{}, err
+					}
+				}
+			}
 		}
 	}
 
@@ -860,4 +942,48 @@ func (s *Store) RejectProposal(id string) (model.PlanProposal, error) {
 	p.Status = model.ProposalRejected
 	p.UpdatedAt = now
 	return p, nil
+}
+
+// ReclassifyOtherSpansByApp updates recent activity_spans for `app` that are still
+// in category='other' to `newCat`, logging each updated span into change_log for sync.
+func (s *Store) ReclassifyOtherSpansByApp(app, newCat string) (int, error) {
+	if strings.TrimSpace(app) == "" || !model.ValidCategory(newCat) || newCat == model.CatOther {
+		return 0, nil
+	}
+	sinceMs := time.Now().AddDate(0, 0, -14).UnixMilli()
+	now := nowMs()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM activity_spans WHERE deleted=0 AND app=? AND category='other' AND started_at >= ?`, app, sinceMs)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE activity_spans SET category=?, updated_at=? WHERE id=?`, newCat, now, id); err != nil {
+			return 0, err
+		}
+		if err := logChange(tx, "activity_spans", id, s.SelfID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
 }

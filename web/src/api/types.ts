@@ -377,6 +377,7 @@ export interface ProposalOp {
   timeOfDay?: string
   weekday?: number
   pinned?: boolean
+  blueprint?: { title: string; guardrail?: string; tasks?: { title: string; targetDailyMin?: number }[] }
 }
 
 export interface PlanProposal {
@@ -494,4 +495,6 @@ export interface Api {
   upsertAnchor(input: { id?: string; kind: 'event' | 'rhythm'; title: string; timeOfDay: string; date?: string; weekday?: number; pinned?: boolean }): Promise<AnchorView>
   deleteAnchor(id: string): Promise<void>
   addAnchorScore(id: string, input: { date?: string; score: string; detail?: string }): Promise<AnchorView>
+  generateGoalBlueprint(input: { text: string; immediate: boolean; date?: string }): Promise<{ message?: string; proposal?: PlanProposal; note?: ChangeNote }>
+  classifyAI(): Promise<{ classified: { app: string; label: string; category: string; updatedSpans: number }[]; totalUpdatedSpans: number; usedAi: boolean }>
 }

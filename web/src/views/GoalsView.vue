@@ -53,17 +53,13 @@ async function submitOneSentenceGoal(immediate: boolean) {
   if (!txt || goalBusy.value) return
   goalBusy.value = true
   try {
-    const res = await api.createChangeNote({
-      content: `[目标] ${txt}`,
-      autoPropose: immediate,
+    const res = await api.generateGoalBlueprint({
+      text: txt,
+      immediate,
       date: todayKey(),
     })
     goalPrompt.value = ''
-    if (res.proposal) {
-      showToast('已生成目标与日程草案，请回「今天」确认应用', 'ok')
-    } else {
-      showToast('已发给 Muse，排好后会推送草案让你确认', 'ok')
-    }
+    showToast(res.message || (res.proposal ? '已生成阶段蓝图草案，请回「今天」确认应用' : '已发给 Muse 规划'), 'ok')
   } catch (e) {
     showToast(errorMessage(e), 'error')
   } finally {
@@ -140,45 +136,45 @@ const WEEKDAY_LABELS = ['每周日', '每周一', '每周二', '每周三', '每
 
 <template>
   <div class="goals-page">
+    <!-- One-Sentence Goal Generator (drives Stage Blueprint + Anchors + Schedule) -->
+    <section class="app-card cfg-card">
+      <div class="cfg-head">
+        <strong>一句话定目标</strong>
+        <span class="muted" style="font-size: 12px">自动生成阶段蓝图、锚点与推进格草案</span>
+      </div>
+      <textarea
+        v-model="goalPrompt"
+        class="textarea"
+        rows="2"
+        placeholder="例如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文，每天抽 20 分钟练英语或运动…"
+        :disabled="goalBusy"
+      ></textarea>
+      <div style="display: flex; justify-content: flex-end; gap: 8px">
+        <button
+          type="button"
+          class="btn btn-soft btn-sm"
+          :disabled="goalBusy || !goalPrompt.trim()"
+          @click="submitOneSentenceGoal(true)"
+        >
+          {{ goalBusy ? '生成中…' : '立即生成蓝图草案' }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          :disabled="goalBusy || !goalPrompt.trim()"
+          @click="submitOneSentenceGoal(false)"
+        >
+          交给 Muse 规划
+        </button>
+      </div>
+    </section>
+
     <div class="seg-switch" role="tablist" aria-label="目标视图">
       <button type="button" :class="{ active: section === 'anchors' }" @click="section = 'anchors'">锚点与红线</button>
       <button type="button" :class="{ active: section === 'blueprint' }" @click="section = 'blueprint'">阶段蓝图</button>
     </div>
 
     <template v-if="section === 'anchors'">
-      <!-- 0. One-Sentence Goal Generator -->
-      <section class="app-card cfg-card">
-        <div class="cfg-head">
-          <strong>一句话定目标</strong>
-          <span class="muted" style="font-size: 12px">说清方向，交给 Muse 或助手拆成日程与待办</span>
-        </div>
-        <textarea
-          v-model="goalPrompt"
-          class="textarea"
-          rows="2"
-          placeholder="例如：3月中旬甘肃省考重点资料分析和申论，还要写本科毕业论文，每天抽 20 分钟练英语或运动…"
-          :disabled="goalBusy"
-        ></textarea>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button
-            type="button"
-            class="btn btn-soft btn-sm"
-            :disabled="goalBusy || !goalPrompt.trim()"
-            @click="submitOneSentenceGoal(true)"
-          >
-            立即出草案
-          </button>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            :disabled="goalBusy || !goalPrompt.trim()"
-            @click="submitOneSentenceGoal(false)"
-          >
-            {{ goalBusy ? '发送中…' : '交给 Muse 规划' }}
-          </button>
-        </div>
-      </section>
-
       <!-- 1. Guardrails & Proposal Mode -->
       <section class="app-card cfg-card">
         <div class="cfg-head">

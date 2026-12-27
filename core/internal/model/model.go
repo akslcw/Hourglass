@@ -325,7 +325,26 @@ const (
 	OpMarkDayReported = "mark_day_reported"
 	OpUpsertAnchor    = "upsert_anchor"
 	OpDeleteBlock     = "delete_block"
+	OpUpsertBlueprint = "upsert_blueprint"
 )
+
+// BlueprintTaskSpec defines one generated module in a StagePlan blueprint proposal.
+type BlueprintTaskSpec struct {
+	Code           string   `json:"code"`
+	GroupName      string   `json:"groupName"`
+	Deadline       string   `json:"deadline,omitempty"`
+	Title          string   `json:"title"`
+	TargetDailyMin int      `json:"targetDailyMin"`
+	MatchPattern   string   `json:"matchPattern,omitempty"`
+	Checklist      []string `json:"checklist,omitempty"`
+}
+
+// BlueprintSpec replaces/updates the active StagePlan and its PlanTasks atomically on approval.
+type BlueprintSpec struct {
+	Title     string              `json:"title"`
+	Guardrail string              `json:"guardrail"`
+	Tasks     []BlueprintTaskSpec `json:"tasks"`
+}
 
 // ProposalOp is a single structured change inside a PlanProposal.
 type ProposalOp struct {
@@ -341,8 +360,9 @@ type ProposalOp struct {
 	Note      string `json:"note,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	TimeOfDay string `json:"timeOfDay,omitempty"`
-	Weekday   *int   `json:"weekday,omitempty"`
-	Pinned    *bool  `json:"pinned,omitempty"`
+	Weekday   *int           `json:"weekday,omitempty"`
+	Pinned    *bool          `json:"pinned,omitempty"`
+	Blueprint *BlueprintSpec `json:"blueprint,omitempty"`
 }
 
 // PlanProposal is an AI-generated schedule/rebalance draft awaiting user confirmation.

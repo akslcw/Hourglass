@@ -920,5 +920,7 @@ export function createMockApi(): Api {
         scores: [{ date: input.date ?? todayKey(), score: input.score, detail: input.detail, createdAt: Date.now() }],
         updatedAt: Date.now(),
       }),
+    generateGoalBlueprint: () => delay({ message: '已生成蓝图草案' }),
+    classifyAI: () => delay({ classified: [], totalUpdatedSpans: 0, usedAi: false }),
   }
 }
