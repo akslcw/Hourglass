@@ -28,7 +28,7 @@ data class AppUpdateInfo(
 
 object AppUpdater {
   private const val CONNECT_TIMEOUT_MS = 6000
-  private const val READ_TIMEOUT_MS = 30000
+  private const val READ_TIMEOUT_MS = 90000
 
   suspend fun checkUpdate(context: Context): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
     val prefs = PrefsStore(context)
@@ -85,8 +85,13 @@ object AppUpdater {
 
     val urlStr = if (info.downloadUrl.startsWith("http")) info.downloadUrl else "${info.baseUrl}${info.downloadUrl}"
     val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-    val outFile = File(dir, "hourglass-update.apk")
-    val tmpFile = File(dir, "hourglass-update.apk.part")
+    dir.listFiles()?.forEach { f ->
+      if (f.isFile && (f.name.endsWith(".apk") || f.name.endsWith(".part"))) {
+        f.delete()
+      }
+    }
+    val outFile = File(dir, "hourglass-v${info.versionCode}-${System.currentTimeMillis()}.apk")
+    val tmpFile = File(dir, "hourglass-v${info.versionCode}.apk.part")
 
     try {
       val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -155,6 +160,7 @@ object AppUpdater {
       setDataAndType(uri, "application/vnd.android.package-archive")
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     context.startActivity(intent)
   }
