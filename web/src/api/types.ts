@@ -303,6 +303,103 @@ export interface Trends {
   days: TrendDay[]
 }
 
+export interface AnchorScore {
+  date: string
+  score: string
+  detail?: string
+  createdAt: number
+}
+
+export interface AnchorView {
+  id: string
+  kind: 'event' | 'rhythm'
+  title: string
+  timeOfDay: string
+  date?: string
+  weekday: number
+  pinned: boolean
+  scores: AnchorScore[]
+  updatedAt: number
+  daysUntil?: number
+  nextDate?: string
+  actualClock?: string
+}
+
+export interface DailyBlockView {
+  id: string
+  date: string
+  slot: 'morning' | 'afternoon' | 'evening' | 'flex' | 'habit'
+  title: string
+  targetMin: number
+  taskId?: string
+  status: 'todo' | 'done' | 'carried' | 'reported_off'
+  source: string
+  note?: string
+  sortOrder: number
+  completedAt?: number
+  updatedAt: number
+  actualMin: number
+}
+
+export interface WeekDayDot {
+  date: string
+  weekday: number
+  doneCount: number
+  totalCount: number
+  reportedOff: boolean
+  hasAnchor: boolean
+  anchorTitle?: string
+}
+
+export interface ChangeNote {
+  id: string
+  content: string
+  affectedDates: string[]
+  status: 'open' | 'proposed' | 'applied' | 'dismissed'
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProposalOp {
+  op: string
+  blockId?: string
+  anchorId?: string
+  date?: string
+  slot?: string
+  title?: string
+  targetMin?: number
+  taskId?: string
+  status?: string
+  note?: string
+  kind?: string
+  timeOfDay?: string
+  weekday?: number
+  pinned?: boolean
+}
+
+export interface PlanProposal {
+  id: string
+  noteId?: string
+  author: string
+  summary: string
+  ops: ProposalOp[]
+  status: 'pending' | 'applied' | 'rejected'
+  createdAt: number
+  appliedAt?: number
+  updatedAt: number
+}
+
+export interface OrbitSnapshot {
+  date: string
+  wakeClock?: string
+  lastActiveClock?: string
+  anchors: AnchorView[]
+  dailyBlocks: DailyBlockView[]
+  weekRhythm: WeekDayDot[]
+  changeNotes: ChangeNote[]
+  pendingProposals: PlanProposal[]
+}
+
 export interface Api {
   status(): Promise<Status>
   timeline(date: string): Promise<Timeline>
@@ -336,4 +433,11 @@ export interface Api {
   note(text: string, at?: number, taskId?: string): Promise<NoteResult>
   testAssistant(input?: AssistantTestInput): Promise<AssistantTestResult>
   trends(days: number): Promise<Trends>
+  orbit(date: string): Promise<OrbitSnapshot>
+  upsertDailyBlock(input: { id?: string; date: string; slot: string; title: string; targetMin?: number; status?: string; note?: string }): Promise<DailyBlockView>
+  patchDailyBlock(id: string, patch: { status?: string; title?: string; slot?: string; targetMin?: number; date?: string }): Promise<DailyBlockView>
+  deleteDailyBlock(id: string): Promise<void>
+  createChangeNote(input: { content: string; affectedDates?: string[]; autoPropose?: boolean; date?: string }): Promise<{ note: ChangeNote; proposal?: PlanProposal }>
+  applyProposal(id: string): Promise<PlanProposal>
+  rejectProposal(id: string): Promise<PlanProposal>
 }

@@ -13,6 +13,7 @@ import AppDetailModal from '../components/AppDetailModal.vue'
 import AssistantPanel from '../components/AssistantPanel.vue'
 import LifeCard from '../components/LifeCard.vue'
 import OfflineCard from '../components/OfflineCard.vue'
+import OrbitCard from '../components/OrbitCard.vue'
 import RhythmBar from '../components/RhythmBar.vue'
 
 const route = useRoute()
@@ -291,6 +292,9 @@ async function jumpToSegment(segId: string) {
         回今天
       </button>
     </div>
+
+    <!-- Orbit v0.6: Anchor Strip + Pending Proposals + Elastic Daily Blocks + Change Board -->
+    <OrbitCard :date="selectedDate" @updated="loadAll(selectedDate, true)" />
 
     <!-- Hero Rhythm Overview Card -->
     <RhythmBar

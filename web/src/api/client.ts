@@ -124,5 +124,14 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     },
     testAssistant: (input) => r('POST', '/api/assistant/test', input ?? {}),
     trends: (days) => r('GET', `/api/trends?days=${days}`),
+    orbit: (date) => r('GET', `/api/orbit?date=${q(date)}`),
+    upsertDailyBlock: (input) => r('POST', '/api/daily-blocks', input),
+    patchDailyBlock: (id, patch) => r('PATCH', `/api/daily-blocks/${q(id)}`, patch),
+    deleteDailyBlock: async (id) => {
+      await r('DELETE', `/api/daily-blocks/${q(id)}`)
+    },
+    createChangeNote: (input) => r('POST', '/api/change-notes', input),
+    applyProposal: (id) => r('POST', `/api/proposals/${q(id)}/apply`, {}),
+    rejectProposal: (id) => r('POST', `/api/proposals/${q(id)}/reject`, {}),
   }
 }

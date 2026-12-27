@@ -47,6 +47,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY changed)
     Q_PROPERTY(QVariantList aiChatMessages READ aiChatMessages NOTIFY changed)
 
+    Q_PROPERTY(QVariantList anchors READ anchors NOTIFY changed)
+    Q_PROPERTY(QVariantList dailyBlocks READ dailyBlocks NOTIFY changed)
+    Q_PROPERTY(QVariantList weekRhythm READ weekRhythm NOTIFY changed)
+    Q_PROPERTY(QVariantList pendingProposals READ pendingProposals NOTIFY changed)
+    Q_PROPERTY(bool orbitBusy READ orbitBusy NOTIFY changed)
+
 public:
     explicit Backend(QObject *parent = nullptr);
 
@@ -85,6 +91,12 @@ public:
     bool aiBusy() const { return m_aiBusy; }
     QVariantList aiChatMessages() const { return m_aiChatMessages; }
 
+    QVariantList anchors() const { return m_anchors; }
+    QVariantList dailyBlocks() const { return m_dailyBlocks; }
+    QVariantList weekRhythm() const { return m_weekRhythm; }
+    QVariantList pendingProposals() const { return m_pendingProposals; }
+    bool orbitBusy() const { return m_orbitBusy; }
+
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void stepDate(int deltaDays);
     Q_INVOKABLE void goToday();
@@ -105,6 +117,11 @@ public:
     Q_INVOKABLE void generateReview();
     Q_INVOKABLE void sendChatMessage(const QString &text);
     Q_INVOKABLE void clearChat();
+    Q_INVOKABLE void toggleDailyBlock(const QString &blockId, const QString &currentStatus);
+    Q_INVOKABLE void addDailyBlock(const QString &title, const QString &slot, int targetMin);
+    Q_INVOKABLE void submitChangeNote(const QString &text, bool autoPropose);
+    Q_INVOKABLE void applyProposal(const QString &proposalId);
+    Q_INVOKABLE void rejectProposal(const QString &proposalId);
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
     Q_INVOKABLE static QString formatClock(qint64 epochMs);
@@ -127,6 +144,7 @@ private:
     void rebuildFilteredModules();
     void fetchTimeline();
     void fetchPlan();
+    void fetchOrbit();
     void fetchStatus();
     void fetchSettings();
     void sendJson(const QByteArray &method, const QString &path, const QJsonObject &body, std::function<void(bool, const QJsonObject &, const QString &)> cb);
@@ -170,4 +188,10 @@ private:
     QString m_reviewModel;
     bool m_aiBusy = false;
     QVariantList m_aiChatMessages;
+
+    QVariantList m_anchors;
+    QVariantList m_dailyBlocks;
+    QVariantList m_weekRhythm;
+    QVariantList m_pendingProposals;
+    bool m_orbitBusy = false;
 };

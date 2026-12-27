@@ -449,4 +449,137 @@ object SyncClient {
       Result.failure(e)
     }
   }
+
+  // ---- v0.6 Orbit (Anchors, Elastic Daily Blocks, Change Board, Proposals) ----
+
+  data class OrbitAnchor(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val timeOfDay: String,
+    val badge: String,
+  )
+
+  data class OrbitBlock(
+    val id: String,
+    val slot: String,
+    val title: String,
+    val targetMin: Int,
+    val actualMin: Int,
+    val status: String,
+    val note: String,
+  )
+
+  data class OrbitProposal(
+    val id: String,
+    val author: String,
+    val summary: String,
+    val opCount: Int,
+  )
+
+  data class OrbitSnapshot(
+    val date: String,
+    val anchors: List<OrbitAnchor>,
+    val dailyBlocks: List<OrbitBlock>,
+    val pendingProposals: List<OrbitProposal>,
+  )
+
+  suspend fun fetchOrbit(context: Context): Result<OrbitSnapshot?> = withContext(Dispatchers.IO) {
+    val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
+    val activeUrl = pingHost(cfg.urls).getOrNull()?.first
+      ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+    try {
+      val conn = (URL("$activeUrl/sync/v1/orbit").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+      }
+      try {
+        if (conn.responseCode == 404) return@withContext Result.success(null)
+        if (conn.responseCode !in 200..299) {
+          return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
+        }
+        val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        val anchorsArr = obj.optJSONArray("anchors") ?: JSONArray()
+        val anchors = buildList {
+          for (i in 0 until anchorsArr.length()) {
+            val a = anchorsArr.optJSONObject(i) ?: continue
+            val kind = a.optString("kind", "event")
+            val badge = when {
+              a.has("daysUntil") -> {
+                val d = a.optInt("daysUntil")
+                if (d == 0) "就在今天" else "剩 $d 天"
+              }
+              a.optString("actualClock").isNotBlank() -> "今 ${a.optString("actualClock")}"
+              else -> ""
+            }
+            add(
+              OrbitAnchor(
+                id = a.optString("id"),
+                kind = kind,
+                title = a.optString("title"),
+                timeOfDay = a.optString("timeOfDay"),
+                badge = badge,
+              ),
+            )
+          }
+        }
+        val blocksArr = obj.optJSONArray("dailyBlocks") ?: JSONArray()
+        val blocks = buildList {
+          for (i in 0 until blocksArr.length()) {
+            val b = blocksArr.optJSONObject(i) ?: continue
+            add(
+              OrbitBlock(
+                id = b.optString("id"),
+                slot = b.optString("slot", "morning"),
+                title = b.optString("title"),
+                targetMin = b.optInt("targetMin", 0),
+                actualMin = b.optInt("actualMin", 0),
+                status = b.optString("status", "todo"),
+                note = b.optString("note"),
+              ),
+            )
+          }
+        }
+        val propsArr = obj.optJSONArray("pendingProposals") ?: JSONArray()
+        val proposals = buildList {
+          for (i in 0 until propsArr.length()) {
+            val p = propsArr.optJSONObject(i) ?: continue
+            val author = p.optString("author", "builtin")
+            add(
+              OrbitProposal(
+                id = p.optString("id"),
+                author = if (author == "builtin" || author.isBlank()) "沙漏助手" else author,
+                summary = p.optString("summary"),
+                opCount = p.optJSONArray("ops")?.length() ?: 0,
+              ),
+            )
+          }
+        }
+        Result.success(OrbitSnapshot(obj.optString("date"), anchors, blocks, proposals))
+      } finally {
+        conn.disconnect()
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun toggleDailyBlock(context: Context, blockId: String, nextStatus: String): Result<Unit> =
+    planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", JSONObject().put("status", nextStatus))
+
+  suspend fun submitChangeNote(context: Context, content: String, autoPropose: Boolean): Result<Unit> =
+    planRequest(
+      context,
+      "POST",
+      "/sync/v1/change-notes",
+      JSONObject().put("content", content.trim()).put("autoPropose", autoPropose),
+    )
+
+  suspend fun applyProposal(context: Context, proposalId: String): Result<Unit> =
+    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/apply", JSONObject())
+
+  suspend fun rejectProposal(context: Context, proposalId: String): Result<Unit> =
+    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/reject", JSONObject())
 }

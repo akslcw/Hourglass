@@ -1358,6 +1358,17 @@ private fun TodayTab(
     }
   }
 
+  // 1.4 Orbit v0.6: Immovable Anchors + Pending Proposals + Elastic Daily Blocks + Change Board
+  OrbitSection(
+    refreshKey = mergedSummary,
+    canvasColor = CanvasSand,
+    surfaceColor = SurfaceIvory,
+    hairlineColor = HairlineWarm,
+    inkPrimary = InkEspresso,
+    inkMuted = InkSand,
+    accentColor = SandAccent,
+  )
+
   // 1.5 Compact Today Focus Strip (top 2 tasks, directly tappable)
   TodayFocusStrip(
     plan = mergedSummary?.plan,

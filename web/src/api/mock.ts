@@ -817,5 +817,62 @@ export function createMockApi(): Api {
       })
     },
     deleteDevice: () => delay(undefined),
+    orbit: (date) =>
+      delay({
+        date,
+        wakeClock: '08:12',
+        lastActiveClock: '22:45',
+        anchors: [
+          { id: 'a-mock', kind: 'event', title: '粉笔模考', timeOfDay: '09:00', weekday: 0, pinned: true, scores: [], updatedAt: Date.now(), daysUntil: 3 },
+          { id: 'a-wake', kind: 'rhythm', title: '起床目标', timeOfDay: '08:00', weekday: -1, pinned: true, scores: [], updatedAt: Date.now(), actualClock: '08:12' },
+          { id: 'a-rec', kind: 'rhythm', title: '晚间对账', timeOfDay: '23:30', weekday: -1, pinned: true, scores: [], updatedAt: Date.now(), actualClock: '22:45' },
+        ],
+        dailyBlocks: [],
+        weekRhythm: [],
+        changeNotes: [],
+        pendingProposals: [],
+      }),
+    upsertDailyBlock: (input) =>
+      delay({
+        id: input.id ?? nextId('blk'),
+        date: input.date,
+        slot: (input.slot as 'morning') || 'morning',
+        title: input.title,
+        targetMin: input.targetMin ?? 30,
+        status: (input.status as 'todo') || 'todo',
+        source: 'user',
+        sortOrder: 0,
+        updatedAt: Date.now(),
+        actualMin: 0,
+      }),
+    patchDailyBlock: (id, patch) =>
+      delay({
+        id,
+        date: patch.date ?? todayKey(),
+        slot: (patch.slot as 'morning') || 'morning',
+        title: patch.title ?? '任务格',
+        targetMin: patch.targetMin ?? 30,
+        status: (patch.status as 'todo') || 'todo',
+        source: 'user',
+        sortOrder: 0,
+        updatedAt: Date.now(),
+        actualMin: 0,
+      }),
+    deleteDailyBlock: () => delay(undefined),
+    createChangeNote: (input) =>
+      delay({
+        note: {
+          id: nextId('cn'),
+          content: input.content,
+          affectedDates: input.affectedDates ?? [],
+          status: 'open',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      }),
+    applyProposal: (id) =>
+      delay({ id, author: 'builtin', summary: '', ops: [], status: 'applied', createdAt: Date.now(), updatedAt: Date.now() }),
+    rejectProposal: (id) =>
+      delay({ id, author: 'builtin', summary: '', ops: [], status: 'rejected', createdAt: Date.now(), updatedAt: Date.now() }),
   }
 }

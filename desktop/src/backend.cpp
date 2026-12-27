@@ -140,6 +140,7 @@ void Backend::refresh() {
     fetchStatus();
     fetchTimeline();
     fetchPlan();
+    fetchOrbit();
     fetchSettings();
 }
 
@@ -825,4 +826,167 @@ void Backend::sendChatMessage(const QString &text) {
 void Backend::clearChat() {
     m_aiChatMessages.clear();
     emit changed();
+}
+
+static QString slotLabelCN(const QString &slot) {
+    if (slot == "morning") return QStringLiteral("上午");
+    if (slot == "afternoon") return QStringLiteral("下午");
+    if (slot == "evening") return QStringLiteral("晚间");
+    if (slot == "flex") return QStringLiteral("换脑");
+    if (slot == "habit") return QStringLiteral("小格");
+    return slot;
+}
+
+void Backend::fetchOrbit() {
+    sendJson("GET", QStringLiteral("/api/orbit?date=") + m_date, {},
+             [this](bool ok, const QJsonObject &obj, const QString &) {
+                 if (!ok)
+                     return;
+                 m_anchors.clear();
+                 for (const QJsonValue &v : obj.value("anchors").toArray()) {
+                     const QJsonObject a = v.toObject();
+                     QVariantMap m;
+                     m["id"] = a.value("id").toString();
+                     m["kind"] = a.value("kind").toString();
+                     m["title"] = a.value("title").toString();
+                     m["timeOfDay"] = a.value("timeOfDay").toString();
+                     m["actualClock"] = a.value("actualClock").toString();
+                     if (a.contains("daysUntil")) {
+                         const int d = a.value("daysUntil").toInt();
+                         m["badge"] = (d == 0) ? QStringLiteral("就在今天") : QStringLiteral("剩 %1 天").arg(d);
+                     } else if (!a.value("actualClock").toString().isEmpty()) {
+                         m["badge"] = QStringLiteral("今 ") + a.value("actualClock").toString();
+                     } else {
+                         m["badge"] = QString();
+                     }
+                     m_anchors.append(m);
+                 }
+
+                 m_dailyBlocks.clear();
+                 for (const QJsonValue &v : obj.value("dailyBlocks").toArray()) {
+                     const QJsonObject b = v.toObject();
+                     QVariantMap m;
+                     m["id"] = b.value("id").toString();
+                     m["slot"] = b.value("slot").toString();
+                     m["slotLabel"] = slotLabelCN(b.value("slot").toString());
+                     m["title"] = b.value("title").toString();
+                     m["targetMin"] = b.value("targetMin").toInt();
+                     m["actualMin"] = b.value("actualMin").toInt();
+                     m["status"] = b.value("status").toString();
+                     m["done"] = (b.value("status").toString() == "done");
+                     m["reportedOff"] = (b.value("status").toString() == "reported_off");
+                     m["note"] = b.value("note").toString();
+                     m_dailyBlocks.append(m);
+                 }
+
+                 m_weekRhythm.clear();
+                 for (const QJsonValue &v : obj.value("weekRhythm").toArray()) {
+                     m_weekRhythm.append(v.toObject().toVariantMap());
+                 }
+
+                 m_pendingProposals.clear();
+                 for (const QJsonValue &v : obj.value("pendingProposals").toArray()) {
+                     const QJsonObject p = v.toObject();
+                     QVariantMap m;
+                     m["id"] = p.value("id").toString();
+                     const QString author = p.value("author").toString();
+                     m["authorLabel"] = (author == "builtin" || author.isEmpty()) ? QStringLiteral("沙漏助手") : author;
+                     m["summary"] = p.value("summary").toString();
+                     m["opCount"] = p.value("ops").toArray().size();
+                     m_pendingProposals.append(m);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::toggleDailyBlock(const QString &blockId, const QString &currentStatus) {
+    if (currentStatus == "reported_off")
+        return;
+    const QString next = (currentStatus == "done") ? QStringLiteral("todo") : QStringLiteral("done");
+    sendJson("PATCH", QStringLiteral("/api/daily-blocks/") + blockId, QJsonObject{{"status", next}},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok)
+                     fetchOrbit();
+                 else
+                     setStatusMessage(QStringLiteral("更新失败：") + err);
+             });
+}
+
+void Backend::addDailyBlock(const QString &title, const QString &slot, int targetMin) {
+    const QString clean = title.trimmed();
+    if (clean.isEmpty())
+        return;
+    QJsonObject body{
+        {"date", m_date},
+        {"slot", slot.isEmpty() ? QStringLiteral("morning") : slot},
+        {"title", clean},
+        {"targetMin", targetMin > 0 ? targetMin : 30},
+        {"status", QStringLiteral("todo")},
+    };
+    sendJson("POST", QStringLiteral("/api/daily-blocks"), body,
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已新增今日推进格"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("新增失败：") + err);
+                 }
+             });
+}
+
+void Backend::submitChangeNote(const QString &text, bool autoPropose) {
+    const QString clean = text.trimmed();
+    if (clean.isEmpty() || m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    QJsonObject body{
+        {"content", clean},
+        {"autoPropose", autoPropose},
+        {"date", m_date},
+    };
+    sendJson("POST", QStringLiteral("/api/change-notes"), body,
+             [this, autoPropose](bool ok, const QJsonObject &obj, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     if (autoPropose && obj.contains("proposal"))
+                         setStatusMessage(QStringLiteral("已生成重排草案，请确认应用"));
+                     else
+                         setStatusMessage(QStringLiteral("已记入变动板，等待 Muse / AI 处理"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("提交变动失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::applyProposal(const QString &proposalId) {
+    if (m_orbitBusy)
+        return;
+    m_orbitBusy = true;
+    emit changed();
+    sendJson("POST", QStringLiteral("/api/proposals/") + proposalId + QStringLiteral("/apply"), QJsonObject{},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 m_orbitBusy = false;
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("草案已应用到轨道并同步云端"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("应用草案失败：") + err);
+                 }
+                 emit changed();
+             });
+}
+
+void Backend::rejectProposal(const QString &proposalId) {
+    sendJson("POST", QStringLiteral("/api/proposals/") + proposalId + QStringLiteral("/reject"), QJsonObject{},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已忽略该草案"));
+                     fetchOrbit();
+                 } else {
+                     setStatusMessage(QStringLiteral("操作失败：") + err);
+                 }
+             });
 }
