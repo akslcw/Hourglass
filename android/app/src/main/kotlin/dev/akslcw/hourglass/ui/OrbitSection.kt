@@ -69,16 +69,31 @@ private fun formatDurationCompact(ms: Long): String {
   }
 }
 
+private val SAY_INTENT_OPTIONS = listOf(
+  "change" to "变动",
+  "todo" to "待办",
+  "block" to "加格",
+  "note" to "补记",
+  "ask" to "提问",
+)
+
 private fun detectSayIntent(raw: String): Pair<String, String> {
   val t = raw.trim()
   return when {
     t.startsWith("待办") || t.startsWith("代办") || t.startsWith("记得") || t.startsWith("别忘了") || t.startsWith("todo", ignoreCase = true) ->
       "todo" to "待办"
-    t.startsWith("加一格") || t.startsWith("加格") || t.startsWith("补一格") || t.startsWith("排一格") ->
+    t.startsWith("加一格") || t.startsWith("加格") || t.startsWith("补一格") || t.startsWith("排一格") || t.startsWith("新增推进格") || t.startsWith("加个任务") ->
       "block" to "加格"
-    t.contains("?") || t.contains("？") || listOf("够吗", "怎么样", "怎么办", "怎么排", "帮我分析", "建议", "为什么").any { t.contains(it) } ->
+    t.contains("?") || t.contains("？") || listOf("够吗", "怎么样", "怎么办", "怎么排", "帮我分析", "给我建议", "复盘一下", "进度如何", "为什么").any { t.contains(it) } ->
       "ask" to "提问"
-    Regex("\\d{1,2}\\s*[号日]").containsMatchIn(t) || listOf("明天", "后天", "下周", "跨年", "重排", "匀一下", "挪到", "改计划", "缓不过来", "帮我排", "有事", "请假", "报备").any { t.contains(it) } ->
+    Regex("\\d{1,2}\\s*[号日]").containsMatchIn(t) ||
+      listOf(
+        "明天", "后天", "下周", "跨年",
+        "推迟", "顺延", "延期", "延后", "取消", "跳过", "暂停",
+        "重排", "匀一下", "挪到", "挪一下", "改计划", "改天", "改期", "调一下", "调整", "换到", "帮我排",
+        "缓不过来", "有事", "请假", "报备", "不学了", "不做了", "学不动", "休息", "放假", "没空", "太累", "状态不好",
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天",
+      ).any { t.contains(it) } ->
       "change" to "变动"
     else -> "note" to "补记"
   }
@@ -104,6 +119,7 @@ fun OrbitSection(
 
   var snapshot by remember { mutableStateOf<SyncClient.OrbitSnapshot?>(null) }
   var sayText by remember { mutableStateOf("") }
+  var manualIntentKey by remember { mutableStateOf<String?>(null) }
   var busy by remember { mutableStateOf(false) }
   var statusMsg by remember { mutableStateOf<String?>(null) }
   var replyText by remember { mutableStateOf<String?>(null) }
@@ -198,7 +214,9 @@ fun OrbitSection(
   val eventAnchor = snap.anchors.firstOrNull { it.kind == "event" }
   val firstProposal = snap.pendingProposals.firstOrNull()
   val activeDisplayMs = if (snap.activeMs > 0L) snap.activeMs else fallbackActiveMs
-  val (detectedKey, detectedLabel) = detectSayIntent(sayText)
+  val autoIntent = detectSayIntent(sayText)
+  val activeIntentKey = manualIntentKey ?: autoIntent.first
+  val activeIntentLabel = SAY_INTENT_OPTIONS.firstOrNull { it.first == activeIntentKey }?.second ?: autoIntent.second
 
   val dateLabel = remember(snap.date) {
     runCatching {
@@ -782,7 +800,10 @@ fun OrbitSection(
       Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
           value = sayText,
-          onValueChange = { sayText = it },
+          onValueChange = {
+            sayText = it
+            if (it.isBlank()) manualIntentKey = null
+          },
           modifier = Modifier.fillMaxWidth(),
           placeholder = {
             Text("说一句…（待办 / 变动 / 补记 / 提问）", fontSize = 13.sp, color = inkMuted)
@@ -806,12 +827,20 @@ fun OrbitSection(
         ) {
           if (sayText.isNotBlank()) {
             Surface(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable {
+                  val idx = SAY_INTENT_OPTIONS.indexOfFirst { it.first == activeIntentKey }
+                  val next = SAY_INTENT_OPTIONS[(idx + 1).mod(SAY_INTENT_OPTIONS.size)]
+                  manualIntentKey = next.first
+                },
               shape = RoundedCornerShape(999.dp),
               color = accentColor.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
             ) {
               Text(
-                "识别为：$detectedLabel",
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                if (manualIntentKey != null) "已选：$activeIntentLabel ↻" else "识别为：$activeIntentLabel ↻",
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = accentColor,
@@ -835,11 +864,12 @@ fun OrbitSection(
               if (busy || sayText.isBlank()) return@Button
               busy = true
               val txt = sayText
-              val intent = detectedKey
+              val intent = activeIntentKey
               scope.launch {
                 SyncClient.say(context, txt, intent, snap.date)
                   .onSuccess { res ->
                     sayText = ""
+                    manualIntentKey = null
                     if (res.intent == "ask" && res.reply.isNotBlank()) {
                       replyText = res.reply
                       replyModel = res.model

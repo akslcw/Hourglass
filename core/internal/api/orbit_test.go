@@ -614,3 +614,25 @@ func TestGuardrailsSyncAcrossDevices(t *testing.T) {
 		t.Fatalf("expected synced guardrails (180, 23:45, builtin), got (%d, %s, %s)", drift, bed, owner)
 	}
 }
+
+func TestClassifySayIntent(t *testing.T) {
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"今天全部推迟", "change"},
+		{"全部顺延到明天", "change"},
+		{"下午休息不学了", "change"},
+		{"今天太累了，暂停一天", "change"},
+		{"31号去跨年", "change"},
+		{"待办 买一支钢笔", "todo"},
+		{"加一格 晚间练字 30分钟", "block"},
+		{"今天进度怎么样？", "ask"},
+		{"刚吃完午饭", "note"},
+	}
+	for _, tc := range cases {
+		if got := ClassifySayIntent(tc.text); got != tc.want {
+			t.Errorf("ClassifySayIntent(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}

@@ -147,6 +147,35 @@ func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.Plan
 				dates = append(dates, cand.Format("2006-01-02"))
 			}
 		}
+		if len(dates) == 0 {
+			addDate := func(d string) {
+				for _, exist := range dates {
+					if exist == d {
+						return
+					}
+				}
+				dates = append(dates, d)
+			}
+			isOffOrPostpone := false
+			for _, kw := range []string{"推迟", "顺延", "延期", "延后", "取消", "跳过", "暂停", "不学", "不做", "休息", "放假", "有事", "请假", "报备", "太累", "学不动", "没空", "状态不好"} {
+				if strings.Contains(note.Content, kw) {
+					isOffOrPostpone = true
+					break
+				}
+			}
+			if isOffOrPostpone && (strings.Contains(note.Content, "今天") || strings.Contains(note.Content, "今日")) {
+				addDate(tNow.Format("2006-01-02"))
+			}
+			if isOffOrPostpone && (strings.Contains(note.Content, "明天") || strings.Contains(note.Content, "明日")) {
+				addDate(tNow.AddDate(0, 0, 1).Format("2006-01-02"))
+			}
+			if isOffOrPostpone && strings.Contains(note.Content, "后天") {
+				addDate(tNow.AddDate(0, 0, 2).Format("2006-01-02"))
+			}
+			if len(dates) == 0 && isOffOrPostpone {
+				addDate(tNow.Format("2006-01-02"))
+			}
+		}
 	}
 
 	ops := []model.ProposalOp{}
