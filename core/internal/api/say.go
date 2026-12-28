@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -16,6 +17,10 @@ const (
 	SettingGuardrailDriftMin = "guardrail_drift_limit_min"
 	SettingGuardrailBedtime  = "guardrail_bedtime"
 	SettingProposalOwner     = "proposal_owner" // "muse_first" | "builtin" | "muse_only"
+
+	GuardrailsSyncNoteID   = "guardrails-config-v1"
+	GuardrailsSyncNoteDate = "0000-00-00"
+	GuardrailsSyncNoteKind = "guardrails"
 
 	DefaultGuardrailDriftMin = 60
 	DefaultGuardrailBedtime  = "00:00"
@@ -125,16 +130,40 @@ func parseBlockFromSay(text, date string) model.DailyBlock {
 
 func (srv *Server) loadGuardrails() (driftMin int, bedtime string, proposalOwner string) {
 	driftMin = DefaultGuardrailDriftMin
+	bedtime = DefaultGuardrailBedtime
+	proposalOwner = DefaultProposalOwner
+
+	// 1. Prefer synced guardrails config stored in assistant_notes (bidirectional across all devices)
+	if note, err := srv.store.GetAssistantNote(GuardrailsSyncNoteDate, GuardrailsSyncNoteKind); err == nil && strings.TrimSpace(note.Content) != "" {
+		var synced struct {
+			DriftLimitMin int    `json:"driftLimitMin"`
+			Bedtime       string `json:"bedtime"`
+			ProposalOwner string `json:"proposalOwner"`
+		}
+		if json.Unmarshal([]byte(note.Content), &synced) == nil {
+			if synced.DriftLimitMin >= 10 && synced.DriftLimitMin <= 480 {
+				driftMin = synced.DriftLimitMin
+			}
+			if strings.TrimSpace(synced.Bedtime) != "" {
+				bedtime = strings.TrimSpace(synced.Bedtime)
+			}
+			switch strings.TrimSpace(synced.ProposalOwner) {
+			case "muse_first", "builtin", "muse_only":
+				proposalOwner = strings.TrimSpace(synced.ProposalOwner)
+			}
+			return driftMin, bedtime, proposalOwner
+		}
+	}
+
+	// 2. Legacy fallback to local settings table
 	if v, ok := srv.store.GetSetting(SettingGuardrailDriftMin); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 10 && n <= 480 {
 			driftMin = n
 		}
 	}
-	bedtime = DefaultGuardrailBedtime
 	if v, ok := srv.store.GetSetting(SettingGuardrailBedtime); ok && strings.TrimSpace(v) != "" {
 		bedtime = strings.TrimSpace(v)
 	}
-	proposalOwner = DefaultProposalOwner
 	if v, ok := srv.store.GetSetting(SettingProposalOwner); ok {
 		switch strings.TrimSpace(v) {
 		case "muse_first", "builtin", "muse_only":
@@ -154,24 +183,43 @@ func (srv *Server) handlePutGuardrails(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	curDrift, curBed, curOwner := srv.loadGuardrails()
 	if body.DriftLimitMin != nil && *body.DriftLimitMin >= 10 && *body.DriftLimitMin <= 480 {
-		_ = srv.store.SetSetting(SettingGuardrailDriftMin, strconv.Itoa(*body.DriftLimitMin))
+		curDrift = *body.DriftLimitMin
 	}
 	if body.Bedtime != nil && strings.TrimSpace(*body.Bedtime) != "" {
-		_ = srv.store.SetSetting(SettingGuardrailBedtime, strings.TrimSpace(*body.Bedtime))
+		curBed = strings.TrimSpace(*body.Bedtime)
 	}
 	if body.ProposalOwner != nil {
 		v := strings.TrimSpace(*body.ProposalOwner)
 		if v == "muse_first" || v == "builtin" || v == "muse_only" {
-			_ = srv.store.SetSetting(SettingProposalOwner, v)
+			curOwner = v
 		}
 	}
-	drift, bed, owner := srv.loadGuardrails()
+
+	_ = srv.store.SetSetting(SettingGuardrailDriftMin, strconv.Itoa(curDrift))
+	_ = srv.store.SetSetting(SettingGuardrailBedtime, curBed)
+	_ = srv.store.SetSetting(SettingProposalOwner, curOwner)
+
+	payload, _ := json.Marshal(map[string]any{
+		"driftLimitMin": curDrift,
+		"bedtime":       curBed,
+		"proposalOwner": curOwner,
+	})
+	_, _ = srv.store.SaveAssistantNote(model.AssistantNote{
+		ID:      GuardrailsSyncNoteID,
+		Date:    GuardrailsSyncNoteDate,
+		Kind:    GuardrailsSyncNoteKind,
+		Content: string(payload),
+		Model:   "sync",
+	})
+	srv.triggerAsyncSync()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
-		"driftLimitMin": drift,
-		"bedtime":       bed,
-		"proposalOwner": owner,
+		"driftLimitMin": curDrift,
+		"bedtime":       curBed,
+		"proposalOwner": curOwner,
 	})
 }
 

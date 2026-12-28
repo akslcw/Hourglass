@@ -13,6 +13,7 @@ import java.io.IOException
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 sealed class SyncOutcome {
@@ -569,7 +570,8 @@ object SyncClient {
     val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
-      val conn = (URL("$activeUrl/sync/v1/orbit").openConnection() as HttpURLConnection).apply {
+      val tzOffsetMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+      val conn = (URL("$activeUrl/sync/v1/orbit?tzOffsetMin=$tzOffsetMin").openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = CONNECT_TIMEOUT_MS
         readTimeout = READ_TIMEOUT_MS

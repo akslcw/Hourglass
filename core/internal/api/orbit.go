@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -107,22 +108,36 @@ func computeNextAnchor(a model.Anchor, today time.Time, now time.Time) (*int, st
 	return nil, "", false
 }
 
-func dayWakeAndLastClock(day timeline.DayView) (wake string, last string) {
+func dayWakeAndLastClockIn(day timeline.DayView, loc *time.Location) (wake string, last string) {
+	if loc == nil {
+		loc = time.Local
+	}
 	if day.FirstActiveAt != nil && *day.FirstActiveAt > 0 {
-		wake = model.FromMs(*day.FirstActiveAt).Format("15:04")
+		wake = model.FromMs(*day.FirstActiveAt).In(loc).Format("15:04")
 	}
 	if day.LastActiveAt != nil && *day.LastActiveAt > 0 {
-		last = model.FromMs(*day.LastActiveAt).Format("15:04")
+		last = model.FromMs(*day.LastActiveAt).In(loc).Format("15:04")
 	}
 	return wake, last
 }
 
+func dayWakeAndLastClock(day timeline.DayView) (wake string, last string) {
+	return dayWakeAndLastClockIn(day, time.Local)
+}
+
 func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
-	now := time.Now()
+	return srv.buildOrbitSnapshotIn(date, time.Local)
+}
+
+func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[string]any, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
 	if strings.TrimSpace(date) == "" {
 		date = model.PhysiologicalDate(now)
 	}
-	todayTime, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	todayTime, err := time.ParseInLocation("2006-01-02", date, loc)
 	if err != nil {
 		todayTime = now
 		date = model.PhysiologicalDate(todayTime)
@@ -131,7 +146,7 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 	cfg := assistant.LoadConfig(srv.store)
 	dayView, _ := timeline.LoadDay(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
 	pv, _ := timeline.LoadPlan(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
-	wakeClock, lastClock := dayWakeAndLastClock(dayView)
+	wakeClock, lastClock := dayWakeAndLastClockIn(dayView, loc)
 
 	// Task actual minutes map (for automatic progress bars on DailyBlocks linked to a taskId)
 	taskActualMin := map[string]int{}
@@ -334,7 +349,13 @@ func (srv *Server) buildOrbitSnapshot(date string) (map[string]any, error) {
 
 func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
-	snap, err := srv.buildOrbitSnapshot(date)
+	loc := time.Local
+	if tzStr := strings.TrimSpace(r.URL.Query().Get("tzOffsetMin")); tzStr != "" {
+		if tzMin, err := strconv.Atoi(tzStr); err == nil && tzMin >= -720 && tzMin <= 840 {
+			loc = time.FixedZone("client", tzMin*60)
+		}
+	}
+	snap, err := srv.buildOrbitSnapshotIn(date, loc)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

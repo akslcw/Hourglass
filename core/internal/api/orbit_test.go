@@ -576,3 +576,41 @@ func TestTaskAwareAIClassifier(t *testing.T) {
 		t.Fatalf("expected firefox|Muse -> study, got %s", byID["sp-muse"].Category)
 	}
 }
+
+func TestGuardrailsSyncAcrossDevices(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+
+	// Save guardrails on device A
+	req := httptest.NewRequest(http.MethodPut, "/api/guardrails", bytes.NewBufferString(`{"driftLimitMin":180,"bedtime":"23:45","proposalOwner":"builtin"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/guardrails failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Sync changes to device B (peer)
+	peerStore, err := store.OpenFile(filepath.Join(t.TempDir(), "peer.db"))
+	if err != nil {
+		t.Fatalf("open peer: %v", err)
+	}
+	defer peerStore.Close()
+	_, _ = peerStore.EnsureSelfDevice("peer-phone", "android")
+	peerTr, _ := tracker.New(peerStore, "linux")
+	defer peerTr.Close()
+	peerSrv := New(peerStore, peerTr, assistant.New(peerStore, peerTr.OpenSpan))
+
+	changes, _, _, err := st.PullSyncChanges("peer-phone", 0, 500)
+	if err != nil {
+		t.Fatalf("PullSyncChanges: %v", err)
+	}
+	for _, ch := range changes {
+		if _, err := peerStore.ApplySyncChange("test-host", ch); err != nil {
+			t.Fatalf("ApplySyncChange(%s): %v", ch.Table, err)
+		}
+	}
+
+	drift, bed, owner := peerSrv.loadGuardrails()
+	if drift != 180 || bed != "23:45" || owner != "builtin" {
+		t.Fatalf("expected synced guardrails (180, 23:45, builtin), got (%d, %s, %s)", drift, bed, owner)
+	}
+}
