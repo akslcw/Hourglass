@@ -636,3 +636,54 @@ func TestClassifySayIntent(t *testing.T) {
 		}
 	}
 }
+
+func TestSayPostponeTodayGeneratesImmediateProposal(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+
+	today := "2026-12-28"
+	tomorrow := "2026-12-29"
+	blk, err := st.UpsertDailyBlock(model.DailyBlock{
+		Date:      today,
+		Slot:      model.SlotMorning,
+		Title:     "资料分析 4篇限时",
+		TargetMin: 75,
+		Status:    model.BlockTodo,
+		Source:    "user",
+	})
+	if err != nil {
+		t.Fatalf("seed block: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/say", bytes.NewBufferString(`{"text":"今天全部推迟","date":"`+today+`"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/say failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Intent   string              `json:"intent"`
+		Proposal *model.PlanProposal `json:"proposal"`
+		Message  string              `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode say resp: %v", err)
+	}
+	if resp.Intent != "change" || resp.Proposal == nil || resp.Proposal.ID == "" {
+		t.Fatalf("expected immediate change proposal, got %+v", resp)
+	}
+
+	if _, err := st.ApplyProposal(resp.Proposal.ID); err != nil {
+		t.Fatalf("ApplyProposal: %v", err)
+	}
+
+	todayBlocks, _ := st.ListDailyBlocks(today)
+	for _, b := range todayBlocks {
+		if b.Status == model.BlockTodo {
+			t.Fatalf("expected no todo blocks left on today, got %+v", b)
+		}
+	}
+	tmrBlocks, _ := st.ListDailyBlocks(tomorrow)
+	if len(tmrBlocks) != 1 || tmrBlocks[0].ID != blk.ID || tmrBlocks[0].Status != model.BlockCarried {
+		t.Fatalf("expected block %s carried to tomorrow, got %+v", blk.ID, tmrBlocks)
+	}
+}

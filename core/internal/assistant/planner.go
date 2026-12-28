@@ -46,7 +46,7 @@ func (svc *Service) GenerateProposalFromNote(ctx context.Context, note model.Cha
 	}
 
 	// Deterministic offline fallback when AI key is absent or upstream times out.
-	prop := buildFallbackProposal(note, today, pv)
+	prop := buildFallbackProposal(note, today, pv, blocks)
 	return svc.store.CreateProposal(prop)
 }
 
@@ -129,7 +129,7 @@ func (svc *Service) generateProposalWithAI(
 
 var reDayNum = regexp.MustCompile(`(\d{1,2})\s*[号日]`)
 
-func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.PlanView) model.PlanProposal {
+func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.PlanView, blocks []model.DailyBlock) model.PlanProposal {
 	dates := append([]string(nil), note.AffectedDates...)
 	if len(dates) == 0 {
 		tNow, err := time.ParseInLocation("2006-01-02", today, time.Local)
@@ -180,18 +180,71 @@ func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.Plan
 
 	ops := []model.ProposalOp{}
 	if len(dates) > 0 {
+		offSet := make(map[string]bool, len(dates))
 		for _, d := range dates {
+			offSet[d] = true
+		}
+		isPostpone := false
+		for _, kw := range []string{"推迟", "顺延", "延期", "延后", "挪到", "挪一下", "改天", "改期"} {
+			if strings.Contains(note.Content, kw) {
+				isPostpone = true
+				break
+			}
+		}
+		movedCount := 0
+		nextTargetDate := ""
+		if isPostpone {
+			// Find the first non-off day after the affected dates to carry uncompleted blocks into.
+			lastOff := dates[len(dates)-1]
+			if tLast, err := time.ParseInLocation("2006-01-02", lastOff, time.Local); err == nil {
+				cand := tLast.AddDate(0, 0, 1)
+				for i := 0; i < 7 && offSet[cand.Format("2006-01-02")]; i++ {
+					cand = cand.AddDate(0, 0, 1)
+				}
+				nextTargetDate = cand.Format("2006-01-02")
+			}
+			if nextTargetDate != "" {
+				for _, blk := range blocks {
+					if !offSet[blk.Date] {
+						continue
+					}
+					if blk.Status != model.BlockTodo && blk.Status != model.BlockCarried {
+						continue
+					}
+					ops = append(ops, model.ProposalOp{
+						Op:        model.OpMoveBlock,
+						BlockID:   blk.ID,
+						Date:      nextTargetDate,
+						Slot:      blk.Slot,
+						Title:     blk.Title,
+						TargetMin: blk.TargetMin,
+						Status:    model.BlockCarried,
+						Note:      fmt.Sprintf("由 %s 顺延", blk.Date),
+					})
+					movedCount++
+				}
+			}
+		}
+		for _, d := range dates {
+			markerTitle := "已报备变动"
+			if isPostpone {
+				markerTitle = "已报备推迟"
+			}
 			ops = append(ops, model.ProposalOp{
 				Op:    model.OpMarkDayReported,
 				Date:  d,
-				Title: "已报备变动",
+				Title: markerTitle,
 				Note:  note.Content,
 			})
+		}
+		summary := fmt.Sprintf("已将 %s 标记为「已报备变动日」（硬锚点保持不动），确认后生效，并会同步给 Muse。", strings.Join(dates, "、"))
+		if movedCount > 0 && nextTargetDate != "" {
+			summary = fmt.Sprintf("已将 %s 标为「已报备推迟」，并将 %d 个未完成任务顺延至 %s（硬锚点不动），确认后立即生效。", strings.Join(dates, "、"), movedCount, nextTargetDate)
 		}
 		return model.PlanProposal{
 			NoteID:  note.ID,
 			Author:  "builtin",
-			Summary: fmt.Sprintf("已先按你的留言将 %s 标记为「已报备变动日」（硬锚点保持不动），确认后生效，你也可以让 Muse 进一步帮你细匀任务。", strings.Join(dates, "、")),
+			Summary: summary,
 			Ops:     ops,
 		}
 	}

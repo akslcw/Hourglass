@@ -356,18 +356,23 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 			"proposalOwner": owner,
 		}
 		switch owner {
-		case "builtin":
+		case "builtin", "muse_first":
 			if srv.assistant != nil {
-				ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+				ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 				defer cancel()
 				if prop, err := srv.assistant.GenerateProposalFromNote(ctx, note, date); err == nil {
 					resp["proposal"] = prop
-					resp["message"] = "已生成重排草案，请确认应用"
+					if owner == "muse_first" {
+						resp["message"] = "已生成重排草案，点确认立即生效（同步留给 Muse）"
+					} else {
+						resp["message"] = "已生成重排草案，请确认应用"
+					}
+				} else {
+					resp["message"] = "已记入变动板，等待 Muse 处理"
 				}
+			} else {
+				resp["message"] = "已记入变动板，等待 Muse 处理"
 			}
-		case "muse_first":
-			srv.scheduleMuseFallback(note, date, 10*time.Minute)
-			resp["message"] = "已记入变动板（优先等 Muse 回复，10 分钟未回自动由内置助手补草案）"
 		default:
 			resp["message"] = "已记入变动板，等待 Muse 处理"
 		}
