@@ -518,3 +518,61 @@ func TestGenerateDailyDraftMultiTrackBalance(t *testing.T) {
 		t.Fatalf("expected balanced multi-track draft (3 main + flex + habit), got main=%d flex=%v habit=%v ops=%+v", mainCount, hasFlex, hasHabit, prop.Ops)
 	}
 }
+
+func TestTaskAwareAIClassifier(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+	plan, _ := st.UpsertActiveStagePlan("省考 + 英语", "少刷短剧和游戏")
+	engTask, err := st.CreatePlanTask(model.PlanTask{
+		PlanID:         plan.ID,
+		Code:           "T6",
+		GroupName:      "长期成长",
+		Title:          "英语口语与词汇",
+		TargetDailyMin: 25,
+		MatchPattern:   "anki,english,duolingo",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlanTask: %v", err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	seedSpans := []model.Span{
+		{ID: "sp-pubg", DeviceID: st.SelfID, App: "tslgame", Label: "Tslgame", Category: model.CatOther, StartedAt: nowMs - 600000, EndedAt: nowMs - 300000},
+		{ID: "sp-drama", DeviceID: st.SelfID, App: "com.phoenix.read", Label: "红果免费短剧", Category: model.CatStudy, StartedAt: nowMs - 300000, EndedAt: nowMs - 180000},
+		{ID: "sp-anki", DeviceID: st.SelfID, App: "anki-desktop", Label: "Anki", Category: model.CatOther, StartedAt: nowMs - 180000, EndedAt: nowMs - 60000},
+		{ID: "sp-muse", DeviceID: st.SelfID, App: "firefox", Site: "Muse", Label: "Muse", Category: model.CatOther, StartedAt: nowMs - 60000, EndedAt: nowMs},
+	}
+	for i := range seedSpans {
+		if err := st.InsertSpan(&seedSpans[i]); err != nil {
+			t.Fatalf("InsertSpan %s: %v", seedSpans[i].ID, err)
+		}
+	}
+
+	res, err := srv.assistant.ClassifyOtherAppsWithAI(t.Context())
+	if err != nil {
+		t.Fatalf("ClassifyOtherAppsWithAI: %v", err)
+	}
+	if res.TotalSpans < 4 {
+		t.Fatalf("expected >=4 spans reclassified, got %+v", res)
+	}
+
+	spans, err := st.SpansInRange(nowMs-700000, nowMs+1000)
+	if err != nil {
+		t.Fatalf("SpansInRange: %v", err)
+	}
+	byID := map[string]model.Span{}
+	for _, s := range spans {
+		byID[s.ID] = s
+	}
+	if byID["sp-pubg"].Category != model.CatLeisure {
+		t.Fatalf("expected tslgame -> leisure, got %s", byID["sp-pubg"].Category)
+	}
+	if byID["sp-drama"].Category != model.CatLeisure {
+		t.Fatalf("expected 红果免费短剧 (previously study) -> leisure, got %s", byID["sp-drama"].Category)
+	}
+	if byID["sp-anki"].Category != model.CatStudy || byID["sp-anki"].TaskID != engTask.ID {
+		t.Fatalf("expected anki-desktop -> study bound to %s, got cat=%s taskId=%s", engTask.ID, byID["sp-anki"].Category, byID["sp-anki"].TaskID)
+	}
+	if byID["sp-muse"].Category != model.CatStudy {
+		t.Fatalf("expected firefox|Muse -> study, got %s", byID["sp-muse"].Category)
+	}
+}

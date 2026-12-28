@@ -1054,7 +1054,17 @@ func (s *Store) ClearAllGoals(includeEventAnchors, includeTodos bool) (ClearGoal
 // ReclassifyOtherSpansByApp updates recent activity_spans for `app` that are still
 // in category='other' to `newCat`, logging each updated span into change_log for sync.
 func (s *Store) ReclassifyOtherSpansByApp(app, newCat string) (int, error) {
-	if strings.TrimSpace(app) == "" || !model.ValidCategory(newCat) || newCat == model.CatOther {
+	return s.ReclassifySpansByAppSite(app, "", newCat, "", true)
+}
+
+// ReclassifySpansByAppSite updates recent (14d) activity_spans matching (app, site)
+// to newCat (and optionally binds taskID), logging every modified span into change_log.
+// When onlyOther is true, only rows currently in category='other' are updated.
+func (s *Store) ReclassifySpansByAppSite(app, site, newCat, taskID string, onlyOther bool) (int, error) {
+	app = strings.TrimSpace(app)
+	site = strings.TrimSpace(site)
+	taskID = strings.TrimSpace(taskID)
+	if app == "" || !model.ValidCategory(newCat) || newCat == model.CatOther {
 		return 0, nil
 	}
 	sinceMs := time.Now().AddDate(0, 0, -14).UnixMilli()
@@ -1066,15 +1076,22 @@ func (s *Store) ReclassifyOtherSpansByApp(app, newCat string) (int, error) {
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(`SELECT id FROM activity_spans WHERE deleted=0 AND app=? AND category='other' AND started_at >= ?`, app, sinceMs)
+	query := `SELECT id, category, COALESCE(task_id,'') FROM activity_spans WHERE deleted=0 AND app=? AND COALESCE(site,'')=? AND started_at >= ?`
+	args := []any{app, site, sinceMs}
+	if onlyOther {
+		query += ` AND category='other'`
+	}
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return 0, err
 	}
 	var ids []string
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		var id, curCat, curTask string
+		if rows.Scan(&id, &curCat, &curTask) == nil {
+			if curCat != newCat || (taskID != "" && curTask != taskID) {
+				ids = append(ids, id)
+			}
 		}
 	}
 	rows.Close()
@@ -1082,8 +1099,14 @@ func (s *Store) ReclassifyOtherSpansByApp(app, newCat string) (int, error) {
 		return 0, nil
 	}
 	for _, id := range ids {
-		if _, err := tx.Exec(`UPDATE activity_spans SET category=?, updated_at=? WHERE id=?`, newCat, now, id); err != nil {
-			return 0, err
+		if taskID != "" {
+			if _, err := tx.Exec(`UPDATE activity_spans SET category=?, task_id=?, updated_at=? WHERE id=?`, newCat, taskID, now, id); err != nil {
+				return 0, err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE activity_spans SET category=?, updated_at=? WHERE id=?`, newCat, now, id); err != nil {
+				return 0, err
+			}
 		}
 		if err := logChange(tx, "activity_spans", id, s.SelfID); err != nil {
 			return 0, err
