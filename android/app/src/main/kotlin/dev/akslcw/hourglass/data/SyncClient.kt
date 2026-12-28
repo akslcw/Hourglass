@@ -138,6 +138,8 @@ object SyncClient {
           hostName = obj?.optString("host")?.takeIf { it.isNotBlank() } ?: "私人云同步中心",
         )
         prefs.savePairing(cfg)
+        cachedUrl = base
+        cachedUrlAt = System.currentTimeMillis()
         Result.success(cfg)
       } finally {
         conn.disconnect()
@@ -567,23 +569,24 @@ object SyncClient {
 
   suspend fun fetchOrbit(context: Context): Result<OrbitSnapshot?> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing() ?: return@withContext Result.success(null)
-    val activeUrl = resolveActiveUrl(cfg.urls)
+    var activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
       val tzOffsetMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-      val conn = (URL("$activeUrl/sync/v1/orbit?tzOffsetMin=$tzOffsetMin").openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = READ_TIMEOUT_MS
-        setRequestProperty("Authorization", "Bearer ${cfg.token}")
+      val path = "/sync/v1/orbit?tzOffsetMin=$tzOffsetMin"
+      val (code, respText) = try {
+        executePlanHttp(activeUrl, cfg.token, "GET", path, null)
+      } catch (_: IOException) {
+        activeUrl = resolveActiveUrl(cfg.urls, forceRefresh = true)
+          ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+        executePlanHttp(activeUrl, cfg.token, "GET", path, null)
       }
-      try {
-        if (conn.responseCode == 404) return@withContext Result.success(null)
-        if (conn.responseCode !in 200..299) {
-          return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
-        }
-        val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        val anchorsArr = obj.optJSONArray("anchors") ?: JSONArray()
+      if (code == 404) return@withContext Result.success(null)
+      if (code !in 200..299) {
+        return@withContext Result.failure(IllegalStateException("HTTP $code"))
+      }
+      val obj = JSONObject(respText)
+      val anchorsArr = obj.optJSONArray("anchors") ?: JSONArray()
         val anchors = buildList {
           for (i in 0 until anchorsArr.length()) {
             val a = anchorsArr.optJSONObject(i) ?: continue
@@ -706,16 +709,13 @@ object SyncClient {
             yesterdayReview = yr,
           ),
         )
-      } finally {
-        conn.disconnect()
-      }
     } catch (e: Exception) {
       Result.failure(e)
     }
   }
 
   suspend fun toggleDailyBlock(context: Context, blockId: String, nextStatus: String): Result<Unit> =
-    planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", JSONObject().put("status", nextStatus))
+    planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", JSONObject().put("status", nextStatus), refreshSummary = false)
 
   suspend fun triageDailyBlock(
     context: Context,
@@ -725,11 +725,11 @@ object SyncClient {
   ): Result<Unit> {
     val body = JSONObject().put("status", status)
     if (!newDate.isNullOrBlank()) body.put("date", newDate)
-    return planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", body)
+    return planRequest(context, "PATCH", "/sync/v1/daily-blocks/$blockId", body, refreshSummary = false)
   }
 
   suspend fun deleteDailyBlock(context: Context, blockId: String): Result<Unit> =
-    planRequest(context, "DELETE", "/sync/v1/daily-blocks/$blockId", JSONObject())
+    planRequest(context, "DELETE", "/sync/v1/daily-blocks/$blockId", JSONObject(), refreshSummary = false)
 
   suspend fun submitChangeNote(context: Context, content: String, autoPropose: Boolean): Result<Unit> =
     planRequest(
@@ -737,18 +737,19 @@ object SyncClient {
       "POST",
       "/sync/v1/change-notes",
       JSONObject().put("content", content.trim()).put("autoPropose", autoPropose),
+      refreshSummary = false,
     )
 
   suspend fun applyProposal(context: Context, proposalId: String): Result<Unit> =
-    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/apply", JSONObject())
+    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/apply", JSONObject(), refreshSummary = false)
 
   suspend fun rejectProposal(context: Context, proposalId: String): Result<Unit> =
-    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/reject", JSONObject())
+    planRequest(context, "POST", "/sync/v1/proposals/$proposalId/reject", JSONObject(), refreshSummary = false)
 
   suspend fun planDay(context: Context, date: String = ""): Result<Unit> {
     val body = JSONObject()
     if (date.isNotBlank()) body.put("date", date)
-    return planRequest(context, "POST", "/sync/v1/orbit/plan-day", body)
+    return planRequest(context, "POST", "/sync/v1/orbit/plan-day", body, refreshSummary = false)
   }
 
   suspend fun generateGoalBlueprint(context: Context, text: String, immediate: Boolean): Result<String> = withContext(Dispatchers.IO) {
@@ -847,39 +848,30 @@ object SyncClient {
   ): Result<SayResult> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
-    val activeUrl = resolveActiveUrl(cfg.urls)
+    var activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
-      val conn = (URL("$activeUrl/sync/v1/say").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        doOutput = true
-        connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = 60_000
-        setRequestProperty("Authorization", "Bearer ${cfg.token}")
-        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      val body = JSONObject().put("text", text.trim()).put("intent", intent)
+      if (date.isNotBlank()) body.put("date", date)
+      val (code, respText) = try {
+        executePlanHttp(activeUrl, cfg.token, "POST", "/sync/v1/say", body)
+      } catch (_: IOException) {
+        activeUrl = resolveActiveUrl(cfg.urls, forceRefresh = true)
+          ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
+        executePlanHttp(activeUrl, cfg.token, "POST", "/sync/v1/say", body)
       }
-      try {
-        val body = JSONObject().put("text", text.trim()).put("intent", intent)
-        if (date.isNotBlank()) body.put("date", date)
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        val obj = runCatching { JSONObject(respText) }.getOrNull()
-        if (code !in 200..299) {
-          return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "发送失败（HTTP $code）"))
-        }
-        Result.success(
-          SayResult(
-            intent = obj?.optString("intent").orEmpty(),
-            message = obj?.optString("message").orEmpty().ifBlank { "已处理" },
-            reply = obj?.optString("reply").orEmpty(),
-            model = obj?.optString("model").orEmpty(),
-          ),
-        )
-      } finally {
-        conn.disconnect()
+      val obj = runCatching { JSONObject(respText) }.getOrNull()
+      if (code !in 200..299) {
+        return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "发送失败（HTTP $code）"))
       }
+      Result.success(
+        SayResult(
+          intent = obj?.optString("intent").orEmpty(),
+          message = obj?.optString("message").orEmpty().ifBlank { "已处理" },
+          reply = obj?.optString("reply").orEmpty(),
+          model = obj?.optString("model").orEmpty(),
+        ),
+      )
     } catch (e: Exception) {
       Result.failure(e)
     }

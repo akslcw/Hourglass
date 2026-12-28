@@ -118,6 +118,53 @@ fun OrbitSection(
     }
   }
 
+  fun optimisticToggleBlock(blockId: String, nextStatus: String) {
+    val prev = snapshot ?: return
+    snapshot = prev.copy(
+      dailyBlocks = prev.dailyBlocks.map {
+        if (it.id == blockId) it.copy(status = nextStatus) else it
+      },
+    )
+    scope.launch {
+      SyncClient.toggleDailyBlock(context, blockId, nextStatus)
+        .onFailure {
+          snapshot = prev
+          statusMsg = it.message ?: "操作失败"
+        }
+    }
+  }
+
+  fun optimisticRemoveOrTriageBlock(blockId: String, newStatus: String?, req: suspend () -> Result<Unit>) {
+    val prev = snapshot ?: return
+    snapshot = prev.copy(
+      dailyBlocks = if (newStatus == null) {
+        prev.dailyBlocks.filterNot { it.id == blockId }
+      } else {
+        prev.dailyBlocks.map { if (it.id == blockId) it.copy(status = newStatus) else it }
+      },
+    )
+    scope.launch {
+      req().onFailure {
+        snapshot = prev
+        statusMsg = it.message ?: "操作失败"
+      }
+    }
+  }
+
+  fun optimisticCompleteTodo(todoId: String) {
+    val prev = snapshot ?: return
+    snapshot = prev.copy(
+      unscheduledTodos = prev.unscheduledTodos.filterNot { it.id == todoId },
+    )
+    scope.launch {
+      SyncClient.toggleDailyBlock(context, todoId, "done")
+        .onFailure {
+          snapshot = prev
+          statusMsg = it.message ?: "操作失败"
+        }
+    }
+  }
+
   LaunchedEffect(refreshKey) {
     reload()
   }
@@ -276,18 +323,18 @@ fun OrbitSection(
                 Text(blk.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = inkPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   MiniActionChip("顺延明天", hairlineColor, surfaceColor, inkPrimary) {
-                    scope.launch {
-                      SyncClient.triageDailyBlock(context, blk.id, "carried", tomorrow).onSuccess { reload() }
+                    optimisticRemoveOrTriageBlock(blk.id, null) {
+                      SyncClient.triageDailyBlock(context, blk.id, "carried", tomorrow)
                     }
                   }
                   MiniActionChip("报备", hairlineColor, surfaceColor, inkPrimary) {
-                    scope.launch {
-                      SyncClient.triageDailyBlock(context, blk.id, "reported_off").onSuccess { reload() }
+                    optimisticRemoveOrTriageBlock(blk.id, "reported_off") {
+                      SyncClient.triageDailyBlock(context, blk.id, "reported_off")
                     }
                   }
                   MiniActionChip("删掉", hairlineColor, surfaceColor, inkMuted) {
-                    scope.launch {
-                      SyncClient.deleteDailyBlock(context, blk.id).onSuccess { reload() }
+                    optimisticRemoveOrTriageBlock(blk.id, null) {
+                      SyncClient.deleteDailyBlock(context, blk.id)
                     }
                   }
                 }
@@ -518,13 +565,7 @@ fun OrbitSection(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               Button(
-                onClick = {
-                  scope.launch {
-                    SyncClient.toggleDailyBlock(context, nowBlock.id, "done")
-                      .onSuccess { reload() }
-                      .onFailure { statusMsg = it.message ?: "操作失败" }
-                  }
-                },
+                onClick = { optimisticToggleBlock(nowBlock.id, "done") },
                 shape = RoundedCornerShape(999.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = inkPrimary, contentColor = surfaceColor),
@@ -598,11 +639,7 @@ fun OrbitSection(
                 .clip(RoundedCornerShape(16.dp))
                 .clickable {
                   val next = if (isDone) "todo" else "done"
-                  scope.launch {
-                    SyncClient.toggleDailyBlock(context, blk.id, next)
-                      .onSuccess { reload() }
-                      .onFailure { statusMsg = it.message ?: "操作失败" }
-                  }
+                  optimisticToggleBlock(blk.id, next)
                 },
               shape = RoundedCornerShape(16.dp),
               color = surfaceColor,
@@ -660,13 +697,7 @@ fun OrbitSection(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(10.dp))
-                  .clickable {
-                    scope.launch {
-                      SyncClient.toggleDailyBlock(context, todo.id, "done")
-                        .onSuccess { reload() }
-                        .onFailure { statusMsg = it.message ?: "操作失败" }
-                    }
-                  }
+                  .clickable { optimisticCompleteTodo(todo.id) }
                   .padding(vertical = 5.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -815,7 +846,6 @@ fun OrbitSection(
                     } else {
                       statusMsg = res.message
                       reload()
-                      onSyncNeeded()
                     }
                   }
                   .onFailure { statusMsg = it.message }
