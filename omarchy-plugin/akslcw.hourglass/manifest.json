@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "id": "akslcw.hourglass",
   "name": "Hourglass",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "akslcw",
   "license": "MIT",
-  "description": "Calm screen-time and stage-plan indicator for Hourglass on the Omarchy bar",
+  "description": "Minimal bar indicator and 1-click daily cockpit for Hourglass on the Omarchy shell",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "Hourglass",
-    "description": "Live today screen time, current activity, and quick pause controls for Hourglass",
+    "description": "Compact daily progress indicator with a 1-click Orbit focus card, redline telemetry, and quick sync controls",
     "category": "Productivity",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -25,7 +25,7 @@
       {
         "key": "showDuration",
         "type": "boolean",
-        "label": "Show today's active time in bar",
+        "label": "Show compact progress or duration in bar",
         "defaultValue": true
       },
       {
