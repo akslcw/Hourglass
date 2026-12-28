@@ -15,6 +15,14 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // On Wayland (Hyprland/Omarchy), QT_IM_MODULE=fcitx prevents Qt 6 from
+    // binding native zwp_text_input_v3, breaking CJK/Chinese input with fcitx5.
+    // Prefer native Wayland text-input first and fall back to fcitx on X11.
+    if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY") && !qEnvironmentVariableIsSet("QT_IM_MODULES")) {
+        qputenv("QT_IM_MODULES", "wayland;fcitx");
+        qunsetenv("QT_IM_MODULE");
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("hourglass-app");
     app.setApplicationVersion("0.1.0");

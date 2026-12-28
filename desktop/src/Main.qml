@@ -27,7 +27,7 @@ ApplicationWindow {
     readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#F3EFE9" : "#1D1B19")
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#E2DCD3" : "#2E2A26")
     readonly property color mutedColor: theme.colors.muted || Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.58)
-    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || aiPopup.opened || activeFocusItem instanceof TextInput
+    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || aiPopup.opened || clearGoalsDialog.opened || (activeFocusItem instanceof TextInput) || (activeFocusItem instanceof TextEdit)
 
     readonly property var actionableBlocks: {
         var out = []
@@ -1342,16 +1342,23 @@ ApplicationWindow {
                 // ============================================================
                 Item {
                     ScrollView {
+                        id: goalsScroll
                         anchors.fill: parent
                         contentWidth: availableWidth
                         clip: true
 
-                        ColumnLayout {
-                            width: Math.min(780, parent.width - 48)
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            spacing: 18
+                        Item {
+                            width: goalsScroll.availableWidth
+                            implicitHeight: goalsMainCol.implicitHeight + 32
 
-                            Item { Layout.preferredHeight: 8 }
+                            ColumnLayout {
+                                id: goalsMainCol
+                                width: Math.min(780, parent.width - 48)
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.top: parent.top
+                                spacing: 18
+
+                                Item { Layout.preferredHeight: 8 }
 
                             // 1. One-Sentence Goal Generator
                             Rectangle {
@@ -1389,6 +1396,11 @@ ApplicationWindow {
                                         id: goalGenInput
                                         Layout.fillWidth: true
                                         implicitHeight: 38
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        topPadding: 6
+                                        bottomPadding: 6
+                                        verticalAlignment: TextInput.AlignVCenter
                                         placeholderText: qsTr("如：3个月通过职业资格考试，同时完成毕业设计，每天抽 20 分钟练英语或运动…")
                                         font.pixelSize: 13
                                         color: theme.foreground
@@ -1404,35 +1416,78 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         spacing: 8
                                         Button {
+                                            id: clearGoalsBtn
                                             text: qsTr("清空旧目标")
                                             enabled: !backend.orbitBusy && (backend.planTitle.length > 0 || backend.planGroups.length > 0 || backend.anchors.length > 2)
                                             focusPolicy: Qt.NoFocus
+                                            implicitHeight: 34
+                                            leftPadding: 12
+                                            rightPadding: 12
                                             onClicked: clearGoalsDialog.open()
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: clearGoalsBtn.hovered && clearGoalsBtn.enabled ? win.borderColor : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
+                                                border.color: win.borderColor
+                                                border.width: 1
+                                            }
+                                            contentItem: Label {
+                                                text: clearGoalsBtn.text
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: clearGoalsBtn.enabled ? "#e06c75" : win.mutedColor
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
                                         }
                                         Item { Layout.fillWidth: true }
                                         Button {
+                                            id: draftGoalBtn
                                             text: qsTr("立即出蓝图")
                                             enabled: !backend.orbitBusy && goalGenInput.text.trim().length > 0
                                             focusPolicy: Qt.NoFocus
+                                            implicitHeight: 34
+                                            leftPadding: 12
+                                            rightPadding: 12
                                             onClicked: {
                                                 backend.generateGoalBlueprint(goalGenInput.text, true)
                                                 goalGenInput.text = ""
+                                            }
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: draftGoalBtn.hovered && draftGoalBtn.enabled ? win.borderColor : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
+                                                border.color: win.borderColor
+                                                border.width: 1
+                                            }
+                                            contentItem: Label {
+                                                text: draftGoalBtn.text
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: draftGoalBtn.enabled ? theme.foreground : win.mutedColor
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
                                             }
                                         }
                                         Button {
                                             id: museGoalBtn
                                             text: qsTr("交给 Muse 规划")
-                                            highlighted: true
                                             enabled: !backend.orbitBusy && goalGenInput.text.trim().length > 0
                                             focusPolicy: Qt.NoFocus
+                                            implicitHeight: 34
+                                            leftPadding: 14
+                                            rightPadding: 14
                                             onClicked: {
                                                 backend.generateGoalBlueprint(goalGenInput.text, false)
                                                 goalGenInput.text = ""
                                             }
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: museGoalBtn.enabled ? (museGoalBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                                            }
                                             contentItem: Label {
                                                 text: museGoalBtn.text
-                                                font: museGoalBtn.font
-                                                color: theme.accentForeground
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: museGoalBtn.enabled ? theme.accentForeground : win.mutedColor
                                                 horizontalAlignment: Text.AlignHCenter
                                                 verticalAlignment: Text.AlignVCenter
                                             }
@@ -1467,9 +1522,27 @@ ApplicationWindow {
                                         }
                                         Item { Layout.fillWidth: true }
                                         Button {
+                                            id: saveGuardBtn
                                             text: qsTr("保存")
                                             focusPolicy: Qt.NoFocus
+                                            implicitHeight: 34
+                                            leftPadding: 12
+                                            rightPadding: 12
                                             onClicked: backend.saveGuardrails(parseInt(driftLimitField.text) || 60, bedtimeField.text, backend.proposalOwner)
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: saveGuardBtn.hovered && saveGuardBtn.enabled ? win.borderColor : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
+                                                border.color: win.borderColor
+                                                border.width: 1
+                                            }
+                                            contentItem: Label {
+                                                text: saveGuardBtn.text
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: saveGuardBtn.enabled ? theme.foreground : win.mutedColor
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
                                         }
                                     }
 
@@ -1480,17 +1553,39 @@ ApplicationWindow {
                                         TextField {
                                             id: driftLimitField
                                             Layout.preferredWidth: 80
+                                            implicitHeight: 34
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            topPadding: 4
+                                            bottomPadding: 4
+                                            verticalAlignment: TextInput.AlignVCenter
                                             text: String(backend.driftLimitMin)
                                             font.pixelSize: 12
                                             color: theme.foreground
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: theme.background
+                                                border.color: driftLimitField.activeFocus ? theme.accent : win.borderColor
+                                            }
                                         }
                                         Label { text: qsTr("放手机时间"); font.pixelSize: 12; color: win.mutedColor }
                                         TextField {
                                             id: bedtimeField
                                             Layout.preferredWidth: 90
+                                            implicitHeight: 34
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            topPadding: 4
+                                            bottomPadding: 4
+                                            verticalAlignment: TextInput.AlignVCenter
                                             text: backend.bedtime
                                             font.pixelSize: 12
                                             color: theme.foreground
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: theme.background
+                                                border.color: bedtimeField.activeFocus ? theme.accent : win.borderColor
+                                            }
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
@@ -1549,50 +1644,80 @@ ApplicationWindow {
                                 }
                             }
 
-                            RowLayout {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 10
+                                spacing: 8
 
-                                ColumnLayout {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 4
+                                    spacing: 10
+
                                     Label {
                                         text: backend.planTitle.length > 0 ? backend.planTitle : qsTr("还没有设定阶段目标")
-                                        font.pixelSize: 24
+                                        font.pixelSize: 20
                                         font.bold: true
                                         color: theme.foreground
-                                    }
-                                    Label {
-                                        visible: backend.planGuardrail.length > 0
-                                        text: backend.planGuardrail
-                                        font.pixelSize: 12
-                                        color: win.mutedColor
                                         wrapMode: Text.Wrap
                                         Layout.fillWidth: true
                                     }
-                                }
 
-                                Button {
-                                    text: qsTr("导入 Markdown")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
-                                    onClicked: importDialog.open()
-                                }
-
-                                Button {
-                                    id: addTaskBtn
-                                    text: qsTr("+ 新建任务")
-                                    highlighted: true
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
-                                    onClicked: addTaskDialog.open()
-                                    contentItem: Label {
-                                        text: addTaskBtn.text
-                                        font: addTaskBtn.font
-                                        color: theme.accentForeground
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
+                                    Button {
+                                        id: importMdBtn
+                                        text: qsTr("导入 Markdown")
+                                        focusPolicy: Qt.NoFocus
+                                        implicitHeight: 34
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        Layout.alignment: Qt.AlignVCenter
+                                        onClicked: importDialog.open()
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: importMdBtn.hovered && importMdBtn.enabled ? win.borderColor : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
+                                            border.color: win.borderColor
+                                            border.width: 1
+                                        }
+                                        contentItem: Label {
+                                            text: importMdBtn.text
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: importMdBtn.enabled ? theme.foreground : win.mutedColor
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
                                     }
+
+                                    Button {
+                                        id: addTaskBtn
+                                        text: qsTr("+ 新建任务")
+                                        focusPolicy: Qt.NoFocus
+                                        implicitHeight: 34
+                                        leftPadding: 14
+                                        rightPadding: 14
+                                        Layout.alignment: Qt.AlignVCenter
+                                        onClicked: addTaskDialog.open()
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: addTaskBtn.enabled ? (addTaskBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                                        }
+                                        contentItem: Label {
+                                            text: addTaskBtn.text
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: addTaskBtn.enabled ? theme.accentForeground : win.mutedColor
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: backend.planGuardrail.length > 0
+                                    text: backend.planGuardrail
+                                    font.pixelSize: 12
+                                    lineHeight: 1.35
+                                    color: win.mutedColor
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
                                 }
                             }
 
@@ -1760,6 +1885,11 @@ ApplicationWindow {
                                                                 font.strikeout: modelData.done
                                                                 color: modelData.done ? win.mutedColor : theme.foreground
                                                                 wrapMode: Text.Wrap
+                                                                MouseArea {
+                                                                    anchors.fill: parent
+                                                                    cursorShape: Qt.PointingHandCursor
+                                                                    onClicked: backend.toggleChecklistItem(taskItemCol.modelData.id, modelData.id)
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1767,6 +1897,12 @@ ApplicationWindow {
                                                     TextField {
                                                         id: chkField
                                                         Layout.fillWidth: true
+                                                        implicitHeight: 30
+                                                        leftPadding: 6
+                                                        rightPadding: 6
+                                                        topPadding: 4
+                                                        bottomPadding: 4
+                                                        verticalAlignment: TextInput.AlignVCenter
                                                         placeholderText: qsTr("+ 添加一条具体小待办（回车保存）")
                                                         font.pixelSize: 12
                                                         background: Rectangle {
@@ -1790,6 +1926,7 @@ ApplicationWindow {
                             }
 
                             Item { Layout.preferredHeight: 24 }
+                            }
                         }
                     }
                 }
@@ -2006,16 +2143,23 @@ ApplicationWindow {
                 Button {
                     id: saveTaskBtn
                     text: qsTr("保存")
-                    highlighted: true
+                    implicitHeight: 34
+                    leftPadding: 14
+                    rightPadding: 14
                     onClicked: {
                         backend.createPlanTask(taskTitleField.text, taskGroupField.text, taskDeadlineField.text, parseInt(taskMinField.text) || 60)
                         taskTitleField.text = ""
                         addTaskDialog.close()
                     }
+                    background: Rectangle {
+                        radius: 8
+                        color: saveTaskBtn.enabled ? (saveTaskBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                    }
                     contentItem: Label {
                         text: saveTaskBtn.text
-                        font: saveTaskBtn.font
-                        color: theme.accentForeground
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: saveTaskBtn.enabled ? theme.accentForeground : win.mutedColor
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2064,16 +2208,23 @@ ApplicationWindow {
                 Button {
                     id: doImportBtn
                     text: qsTr("导入")
-                    highlighted: true
+                    implicitHeight: 34
+                    leftPadding: 14
+                    rightPadding: 14
                     onClicked: {
                         backend.importPlanMarkdown(importArea.text, replaceModeChk.checked ? "replace" : "append")
                         importArea.text = ""
                         importDialog.close()
                     }
+                    background: Rectangle {
+                        radius: 8
+                        color: doImportBtn.enabled ? (doImportBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                    }
                     contentItem: Label {
                         text: doImportBtn.text
-                        font: doImportBtn.font
-                        color: theme.accentForeground
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: doImportBtn.enabled ? theme.accentForeground : win.mutedColor
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2145,7 +2296,9 @@ ApplicationWindow {
                 Button {
                     id: saveCloudBtn
                     text: qsTr("登录并同步")
-                    highlighted: true
+                    implicitHeight: 34
+                    leftPadding: 14
+                    rightPadding: 14
                     onClicked: {
                         if (cloudPassField.text.trim().length > 0) {
                             backend.loginRemoteSync(cloudUrlField.text, cloudPassField.text)
@@ -2154,10 +2307,15 @@ ApplicationWindow {
                         }
                         settingsDialog.close()
                     }
+                    background: Rectangle {
+                        radius: 8
+                        color: saveCloudBtn.enabled ? (saveCloudBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                    }
                     contentItem: Label {
                         text: saveCloudBtn.text
-                        font: saveCloudBtn.font
-                        color: theme.accentForeground
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: saveCloudBtn.enabled ? theme.accentForeground : win.mutedColor
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2220,14 +2378,20 @@ ApplicationWindow {
                     id: genRevBtn
                     text: backend.aiBusy ? qsTr("思考中…") : (backend.reviewText.length > 0 ? qsTr("重新生成复盘") : qsTr("生成今日复盘"))
                     enabled: !backend.aiBusy
-                    highlighted: true
-                    Material.roundedScale: theme.radius
                     focusPolicy: Qt.NoFocus
+                    implicitHeight: 34
+                    leftPadding: 14
+                    rightPadding: 14
                     onClicked: backend.generateReview()
+                    background: Rectangle {
+                        radius: 8
+                        color: genRevBtn.enabled ? (genRevBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                    }
                     contentItem: Label {
                         text: genRevBtn.text
-                        font: genRevBtn.font
-                        color: theme.accentForeground
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: genRevBtn.enabled ? theme.accentForeground : win.mutedColor
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2320,16 +2484,22 @@ ApplicationWindow {
                     id: sendAiBtn
                     text: qsTr("发送")
                     enabled: !backend.aiBusy && aiInput.text.trim().length > 0
-                    highlighted: true
-                    Material.roundedScale: theme.radius
+                    implicitHeight: 34
+                    leftPadding: 14
+                    rightPadding: 14
                     onClicked: {
                         backend.sendChatMessage(aiInput.text)
                         aiInput.text = ""
                     }
+                    background: Rectangle {
+                        radius: 8
+                        color: sendAiBtn.enabled ? (sendAiBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                    }
                     contentItem: Label {
                         text: sendAiBtn.text
-                        font: sendAiBtn.font
-                        color: theme.accentForeground
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: sendAiBtn.enabled ? theme.accentForeground : win.mutedColor
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
