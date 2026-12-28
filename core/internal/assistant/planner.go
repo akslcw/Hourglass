@@ -130,12 +130,21 @@ func (svc *Service) generateProposalWithAI(
 var reDayNum = regexp.MustCompile(`(\d{1,2})\s*[号日]`)
 
 func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.PlanView, blocks []model.DailyBlock) model.PlanProposal {
+	tNow, err := time.ParseInLocation("2006-01-02", today, time.Local)
+	if err != nil {
+		tNow = time.Now()
+	}
+	explicitTargetDate := ""
+	switch {
+	case strings.Contains(note.Content, "到明天") || strings.Contains(note.Content, "至明天") ||
+		strings.Contains(note.Content, "到明日") || strings.Contains(note.Content, "至明日"):
+		explicitTargetDate = tNow.AddDate(0, 0, 1).Format("2006-01-02")
+	case strings.Contains(note.Content, "到后天") || strings.Contains(note.Content, "至后天"):
+		explicitTargetDate = tNow.AddDate(0, 0, 2).Format("2006-01-02")
+	}
+
 	dates := append([]string(nil), note.AffectedDates...)
 	if len(dates) == 0 {
-		tNow, err := time.ParseInLocation("2006-01-02", today, time.Local)
-		if err != nil {
-			tNow = time.Now()
-		}
 		matches := reDayNum.FindAllStringSubmatch(note.Content, 4)
 		for _, m := range matches {
 			var d int
@@ -163,13 +172,18 @@ func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.Plan
 					break
 				}
 			}
-			if isOffOrPostpone && (strings.Contains(note.Content, "今天") || strings.Contains(note.Content, "今日")) {
+			// Strip target phrases like "到明天"/"到后天" before detecting which day is being cancelled/postponed.
+			srcContent := note.Content
+			for _, targetPhrase := range []string{"到明天", "至明天", "到明日", "至明日", "到后天", "至后天"} {
+				srcContent = strings.ReplaceAll(srcContent, targetPhrase, "")
+			}
+			if isOffOrPostpone && (strings.Contains(srcContent, "今天") || strings.Contains(srcContent, "今日")) {
 				addDate(tNow.Format("2006-01-02"))
 			}
-			if isOffOrPostpone && (strings.Contains(note.Content, "明天") || strings.Contains(note.Content, "明日")) {
+			if isOffOrPostpone && (strings.Contains(srcContent, "明天") || strings.Contains(srcContent, "明日")) {
 				addDate(tNow.AddDate(0, 0, 1).Format("2006-01-02"))
 			}
-			if isOffOrPostpone && strings.Contains(note.Content, "后天") {
+			if isOffOrPostpone && strings.Contains(srcContent, "后天") {
 				addDate(tNow.AddDate(0, 0, 2).Format("2006-01-02"))
 			}
 			if len(dates) == 0 && isOffOrPostpone {
@@ -192,16 +206,18 @@ func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.Plan
 			}
 		}
 		movedCount := 0
-		nextTargetDate := ""
+		nextTargetDate := explicitTargetDate
 		if isPostpone {
 			// Find the first non-off day after the affected dates to carry uncompleted blocks into.
-			lastOff := dates[len(dates)-1]
-			if tLast, err := time.ParseInLocation("2006-01-02", lastOff, time.Local); err == nil {
-				cand := tLast.AddDate(0, 0, 1)
-				for i := 0; i < 7 && offSet[cand.Format("2006-01-02")]; i++ {
-					cand = cand.AddDate(0, 0, 1)
+			if nextTargetDate == "" {
+				lastOff := dates[len(dates)-1]
+				if tLast, err := time.ParseInLocation("2006-01-02", lastOff, time.Local); err == nil {
+					cand := tLast.AddDate(0, 0, 1)
+					for i := 0; i < 7 && offSet[cand.Format("2006-01-02")]; i++ {
+						cand = cand.AddDate(0, 0, 1)
+					}
+					nextTargetDate = cand.Format("2006-01-02")
 				}
-				nextTargetDate = cand.Format("2006-01-02")
 			}
 			if nextTargetDate != "" {
 				for _, blk := range blocks {

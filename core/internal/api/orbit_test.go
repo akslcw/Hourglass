@@ -687,3 +687,56 @@ func TestSayPostponeTodayGeneratesImmediateProposal(t *testing.T) {
 		t.Fatalf("expected block %s carried to tomorrow, got %+v", blk.ID, tmrBlocks)
 	}
 }
+
+func TestSayPostponeToTomorrowDoesNotMarkTomorrowOff(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+
+	today := "2026-12-28"
+	tomorrow := "2026-12-29"
+	blk, err := st.UpsertDailyBlock(model.DailyBlock{
+		Date:      today,
+		Slot:      model.SlotMorning,
+		Title:     "言语与判断",
+		TargetMin: 90,
+		Status:    model.BlockTodo,
+		Source:    "user",
+	})
+	if err != nil {
+		t.Fatalf("seed block: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/say", bytes.NewBufferString(`{"text":"推迟到明天","date":"`+today+`"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/say failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Proposal *model.PlanProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.Proposal == nil {
+		t.Fatalf("expected proposal for 推迟到明天")
+	}
+	if _, err := st.ApplyProposal(resp.Proposal.ID); err != nil {
+		t.Fatalf("ApplyProposal: %v", err)
+	}
+
+	todayBlocks, _ := st.ListDailyBlocks(today)
+	hasReportedToday := false
+	for _, b := range todayBlocks {
+		if b.Status == model.BlockTodo {
+			t.Fatalf("expected no todo left on today, got %+v", b)
+		}
+		if b.Status == model.BlockReportedOff {
+			hasReportedToday = true
+		}
+	}
+	if !hasReportedToday {
+		t.Fatalf("expected today to be marked reported_off, got %+v", todayBlocks)
+	}
+	tmrBlocks, _ := st.ListDailyBlocks(tomorrow)
+	if len(tmrBlocks) != 1 || tmrBlocks[0].ID != blk.ID || tmrBlocks[0].Status != model.BlockCarried {
+		t.Fatalf("expected block carried to tomorrow (not tomorrow reported_off), got %+v", tmrBlocks)
+	}
+}
