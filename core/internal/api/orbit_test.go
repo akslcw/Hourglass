@@ -740,3 +740,86 @@ func TestSayPostponeToTomorrowDoesNotMarkTomorrowOff(t *testing.T) {
 		t.Fatalf("expected block carried to tomorrow (not tomorrow reported_off), got %+v", tmrBlocks)
 	}
 }
+
+func TestPlaybookAndUnifiedLLMSayRouter(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+	srv.ConfigureAgentKey("hg_agent_test_secret_key_123456")
+
+	// 1. Muse writes personalized Playbook via PUT /agent/v1/playbook
+	pbBody := `{"content":"规则1：周日09:00粉笔模考不可动。\n规则2：投资不写入日程。","author":"muse"}`
+	reqPB := httptest.NewRequest(http.MethodPut, "/agent/v1/playbook", bytes.NewBufferString(pbBody))
+	reqPB.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recPB := httptest.NewRecorder()
+	srv.ServeHTTP(recPB, reqPB)
+	if recPB.Code != http.StatusOK {
+		t.Fatalf("PUT /agent/v1/playbook failed: %d %s", recPB.Code, recPB.Body.String())
+	}
+
+	// 2. Verify Playbook appears in GET /agent/v1/context
+	reqCtx := httptest.NewRequest(http.MethodGet, "/agent/v1/context?date=2026-12-29&days=1", nil)
+	reqCtx.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recCtx := httptest.NewRecorder()
+	srv.ServeHTTP(recCtx, reqCtx)
+	if recCtx.Code != http.StatusOK || !bytes.Contains(recCtx.Body.Bytes(), []byte("粉笔模考不可动")) {
+		t.Fatalf("expected playbook in agent context, got %d %s", recCtx.Code, recCtx.Body.String())
+	}
+
+	// 3. Seed a daily block and configure a mock OpenAI-compatible LLM server
+	blk, err := st.UpsertDailyBlock(model.DailyBlock{
+		Date:      "2026-12-29",
+		Slot:      model.SlotAfternoon,
+		Title:     "申论专项",
+		TargetMin: 75,
+		Status:    model.BlockTodo,
+		Source:    "user",
+	})
+	if err != nil {
+		t.Fatalf("seed block: %v", err)
+	}
+
+	var sawPlaybookInPrompt bool
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		raw, _ := json.Marshal(req)
+		if bytes.Contains(raw, []byte("粉笔模考不可动")) {
+			sawPlaybookInPrompt = true
+		}
+		replyJSON := `{"intent":"mixed","reply":"已把申论移到明天并记下买钢笔待办。","todos":[{"title":"买一支钢笔"}],"lifeEntries":[],"proposal":{"summary":"把今天申论移到 2026-12-30 下午","ops":[{"op":"move_block","blockId":"` + blk.ID + `","date":"2026-12-30","slot":"afternoon","status":"carried"}]}}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": replyJSON}},
+			},
+		})
+	}))
+	defer mockLLM.Close()
+
+	_ = st.SetSetting(assistant.SettingBaseURL, mockLLM.URL)
+	_ = st.SetSetting(assistant.SettingModel, "mock-deepseek")
+	_ = st.SetSetting(assistant.SettingAPIKey, "sk-test-key")
+
+	// 4. Send a compound natural-language utterance with intent="auto"
+	reqSay := httptest.NewRequest(http.MethodPost, "/api/say", bytes.NewBufferString(`{"text":"今晚太累了把申论移到明天，顺便记个待办买支钢笔","intent":"auto","date":"2026-12-29"}`))
+	recSay := httptest.NewRecorder()
+	srv.ServeHTTP(recSay, reqSay)
+	if recSay.Code != http.StatusOK {
+		t.Fatalf("POST /api/say failed: %d %s", recSay.Code, recSay.Body.String())
+	}
+	if !sawPlaybookInPrompt {
+		t.Fatalf("expected Muse Playbook to be injected into LLM router system prompt")
+	}
+
+	var sayResp struct {
+		RoutedBy string              `json:"routedBy"`
+		Reply    string              `json:"reply"`
+		Todos    []model.DailyBlock  `json:"todos"`
+		Proposal *model.PlanProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal(recSay.Body.Bytes(), &sayResp); err != nil {
+		t.Fatalf("decode sayResp: %v", err)
+	}
+	if sayResp.RoutedBy != "llm" || sayResp.Reply == "" || len(sayResp.Todos) != 1 || sayResp.Proposal == nil {
+		t.Fatalf("expected compound llm response (reply + 1 todo + proposal), got %+v", sayResp)
+	}
+}

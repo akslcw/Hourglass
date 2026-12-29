@@ -839,7 +839,7 @@ fun OrbitSection(
               border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
             ) {
               Text(
-                if (manualIntentKey != null) "已选：$activeIntentLabel ↻" else "识别为：$activeIntentLabel ↻",
+                if (manualIntentKey != null) "已选：$activeIntentLabel ↻" else "AI 自动（$activeIntentLabel）↻",
                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -864,19 +864,20 @@ fun OrbitSection(
               if (busy || sayText.isBlank()) return@Button
               busy = true
               val txt = sayText
-              val intent = activeIntentKey
+              val intent = manualIntentKey ?: "auto"
               scope.launch {
                 SyncClient.say(context, txt, intent, snap.date)
                   .onSuccess { res ->
                     sayText = ""
                     manualIntentKey = null
-                    if (res.intent == "ask" && res.reply.isNotBlank()) {
+                    if (res.reply.isNotBlank()) {
                       replyText = res.reply
                       replyModel = res.model
-                    } else {
-                      statusMsg = res.message
-                      reload()
                     }
+                    if (res.message.isNotBlank()) {
+                      statusMsg = res.message
+                    }
+                    reload()
                   }
                   .onFailure { statusMsg = it.message }
                 busy = false

@@ -171,6 +171,7 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 	allActiveNotes := append(openNotes, proposedNotes...)
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
 	unscheduledTodos, _ := srv.store.ListUnscheduledTodos()
+	pbContent, pbAuthor, pbUpdatedAt := assistant.LoadPlaybook(srv.store)
 
 	return map[string]any{
 		"version":          model.Version,
@@ -184,7 +185,44 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 		"unscheduledTodos": unscheduledTodos,
 		"openChangeNotes":  allActiveNotes,
 		"pendingProposals": pendingProposals,
+		"playbook": map[string]any{
+			"content":   pbContent,
+			"author":    pbAuthor,
+			"updatedAt": pbUpdatedAt,
+		},
 	}, nil
+}
+
+func (srv *Server) handleGetPlaybook(w http.ResponseWriter, r *http.Request) {
+	content, author, updatedAt := assistant.LoadPlaybook(srv.store)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content":   content,
+		"author":    author,
+		"updatedAt": updatedAt,
+	})
+}
+
+func (srv *Server) handlePutPlaybook(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content string `json:"content"`
+		Author  string `json:"author"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	note, err := assistant.SavePlaybook(srv.store, body.Content, body.Author)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"content":   note.Content,
+		"author":    note.Model,
+		"updatedAt": note.UpdatedAt,
+	})
 }
 
 func (srv *Server) handleAgentContext(w http.ResponseWriter, r *http.Request) {
@@ -478,6 +516,26 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 		}
 		return srv.recordAgentAnchorScore(a.AnchorID, a.AnchorTitle, a.Date, a.Score, a.Detail)
 
+	case "hourglass_update_playbook":
+		var a struct {
+			Content string `json:"content"`
+			Author  string `json:"author"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		note, err := assistant.SavePlaybook(srv.store, a.Content, a.Author)
+		if err != nil {
+			return nil, err
+		}
+		srv.triggerAsyncSync()
+		return map[string]any{
+			"ok":        true,
+			"content":   note.Content,
+			"author":    note.Model,
+			"updatedAt": note.UpdatedAt,
+		}, nil
+
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
@@ -594,6 +652,18 @@ func mcpToolDefinitions() []map[string]any {
 					"date":        map[string]any{"type": "string"},
 					"score":       map[string]any{"type": "string", "description": "Score headline, e.g. 72.5"},
 					"detail":      map[string]any{"type": "string", "description": "Module accuracy/time breakdown"},
+				},
+			},
+		},
+		{
+			"name":        "hourglass_update_playbook",
+			"description": "Write or update the user's personalized AI scheduling playbook / prompt rules. Hourglass's built-in real-time LLM router injects this playbook into every '说一句' request so real-time actions obey your rules and style, synced across all devices.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"content"},
+				"properties": map[string]any{
+					"content": map[string]any{"type": "string", "description": "Markdown/plain-text scheduling rules, priorities, guardrails, postpone policy, and tone for the built-in AI"},
+					"author":  map[string]any{"type": "string", "description": "Agent name (default: muse)"},
 				},
 			},
 		},

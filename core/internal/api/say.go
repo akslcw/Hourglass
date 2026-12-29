@@ -296,6 +296,17 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 
 	intent := strings.TrimSpace(body.Intent)
 	if intent == "" || intent == "auto" {
+		// Try unified LLM semantic router first (uses Muse's synced Playbook + live context).
+		// Falls back cleanly to deterministic keyword classification if LLM is unconfigured or errors.
+		if srv.assistant != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			routed, err := srv.assistant.RouteSay(ctx, text, date)
+			cancel()
+			if err == nil && routed != nil {
+				srv.executeRoutedSay(w, text, date, body.AffectedDates, routed)
+				return
+			}
+		}
 		intent = ClassifySayIntent(text)
 	}
 
@@ -418,4 +429,109 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 			"message": "已记入今日时间轴",
 		})
 	}
+}
+
+func (srv *Server) executeRoutedSay(w http.ResponseWriter, rawText, date string, affectedDates []string, routed *assistant.SayRouteResult) {
+	resp := map[string]any{
+		"intent":   routed.Intent,
+		"routedBy": "llm",
+		"model":    routed.Model,
+	}
+	if routed.Reply != "" {
+		resp["reply"] = routed.Reply
+	}
+
+	var createdTodos []model.DailyBlock
+	for _, td := range routed.Todos {
+		blk, err := srv.store.UpsertDailyBlock(model.DailyBlock{
+			Date:      "",
+			Slot:      model.SlotTodo,
+			Title:     td.Title,
+			TargetMin: 0,
+			Status:    model.BlockTodo,
+			Source:    "user",
+		})
+		if err == nil {
+			createdTodos = append(createdTodos, blk)
+			srv.fireAgentWebhook("todo.created", blk)
+		}
+	}
+	if len(createdTodos) > 0 {
+		resp["todos"] = createdTodos
+		if len(createdTodos) == 1 {
+			resp["block"] = createdTodos[0]
+		}
+	}
+
+	var createdLife []model.LifeEntry
+	nowMs := time.Now().UnixMilli()
+	for _, le := range routed.LifeEntries {
+		durMs := int64(le.DurationMin) * 60_000
+		entry, err := srv.store.CreateLifeEntry(model.LifeEntry{
+			StartedAt: nowMs - durMs,
+			EndedAt:   nowMs,
+			Category:  le.Category,
+			Title:     le.Title,
+			Note:      le.Note,
+			Source:    "ai_router",
+		})
+		if err == nil {
+			createdLife = append(createdLife, entry)
+		}
+	}
+	if len(createdLife) > 0 {
+		resp["lifeEntries"] = createdLife
+		if len(createdLife) == 1 {
+			resp["entry"] = createdLife[0]
+		}
+	}
+
+	var createdProp *model.PlanProposal
+	if routed.Proposal != nil && len(routed.Proposal.Ops) > 0 {
+		note, err := srv.store.CreateChangeNote(rawText, affectedDates)
+		if err == nil {
+			resp["note"] = note
+			srv.fireAgentWebhook("change_note.created", note)
+			summary := routed.Proposal.Summary
+			if summary == "" {
+				summary = routed.Reply
+			}
+			if summary == "" {
+				summary = "已生成重排草案，请确认应用"
+			}
+			prop, err := srv.store.CreateProposal(model.PlanProposal{
+				NoteID:  note.ID,
+				Author:  "builtin",
+				Summary: summary,
+				Ops:     routed.Proposal.Ops,
+			})
+			if err == nil {
+				createdProp = &prop
+				resp["proposal"] = prop
+			}
+		}
+	}
+
+	var parts []string
+	if createdProp != nil {
+		parts = append(parts, "已生成重排草案，请确认")
+	}
+	if len(createdTodos) > 0 {
+		parts = append(parts, "已加 "+strconv.Itoa(len(createdTodos))+" 条待办")
+	}
+	if len(createdLife) > 0 {
+		parts = append(parts, "已记 "+strconv.Itoa(len(createdLife))+" 条时间轴")
+	}
+	if len(parts) > 0 {
+		resp["message"] = strings.Join(parts, " · ")
+	} else if routed.Reply != "" {
+		resp["message"] = "已回复"
+	} else {
+		resp["message"] = "已处理"
+	}
+
+	if createdProp != nil || len(createdTodos) > 0 || len(createdLife) > 0 {
+		srv.triggerAsyncSync()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

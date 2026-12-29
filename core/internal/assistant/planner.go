@@ -63,6 +63,14 @@ func (svc *Service) generateProposalWithAI(
 	var b strings.Builder
 	b.WriteString("你是用户的个人节奏与日程调度员（Hourglass 内置助手）。\n")
 	b.WriteString("用户刚刚在「变动板」写了一句自然语言，请你结合他的真实状态，给出一份清晰、克制、可执行的日程草案。\n\n")
+	if pb, author, _ := LoadPlaybook(svc.store); pb != "" {
+		b.WriteString("【Muse 为该用户定制的专属规则（Playbook，优先遵守）】\n")
+		if author != "" {
+			b.WriteString(fmt.Sprintf("（维护者：%s）\n", author))
+		}
+		b.WriteString(pb)
+		b.WriteString("\n\n")
+	}
 	b.WriteString("【硬规则】\n")
 	b.WriteString("1. 所有带 pinned=true 的硬锚点（例如周测/阶段验收）绝对不能被删除或挪走。\n")
 	b.WriteString("2. 不要按小时死排，只用 5 个弹性时段槽：morning（上午）、afternoon（下午）、evening（晚间）、flex（弹性换脑）、habit（每日小格20-30分）。\n")

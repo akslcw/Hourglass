@@ -439,7 +439,8 @@ export interface OrbitSnapshot {
 export type SayIntent = 'auto' | 'note' | 'change' | 'block' | 'todo' | 'ask'
 
 export interface SayResponse {
-  intent: 'note' | 'change' | 'block' | 'todo' | 'ask'
+  intent: 'note' | 'change' | 'block' | 'todo' | 'ask' | 'mixed'
+  routedBy?: string
   message?: string
   entry?: LifeEntry
   block?: DailyBlockView

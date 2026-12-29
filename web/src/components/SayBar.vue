@@ -65,7 +65,7 @@ function selectIntent(k: Exclude<SayIntent, 'auto'>) {
 async function submit() {
   const val = text.value.trim()
   if (!val || busy.value) return
-  const chosen = activeIntent.value
+  const chosen: SayIntent = manualIntent.value ?? 'auto'
   busy.value = true
   menuOpen.value = false
   try {
@@ -76,13 +76,16 @@ async function submit() {
     })
     text.value = ''
     manualIntent.value = null
-    if (res.intent === 'ask' && res.reply) {
+    if (res.reply) {
       replyQuestion.value = val
       replyContent.value = res.reply
       replyModel.value = res.model || ''
       replyOpen.value = true
-    } else {
-      showToast(res.message || '已处理', 'ok')
+    }
+    if (res.intent !== 'ask' || res.proposal || res.block || res.entry) {
+      if (res.message && (!res.reply || res.proposal || res.block || res.entry)) {
+        showToast(res.message, 'ok')
+      }
       emit('committed')
     }
   } catch (e) {

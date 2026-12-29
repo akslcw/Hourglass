@@ -126,6 +126,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /api/assistant/chat", srv.handleChat)
 	m.HandleFunc("POST /api/assistant/note", srv.handleNote)
 	m.HandleFunc("POST /api/assistant/test", srv.handleTestAssistant)
+	m.HandleFunc("GET /api/assistant/playbook", srv.handleGetPlaybook)
+	m.HandleFunc("PUT /api/assistant/playbook", srv.handlePutPlaybook)
 
 	// Orbit v0.6 (Anchors, Elastic Daily Blocks, Change Board, Proposals, Agent Config)
 	m.HandleFunc("GET /api/orbit", srv.handleGetOrbit)
@@ -169,6 +171,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("GET /sync/v1/assistant/review", srv.withSyncBearer(srv.handleGetReview))
 	m.HandleFunc("POST /sync/v1/assistant/review", srv.withSyncBearer(srv.handlePostReview))
 	m.HandleFunc("POST /sync/v1/assistant/chat", srv.withSyncBearer(srv.handleChat))
+	m.HandleFunc("GET /sync/v1/assistant/playbook", srv.withSyncBearer(srv.handleGetPlaybook))
+	m.HandleFunc("PUT /sync/v1/assistant/playbook", srv.withSyncBearer(srv.handlePutPlaybook))
 	m.HandleFunc("GET /sync/v1/orbit", srv.withSyncBearer(srv.handleGetOrbit))
 	m.HandleFunc("POST /sync/v1/orbit/plan-day", srv.withSyncBearer(srv.handlePlanDay))
 	m.HandleFunc("POST /sync/v1/anchors", srv.withSyncBearer(srv.handleUpsertAnchor))
@@ -194,6 +198,8 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /agent/v1/proposals", srv.withAgentBearer(srv.handleAgentSubmitProposal))
 	m.HandleFunc("POST /agent/v1/reconcile", srv.withAgentBearer(srv.handleAgentReconcile))
 	m.HandleFunc("POST /agent/v1/anchors/score", srv.withAgentBearer(srv.handleAgentAnchorScore))
+	m.HandleFunc("GET /agent/v1/playbook", srv.withAgentBearer(srv.handleGetPlaybook))
+	m.HandleFunc("PUT /agent/v1/playbook", srv.withAgentBearer(srv.handlePutPlaybook))
 	m.HandleFunc("POST /agent/v1/mcp", srv.withAgentBearer(srv.handleAgentMCP))
 
 	// Unknown /api/*, /sync/*, and /agent/* return JSON 404 instead of SPA index.html

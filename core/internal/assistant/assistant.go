@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ const (
 
 	DefaultBaseURL = "https://api.deepseek.com/v1"
 	DefaultModel   = "deepseek-chat"
+
+	PlaybookNoteID   = "ai-playbook-v1"
+	PlaybookNoteDate = "0000-00-00"
+	PlaybookNoteKind = "playbook"
 )
 
 // Config holds the AI and timeline settings loaded from the store.
@@ -46,12 +51,22 @@ func (c Config) Configured() bool {
 		strings.TrimSpace(c.Model) != ""
 }
 
-// LoadConfig reads current AI/offline settings from s with defaults.
+// LoadConfig reads current AI/offline settings from s with env fallbacks and defaults.
+// Priority: SQLite setting > HOURGLASS_AI_* env var > built-in default.
 func LoadConfig(s *store.Store) Config {
 	cfg := Config{
 		BaseURL:           DefaultBaseURL,
 		Model:             DefaultModel,
 		OfflineGapMinutes: timeline.DefaultOfflineGapMinutes,
+	}
+	if v := strings.TrimSpace(os.Getenv("HOURGLASS_AI_BASE_URL")); v != "" {
+		cfg.BaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("HOURGLASS_AI_MODEL")); v != "" {
+		cfg.Model = v
+	}
+	if v := strings.TrimSpace(os.Getenv("HOURGLASS_AI_KEY")); v != "" {
+		cfg.APIKey = v
 	}
 	if v, ok := s.GetSetting(SettingBaseURL); ok && strings.TrimSpace(v) != "" {
 		cfg.BaseURL = strings.TrimSpace(v)
@@ -59,7 +74,7 @@ func LoadConfig(s *store.Store) Config {
 	if v, ok := s.GetSetting(SettingModel); ok && strings.TrimSpace(v) != "" {
 		cfg.Model = strings.TrimSpace(v)
 	}
-	if v, ok := s.GetSetting(SettingAPIKey); ok {
+	if v, ok := s.GetSetting(SettingAPIKey); ok && strings.TrimSpace(v) != "" {
 		cfg.APIKey = strings.TrimSpace(v)
 	}
 	if v, ok := s.GetSetting(SettingSendRawTitles); ok {
@@ -71,6 +86,36 @@ func LoadConfig(s *store.Store) Config {
 		}
 	}
 	return cfg
+}
+
+// LoadPlaybook loads the synced Muse-authored AI scheduling playbook / rules prompt.
+func LoadPlaybook(s *store.Store) (content string, author string, updatedAt int64) {
+	if s == nil {
+		return "", "", 0
+	}
+	note, err := s.GetAssistantNote(PlaybookNoteDate, PlaybookNoteKind)
+	if err != nil {
+		return "", "", 0
+	}
+	return strings.TrimSpace(note.Content), strings.TrimSpace(note.Model), note.UpdatedAt
+}
+
+// SavePlaybook persists the AI scheduling playbook into assistant_notes so it syncs across all devices.
+func SavePlaybook(s *store.Store, content, author string) (model.AssistantNote, error) {
+	if s == nil {
+		return model.AssistantNote{}, errors.New("store is nil")
+	}
+	author = strings.TrimSpace(author)
+	if author == "" {
+		author = "muse"
+	}
+	return s.SaveAssistantNote(model.AssistantNote{
+		ID:      PlaybookNoteID,
+		Date:    PlaybookNoteDate,
+		Kind:    PlaybookNoteKind,
+		Content: strings.TrimSpace(content),
+		Model:   author,
+	})
 }
 
 // ChatMessage matches the OpenAI and /api/assistant/chat message format.
