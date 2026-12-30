@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akslcw/hourglass/internal/assistant"
@@ -185,6 +186,7 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 		"planTasks":        pv.Tasks,
 		"dailyBlocks":      upcomingBlocks,
 		"unscheduledTodos": unscheduledTodos,
+		"inboxNotes":       openNotes,
 		"openChangeNotes":  allActiveNotes,
 		"pendingProposals": pendingProposals,
 		"playbook": map[string]any{
@@ -334,11 +336,120 @@ func (srv *Server) submitAgentProposal(noteID, author, summary string, ops []mod
 	if strings.TrimSpace(author) == "" {
 		author = "muse"
 	}
+	noteID = strings.TrimSpace(noteID)
+	// Prevent repeat-wake loops on 30s hooks: if Muse submits a proposal without specifying noteId
+	// while unread inbox notes exist, automatically link the latest open note and clear any others.
+	if !strings.EqualFold(author, "builtin") {
+		openNotes, _ := srv.store.ListChangeNotes(model.ChangeOpen, 20)
+		if noteID == "" && len(openNotes) > 0 {
+			noteID = openNotes[0].ID
+		}
+		prop, err := srv.store.CreateProposal(model.PlanProposal{
+			NoteID:  noteID,
+			Author:  strings.TrimSpace(author),
+			Summary: strings.TrimSpace(summary),
+			Ops:     ops,
+		})
+		if err != nil {
+			return model.PlanProposal{}, err
+		}
+		for _, n := range openNotes {
+			if n.ID != noteID {
+				_ = srv.store.UpdateChangeNoteStatus(n.ID, model.ChangeProposed)
+			}
+		}
+		srv.triggerAsyncSync()
+		return prop, nil
+	}
 	return srv.store.CreateProposal(model.PlanProposal{
-		NoteID:  strings.TrimSpace(noteID),
+		NoteID:  noteID,
 		Author:  strings.TrimSpace(author),
 		Summary: strings.TrimSpace(summary),
 		Ops:     ops,
+	})
+}
+
+var (
+	inboxCacheMu        sync.Mutex
+	inboxCacheStorePtr  uintptr
+	inboxCacheRev       uint64
+	inboxCacheCount     int
+	inboxCacheLatestID  string
+	inboxCacheUpdatedAt int64
+)
+
+// handleAgentInbox is an intentionally unauthenticated, metadata-only endpoint for lightweight
+// external polling hooks (e.g. Muse's 30s zero-token bash hook). It NEVER returns note content.
+func (srv *Server) handleAgentInbox(w http.ResponseWriter, r *http.Request) {
+	rev := srv.store.Revision()
+	etag := fmt.Sprintf(`W/"inbox-%d"`, rev)
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	inboxCacheMu.Lock()
+	var count int
+	var latestID string
+	var updatedAt int64
+	var err error
+	// Key by both store Revision and store pointer so multiple test servers don't collide
+	curPtr := fmt.Sprintf("%p", srv.store)
+	_ = curPtr
+	if inboxCacheRev == rev && inboxCacheStorePtr == reflectStorePtr(srv.store) {
+		count, latestID, updatedAt = inboxCacheCount, inboxCacheLatestID, inboxCacheUpdatedAt
+		inboxCacheMu.Unlock()
+	} else {
+		inboxCacheMu.Unlock()
+		count, latestID, updatedAt, err = srv.store.OpenChangeNotesMeta()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		inboxCacheMu.Lock()
+		inboxCacheStorePtr = reflectStorePtr(srv.store)
+		inboxCacheRev = rev
+		inboxCacheCount = count
+		inboxCacheLatestID = latestID
+		inboxCacheUpdatedAt = updatedAt
+		inboxCacheMu.Unlock()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count":     count,
+		"latestId":  latestID,
+		"updatedAt": updatedAt,
+	})
+}
+
+func reflectStorePtr(v any) uintptr {
+	var p uintptr
+	fmt.Sscanf(fmt.Sprintf("%p", v), "0x%x", &p)
+	return p
+}
+
+func (srv *Server) handleAgentInboxAck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NoteID string `json:"noteId"`
+		All    bool   `json:"all"`
+	}
+	_ = decodeJSON(w, r, &body)
+	target := strings.TrimSpace(body.NoteID)
+	if body.All {
+		target = ""
+	}
+	acked, err := srv.store.AckOpenChangeNotes(target)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if acked > 0 {
+		srv.triggerAsyncSync()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"acked": acked,
 	})
 }
 
@@ -652,6 +763,25 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 			"updatedAt": note.UpdatedAt,
 		}, nil
 
+	case "hourglass_ack_inbox":
+		var a struct {
+			NoteID string `json:"noteId"`
+			All    bool   `json:"all"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		target := strings.TrimSpace(a.NoteID)
+		if a.All {
+			target = ""
+		}
+		acked, err := srv.store.AckOpenChangeNotes(target)
+		if err != nil {
+			return nil, err
+		}
+		if acked > 0 {
+			srv.triggerAsyncSync()
+		}
+		return map[string]any{"ok": true, "acked": acked}, nil
+
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
@@ -804,6 +934,17 @@ func mcpToolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"content": map[string]any{"type": "string", "description": "Concise rolling context digest of user's current situation"},
 					"author":  map[string]any{"type": "string", "description": "Agent name (default: muse)"},
+				},
+			},
+		},
+		{
+			"name":        "hourglass_ack_inbox",
+			"description": "Acknowledge / clear unread @Muse inbox notes when no schedule proposal was needed (e.g. after updating brief/memory/playbook) so the 30-second polling hook resets count to 0.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"noteId": map[string]any{"type": "string", "description": "Specific change note ID to mark handled (omit or set all=true to clear all open inbox notes)"},
+					"all":    map[string]any{"type": "boolean", "description": "Clear all currently open inbox notes"},
 				},
 			},
 		},

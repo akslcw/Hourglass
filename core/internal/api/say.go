@@ -33,13 +33,26 @@ var (
 	reSayHours   = regexp.MustCompile(`(\d(?:\.\d)?)\s*(?:小时|h\b)`)
 )
 
+func isDirectMuseMessage(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	for _, p := range []string{"@muse", "muse:", "muse：", "找muse", "找 muse", "喊muse"} {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifySayIntent determines whether a natural-language utterance is a:
-// "note" (life log), "change" (schedule rebalance / change board),
-// "block" (add a daily block), or "ask" (question to mentor/AI).
+// "muse" (direct @Muse inbox message), "note" (life log), "change" (schedule rebalance / change board),
+// "block" (add a daily block), "todo", or "ask" (question to mentor/AI).
 func ClassifySayIntent(text string) string {
 	t := strings.TrimSpace(text)
 	if t == "" {
 		return "note"
+	}
+	if isDirectMuseMessage(t) {
+		return "muse"
 	}
 	lower := strings.ToLower(t)
 
@@ -295,7 +308,10 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	intent := strings.TrimSpace(body.Intent)
-	if intent == "" || intent == "auto" {
+	// Direct @Muse messages ALWAYS bypass built-in LLM so they stay status='open' for Muse's 30s hook!
+	if intent == "muse" || isDirectMuseMessage(text) {
+		intent = "muse"
+	} else if intent == "" || intent == "auto" {
 		// Try unified LLM semantic router first (uses Muse's synced Playbook + live context).
 		// Falls back cleanly to deterministic keyword classification if LLM is unconfigured or errors.
 		if srv.assistant != nil {
@@ -311,6 +327,31 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch intent {
+	case "muse":
+		clean := strings.TrimSpace(text)
+		for _, p := range []string{"@Muse", "@muse", "Muse:", "muse:", "Muse：", "muse：", "找Muse", "找muse", "找 Muse", "找 muse", "喊Muse", "喊muse"} {
+			if strings.HasPrefix(clean, p) {
+				clean = strings.TrimSpace(strings.TrimPrefix(clean, p))
+				clean = strings.TrimLeft(clean, "：: ，,")
+				break
+			}
+		}
+		if clean == "" {
+			clean = text
+		}
+		note, err := srv.store.CreateChangeNote("[Muse] "+clean, body.AffectedDates)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		srv.fireAgentWebhook("change_note.created", note)
+		srv.triggerAsyncSync()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"intent":  "muse",
+			"note":    note,
+			"message": "已发给 Muse（约 30 秒内唤醒亲自处理并推回草案）",
+		})
+
 	case "todo":
 		clean := text
 		for _, p := range []string{"待办", "代办", "记得", "别忘了", "todo", "TODO"} {

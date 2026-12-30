@@ -29,8 +29,9 @@ const replyContent = ref('')
 const replyModel = ref('')
 
 const INTENTS: { key: Exclude<SayIntent, 'auto'>; label: string; hint: string }[] = [
+  { key: 'muse', label: '@Muse', hint: '直达 Muse 收件箱，30 秒内唤醒亲自重排' },
   { key: 'todo', label: '待办', hint: '放进待办池，由 Muse 排进空闲时间' },
-  { key: 'change', label: '变动', hint: '进入变动板，等 Muse/AI 重排' },
+  { key: 'change', label: '变动', hint: '进入变动板，秒出重排草案' },
   { key: 'note', label: '补记', hint: '写入今日生活记录' },
   { key: 'block', label: '加格', hint: '直接加到今天日程' },
   { key: 'ask', label: '提问', hint: '让导师结合真实数据回答' },
@@ -39,6 +40,7 @@ const INTENTS: { key: Exclude<SayIntent, 'auto'>; label: string; hint: string }[
 function detectIntent(raw: string): Exclude<SayIntent, 'auto'> {
   const t = raw.trim()
   if (!t) return 'note'
+  if (/^(@muse|muse[:：\s]|找\s*muse|喊\s*muse)/i.test(t)) return 'muse'
   if (/^(待办|代办|记得|别忘了|todo)/i.test(t)) return 'todo'
   if (/^(加一格|加格|补一格|排一格|新增推进格|加个任务)/.test(t)) return 'block'
   if (/[?？]/.test(t) || /(够吗|怎么样|怎么办|怎么排|帮我分析|给我建议|复盘一下|进度如何|为什么)/.test(t)) {

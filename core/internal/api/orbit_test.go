@@ -940,3 +940,89 @@ func TestETag304MuseBriefMemoryAndAutoComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentInboxHookZeroContentAndMuseFlow(t *testing.T) {
+	srv, _ := newTestOrbitServer(t)
+
+	// 1. Unauthenticated GET /agent/v1/inbox works in headless cloud mode and returns count=0
+	reqIn0 := httptest.NewRequest(http.MethodGet, "/agent/v1/inbox", nil)
+	recIn0 := httptest.NewRecorder()
+	srv.ServeHTTP(recIn0, reqIn0)
+	if recIn0.Code != http.StatusOK || !bytes.Contains(recIn0.Body.Bytes(), []byte(`"count":0`)) {
+		t.Fatalf("expected unauthenticated /agent/v1/inbox count=0, got %d %s", recIn0.Code, recIn0.Body.String())
+	}
+
+	// 2. Pair a mobile device and send an @Muse message via /sync/v1/say
+	reqLogin := httptest.NewRequest(http.MethodPost, "/sync/v1/login", bytes.NewBufferString(`{"password":"test-pass","deviceId":"dev-phone","deviceName":"Phone","platform":"android"}`))
+	recLogin := httptest.NewRecorder()
+	srv.ServeHTTP(recLogin, reqLogin)
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(recLogin.Body.Bytes(), &loginResp)
+
+	secretMsg := "论文实验卡在数据集了，今晚帮我把任务砍到只剩一格"
+	reqSay := httptest.NewRequest(http.MethodPost, "/sync/v1/say", bytes.NewBufferString(`{"text":"@Muse `+secretMsg+`","intent":"auto","date":"2026-12-30"}`))
+	reqSay.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recSay := httptest.NewRecorder()
+	srv.ServeHTTP(recSay, reqSay)
+	if recSay.Code != http.StatusOK {
+		t.Fatalf("POST /sync/v1/say @Muse failed: %d %s", recSay.Code, recSay.Body.String())
+	}
+
+	// 3. Unauthenticated GET /agent/v1/inbox now shows count=1, latestId!="" and NEVER leaks message text!
+	reqIn1 := httptest.NewRequest(http.MethodGet, "/agent/v1/inbox", nil)
+	recIn1 := httptest.NewRecorder()
+	srv.ServeHTTP(recIn1, reqIn1)
+	if recIn1.Code != http.StatusOK {
+		t.Fatalf("GET /agent/v1/inbox failed: %d", recIn1.Code)
+	}
+	if bytes.Contains(recIn1.Body.Bytes(), []byte("论文")) || bytes.Contains(recIn1.Body.Bytes(), []byte("数据集")) {
+		t.Fatalf("SECURITY VIOLATION: /agent/v1/inbox leaked note content: %s", recIn1.Body.String())
+	}
+	var in1 struct {
+		Count    int    `json:"count"`
+		LatestID string `json:"latestId"`
+	}
+	_ = json.Unmarshal(recIn1.Body.Bytes(), &in1)
+	if in1.Count != 1 || in1.LatestID == "" {
+		t.Fatalf("expected count=1 and non-empty latestId, got %+v", in1)
+	}
+
+	// 4. Muse wakes up, submits a proposal (even omitting noteId!), and inbox automatically drops back to 0!
+	reqProp := httptest.NewRequest(http.MethodPost, "/agent/v1/proposals", bytes.NewBufferString(`{"author":"muse","summary":"今晚只留论文小步推进40分钟","ops":[{"op":"upsert_block","date":"2026-12-30","slot":"evening","title":"毕业论文小步推进","targetMin":40}]}`))
+	reqProp.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recProp := httptest.NewRecorder()
+	srv.ServeHTTP(recProp, reqProp)
+	if recProp.Code != http.StatusCreated {
+		t.Fatalf("POST /agent/v1/proposals failed: %d %s", recProp.Code, recProp.Body.String())
+	}
+
+	reqIn2 := httptest.NewRequest(http.MethodGet, "/agent/v1/inbox", nil)
+	recIn2 := httptest.NewRecorder()
+	srv.ServeHTTP(recIn2, reqIn2)
+	if !bytes.Contains(recIn2.Body.Bytes(), []byte(`"count":0`)) {
+		t.Fatalf("expected inbox count cleared to 0 after Muse proposal, got %s", recIn2.Body.String())
+	}
+
+	// 5. Test explicit POST /agent/v1/inbox/ack when Muse responds via brief/memory without a proposal
+	reqSay2 := httptest.NewRequest(http.MethodPost, "/sync/v1/say", bytes.NewBufferString(`{"text":"今天状态好多了，更新一下主线就行","intent":"muse"}`))
+	reqSay2.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recSay2 := httptest.NewRecorder()
+	srv.ServeHTTP(recSay2, reqSay2)
+
+	reqAck := httptest.NewRequest(http.MethodPost, "/agent/v1/inbox/ack", bytes.NewBufferString(`{"all":true}`))
+	reqAck.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recAck := httptest.NewRecorder()
+	srv.ServeHTTP(recAck, reqAck)
+	if recAck.Code != http.StatusOK {
+		t.Fatalf("POST /agent/v1/inbox/ack failed: %d %s", recAck.Code, recAck.Body.String())
+	}
+
+	reqIn3 := httptest.NewRequest(http.MethodGet, "/agent/v1/inbox", nil)
+	recIn3 := httptest.NewRecorder()
+	srv.ServeHTTP(recIn3, reqIn3)
+	if !bytes.Contains(recIn3.Body.Bytes(), []byte(`"count":0`)) {
+		t.Fatalf("expected inbox count=0 after ack, got %s", recIn3.Body.String())
+	}
+}

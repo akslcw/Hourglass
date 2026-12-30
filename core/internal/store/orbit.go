@@ -487,6 +487,71 @@ func (s *Store) UpdateChangeNoteStatus(id, status string) error {
 	return tx.Commit()
 }
 
+// OpenChangeNotesMeta returns strictly non-sensitive metadata (count, latestId, updatedAt)
+// for currently open change notes, powering zero-token external agent polling hooks.
+func (s *Store) OpenChangeNotesMeta() (count int, latestID string, updatedAt int64, err error) {
+	if err = s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM change_notes WHERE status=? AND deleted=0`, model.ChangeOpen).
+		Scan(&count, &updatedAt); err != nil {
+		return 0, "", 0, err
+	}
+	if count > 0 {
+		_ = s.db.QueryRow(`SELECT id FROM change_notes WHERE status=? AND deleted=0 ORDER BY created_at DESC LIMIT 1`, model.ChangeOpen).
+			Scan(&latestID)
+	}
+	return count, latestID, updatedAt, nil
+}
+
+// AckOpenChangeNotes marks a specific open change note (or all open notes when noteID is empty)
+// as applied so external polling hooks do not re-wake on already-handled messages.
+func (s *Store) AckOpenChangeNotes(noteID string) (int, error) {
+	now := nowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var ids []string
+	noteID = strings.TrimSpace(noteID)
+	if noteID != "" {
+		rows, err := tx.Query(`SELECT id FROM change_notes WHERE id=? AND status=? AND deleted=0`, noteID, model.ChangeOpen)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+	} else {
+		rows, err := tx.Query(`SELECT id FROM change_notes WHERE status=? AND deleted=0`, model.ChangeOpen)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE change_notes SET status=?, updated_at=? WHERE id=?`, model.ChangeApplied, now, id); err != nil {
+			return 0, err
+		}
+		if err := logChange(tx, "change_notes", id, s.SelfID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
 // ---- plan_proposals ----
 
 // CreateProposal stores a pending AI schedule/rebalance proposal without mutating live blocks.

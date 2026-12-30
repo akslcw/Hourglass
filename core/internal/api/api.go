@@ -201,7 +201,9 @@ func (srv *Server) routes() {
 	m.HandleFunc("POST /sync/v1/goals/clear", srv.withSyncBearer(srv.handleClearGoals))
 	m.HandleFunc("POST /sync/v1/classify/ai", srv.withSyncBearer(srv.handleClassifyAI))
 
-	// External AI Agent REST API + Built-in Streamable HTTP MCP Endpoint
+	// External AI Agent REST API + Zero-Token Hook Inbox + Built-in Streamable HTTP MCP Endpoint
+	m.HandleFunc("GET /agent/v1/inbox", srv.handleAgentInbox)
+	m.HandleFunc("POST /agent/v1/inbox/ack", srv.withAgentBearer(srv.handleAgentInboxAck))
 	m.HandleFunc("GET /agent/v1/context", srv.withAgentBearer(srv.handleAgentContext))
 	m.HandleFunc("GET /agent/v1/change-notes", srv.withAgentBearer(srv.handleAgentChangeNotes))
 	m.HandleFunc("POST /agent/v1/proposals", srv.withAgentBearer(srv.handleAgentSubmitProposal))

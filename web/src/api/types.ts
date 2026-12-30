@@ -443,10 +443,10 @@ export interface OrbitSnapshot {
   yesterdayReview?: OrbitReviewLite | null
 }
 
-export type SayIntent = 'auto' | 'note' | 'change' | 'block' | 'todo' | 'ask'
+export type SayIntent = 'auto' | 'muse' | 'note' | 'change' | 'block' | 'todo' | 'ask'
 
 export interface SayResponse {
-  intent: 'note' | 'change' | 'block' | 'todo' | 'ask' | 'mixed'
+  intent: 'muse' | 'note' | 'change' | 'block' | 'todo' | 'ask' | 'mixed'
   routedBy?: string
   message?: string
   entry?: LifeEntry

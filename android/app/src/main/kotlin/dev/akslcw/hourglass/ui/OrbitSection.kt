@@ -70,6 +70,7 @@ private fun formatDurationCompact(ms: Long): String {
 }
 
 private val SAY_INTENT_OPTIONS = listOf(
+  "muse" to "@Muse",
   "change" to "变动",
   "todo" to "待办",
   "block" to "加格",
@@ -80,6 +81,8 @@ private val SAY_INTENT_OPTIONS = listOf(
 private fun detectSayIntent(raw: String): Pair<String, String> {
   val t = raw.trim()
   return when {
+    t.startsWith("@muse", ignoreCase = true) || t.startsWith("muse:", ignoreCase = true) || t.startsWith("muse：", ignoreCase = true) || t.startsWith("找muse", ignoreCase = true) || t.startsWith("喊muse", ignoreCase = true) ->
+      "muse" to "@Muse"
     t.startsWith("待办") || t.startsWith("代办") || t.startsWith("记得") || t.startsWith("别忘了") || t.startsWith("todo", ignoreCase = true) ->
       "todo" to "待办"
     t.startsWith("加一格") || t.startsWith("加格") || t.startsWith("补一格") || t.startsWith("排一格") || t.startsWith("新增推进格") || t.startsWith("加个任务") ->
@@ -834,7 +837,11 @@ fun OrbitSection(
           },
           modifier = Modifier.fillMaxWidth(),
           placeholder = {
-            Text("说一句…（待办 / 变动 / 补记 / 提问）", fontSize = 13.sp, color = inkMuted)
+            Text(
+              if (activeIntentKey == "muse") "直达 Muse…（约 30 秒内唤醒亲自重排）" else "说一句…（或点下方 @Muse 呼叫主帅）",
+              fontSize = 13.sp,
+              color = inkMuted,
+            )
           },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),
@@ -853,7 +860,26 @@ fun OrbitSection(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          if (sayText.isNotBlank()) {
+          val isMuseMode = activeIntentKey == "muse"
+          Surface(
+            modifier = Modifier
+              .clip(RoundedCornerShape(999.dp))
+              .clickable {
+                manualIntentKey = if (manualIntentKey == "muse") null else "muse"
+              },
+            shape = RoundedCornerShape(999.dp),
+            color = if (isMuseMode) accentColor else canvasColor,
+            border = BorderStroke(1.dp, if (isMuseMode) accentColor else hairlineColor),
+          ) {
+            Text(
+              text = if (isMuseMode) "✦ @Muse 直达" else "@Muse",
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+              color = if (isMuseMode) Color.White else inkMuted,
+            )
+          }
+          if (sayText.isNotBlank() && !isMuseMode) {
             Surface(
               modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
