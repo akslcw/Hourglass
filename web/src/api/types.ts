@@ -419,8 +419,15 @@ export interface OrbitReviewLite {
   createdAt: number
 }
 
+export interface MuseNoteLite {
+  content: string
+  author: string
+  updatedAt: number
+}
+
 export interface OrbitSnapshot {
   date: string
+  museBrief?: MuseNoteLite | null
   wakeClock?: string
   lastActiveClock?: string
   activeMs?: number

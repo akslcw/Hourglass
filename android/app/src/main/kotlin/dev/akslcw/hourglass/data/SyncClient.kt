@@ -44,6 +44,19 @@ object SyncClient {
   @Volatile
   private var cachedUrlAt: Long = 0L
 
+  @Volatile
+  private var cachedOrbitKey: String? = null
+
+  @Volatile
+  private var cachedOrbitEtag: String? = null
+
+  @Volatile
+  private var cachedOrbitSnap: OrbitSnapshot? = null
+
+  fun invalidateOrbitCache() {
+    cachedOrbitEtag = null
+  }
+
   private suspend fun resolveActiveUrl(urls: List<String>, forceRefresh: Boolean = false): String? {
     val now = System.currentTimeMillis()
     val cur = cachedUrl
@@ -183,8 +196,7 @@ object SyncClient {
       return@withContext SyncOutcome.NeedsSetup("请先开启「使用情况访问权限」")
     }
 
-    val ping = pingHost(cfg.urls)
-    val activeUrl = ping.getOrNull()?.first
+    val activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext SyncOutcome.Offline("无法连接到同步主机，已保留待同步记录")
 
     val now = System.currentTimeMillis()
@@ -346,6 +358,7 @@ object SyncClient {
         val errMsg = runCatching { JSONObject(respText).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() }
         return@withContext Result.failure(IllegalStateException(errMsg ?: "请求失败（HTTP $code）"))
       }
+      invalidateOrbitCache()
       if (refreshSummary) {
         pullMergedSummary(activeUrl, cfg.token, prefs, System.currentTimeMillis())
       }
@@ -542,6 +555,8 @@ object SyncClient {
 
   data class OrbitSnapshot(
     val date: String,
+    val museBrief: String? = null,
+    val museBriefAuthor: String = "Muse",
     val anchors: List<OrbitAnchor>,
     val dailyBlocks: List<OrbitBlock>,
     val unscheduledTodos: List<OrbitBlock> = emptyList(),
@@ -574,12 +589,32 @@ object SyncClient {
     try {
       val tzOffsetMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
       val path = "/sync/v1/orbit?tzOffsetMin=$tzOffsetMin"
-      val (code, respText) = try {
-        executePlanHttp(activeUrl, cfg.token, "GET", path, null)
+      val cacheKey = "$activeUrl|$path"
+
+      fun doGet(urlBase: String): Triple<Int, String, String?> {
+        val reqBuilder = Request.Builder()
+          .url("$urlBase$path")
+          .header("Authorization", "Bearer ${cfg.token}")
+          .get()
+        if (cachedOrbitKey == "$urlBase|$path" && !cachedOrbitEtag.isNullOrBlank() && cachedOrbitSnap != null) {
+          reqBuilder.header("If-None-Match", cachedOrbitEtag!!)
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+          val etag = resp.header("ETag")
+          val bodyStr = if (resp.code == 304) "" else resp.body?.string().orEmpty()
+          return Triple(resp.code, bodyStr, etag)
+        }
+      }
+
+      val (code, respText, newEtag) = try {
+        doGet(activeUrl)
       } catch (_: IOException) {
         activeUrl = resolveActiveUrl(cfg.urls, forceRefresh = true)
           ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
-        executePlanHttp(activeUrl, cfg.token, "GET", path, null)
+        doGet(activeUrl)
+      }
+      if (code == 304 && cachedOrbitSnap != null) {
+        return@withContext Result.success(cachedOrbitSnap)
       }
       if (code == 404) return@withContext Result.success(null)
       if (code !in 200..299) {
@@ -686,29 +721,36 @@ object SyncClient {
           }
         }
         val g = obj.optJSONObject("guardrails")
+        val mb = obj.optJSONObject("museBrief")
+        val mbText = mb?.optString("content")?.takeIf { it.isNotBlank() }
+        val mbAuthor = mb?.optString("author")?.takeIf { it.isNotBlank() } ?: "Muse"
         val tr = obj.optJSONObject("todayReview")?.optString("content")?.takeIf { it.isNotBlank() }
         val yr = obj.optJSONObject("yesterdayReview")?.optString("content")?.takeIf { it.isNotBlank() }
-        Result.success(
-          OrbitSnapshot(
-            date = obj.optString("date"),
-            anchors = anchors,
-            dailyBlocks = blocks,
-            unscheduledTodos = todos,
-            pendingProposals = proposals,
-            activeMs = obj.optLong("activeMs", 0L),
-            driftMin = g?.optInt("driftMin", 0) ?: 0,
-            driftLimitMin = g?.optInt("driftLimitMin", 60) ?: 60,
-            driftExceeded = g?.optBoolean("driftExceeded", false) ?: false,
-            wakeClock = obj.optString("wakeClock", ""),
-            wakeTargetClock = g?.optString("wakeTargetClock", "08:00") ?: "08:00",
-            wakeLateMin = g?.optInt("wakeLateMin", 0) ?: 0,
-            wakeExceeded = g?.optBoolean("wakeExceeded", false) ?: false,
-            bedtime = g?.optString("bedtime", "00:00") ?: "00:00",
-            proposalOwner = g?.optString("proposalOwner", "muse_first") ?: "muse_first",
-            todayReview = tr,
-            yesterdayReview = yr,
-          ),
+        val parsedSnap = OrbitSnapshot(
+          date = obj.optString("date"),
+          museBrief = mbText,
+          museBriefAuthor = mbAuthor,
+          anchors = anchors,
+          dailyBlocks = blocks,
+          unscheduledTodos = todos,
+          pendingProposals = proposals,
+          activeMs = obj.optLong("activeMs", 0L),
+          driftMin = g?.optInt("driftMin", 0) ?: 0,
+          driftLimitMin = g?.optInt("driftLimitMin", 60) ?: 60,
+          driftExceeded = g?.optBoolean("driftExceeded", false) ?: false,
+          wakeClock = obj.optString("wakeClock", ""),
+          wakeTargetClock = g?.optString("wakeTargetClock", "08:00") ?: "08:00",
+          wakeLateMin = g?.optInt("wakeLateMin", 0) ?: 0,
+          wakeExceeded = g?.optBoolean("wakeExceeded", false) ?: false,
+          bedtime = g?.optString("bedtime", "00:00") ?: "00:00",
+          proposalOwner = g?.optString("proposalOwner", "muse_first") ?: "muse_first",
+          todayReview = tr,
+          yesterdayReview = yr,
         )
+        cachedOrbitKey = "$activeUrl|$path"
+        cachedOrbitEtag = newEtag
+        cachedOrbitSnap = parsedSnap
+        Result.success(parsedSnap)
     } catch (e: Exception) {
       Result.failure(e)
     }
@@ -864,6 +906,7 @@ object SyncClient {
       if (code !in 200..299) {
         return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "发送失败（HTTP $code）"))
       }
+      invalidateOrbitCache()
       Result.success(
         SayResult(
           intent = obj?.optString("intent").orEmpty(),

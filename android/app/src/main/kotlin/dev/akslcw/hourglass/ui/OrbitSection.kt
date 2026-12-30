@@ -283,6 +283,34 @@ fun OrbitSection(
       }
     }
 
+    // 1.5 Pinned Muse Commander Directive ("Muse 今日主线")
+    if (!snap.museBrief.isNullOrBlank()) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = accentColor.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+      ) {
+        Column(
+          modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "✦ ${snap.museBriefAuthor.uppercase()} 今日主线",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = accentColor,
+          )
+          Text(
+            text = snap.museBrief,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = inkPrimary,
+          )
+        }
+      }
+    }
+
     // 2. Night Reconcile Mode (auto 22:30 - 04:00)
     if (isNight && closedForNight) {
       Surface(

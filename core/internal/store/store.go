@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -21,12 +22,77 @@ import (
 // ErrNotFound is returned when a row does not exist (or is tombstoned).
 var ErrNotFound = errors.New("not found")
 
+// trackedTx wraps *sql.Tx so Store's revision counter increments atomically
+// right after Commit succeeds.
+type trackedTx struct {
+	*sql.Tx
+	rev *atomic.Uint64
+}
+
+func (t *trackedTx) Commit() error {
+	if err := t.Tx.Commit(); err != nil {
+		return err
+	}
+	t.rev.Add(1)
+	return nil
+}
+
+// rwDB routes read queries (Query/QueryRow) to a concurrent read-only WAL pool
+// and serializes writes (Exec/Begin) through a single writer connection, preventing
+// UI read requests from ever blocking behind background sync writes.
+type rwDB struct {
+	wdb *sql.DB
+	rdb *sql.DB
+	rev *atomic.Uint64
+}
+
+func (d *rwDB) Query(query string, args ...any) (*sql.Rows, error) {
+	return d.rdb.Query(query, args...)
+}
+
+func (d *rwDB) QueryRow(query string, args ...any) *sql.Row {
+	return d.rdb.QueryRow(query, args...)
+}
+
+func (d *rwDB) Exec(query string, args ...any) (sql.Result, error) {
+	res, err := d.wdb.Exec(query, args...)
+	if err == nil {
+		d.rev.Add(1)
+	}
+	return res, err
+}
+
+func (d *rwDB) Begin() (*trackedTx, error) {
+	tx, err := d.wdb.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return &trackedTx{Tx: tx, rev: d.rev}, nil
+}
+
+func (d *rwDB) Close() error {
+	errR := d.rdb.Close()
+	errW := d.wdb.Close()
+	if errW != nil {
+		return errW
+	}
+	return errR
+}
+
 // Store wraps the SQLite database.
 type Store struct {
-	db  *sql.DB
-	dir string
+	db         *rwDB
+	dir        string
+	rev        atomic.Uint64
+	stopMaint  chan struct{}
+	maintClosed atomic.Bool
 	// SelfID is the id of this device (set by EnsureSelfDevice).
 	SelfID string
+}
+
+// Revision returns a monotonically increasing data revision counter bumped after every write.
+func (s *Store) Revision() uint64 {
+	return s.rev.Load()
 }
 
 var migrations = []string{
@@ -238,38 +304,96 @@ func Open(dir string) (*Store, error) {
 	return OpenFile(filepath.Join(dir, "hourglass.db"))
 }
 
-// OpenFile opens the database at an explicit path.
+// OpenFile opens the database at an explicit path with a split 1-writer + N-reader WAL pool.
 func OpenFile(path string) (*Store, error) {
-	q := url.Values{}
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "synchronous(NORMAL)")
-	q.Add("_pragma", "foreign_keys(1)")
-	dsn := "file:" + path + "?" + q.Encode()
-	db, err := sql.Open("sqlite", dsn)
+	wq := url.Values{}
+	wq.Add("_txlock", "immediate")
+	wq.Add("_pragma", "journal_mode(WAL)")
+	wq.Add("_pragma", "busy_timeout(5000)")
+	wq.Add("_pragma", "synchronous(NORMAL)")
+	wq.Add("_pragma", "foreign_keys(1)")
+	wq.Add("_pragma", "cache_size(-3000)")
+	wq.Add("_pragma", "temp_store(MEMORY)")
+	wq.Add("_pragma", "wal_autocheckpoint(400)")
+	wdb, err := sql.Open("sqlite", "file:"+path+"?"+wq.Encode())
 	if err != nil {
 		return nil, err
 	}
-	// Single writer: one connection serialises all access, which is plenty
-	// for a personal tracker and avoids SQLITE_BUSY between our own goroutines.
-	db.SetMaxOpenConns(1)
-	db.SetConnMaxIdleTime(0)
-	s := &Store{db: db, dir: filepath.Dir(path)}
+	wdb.SetMaxOpenConns(1)
+	wdb.SetMaxIdleConns(1)
+	wdb.SetConnMaxIdleTime(0)
+
+	s := &Store{
+		dir:       filepath.Dir(path),
+		stopMaint: make(chan struct{}),
+	}
+	s.rev.Store(1)
+	// Temporarily wire rdb = wdb while running schema migrations on startup.
+	s.db = &rwDB{wdb: wdb, rdb: wdb, rev: &s.rev}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		wdb.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+
+	rq := url.Values{}
+	rq.Add("_pragma", "busy_timeout(5000)")
+	rq.Add("_pragma", "query_only(1)")
+	rq.Add("_pragma", "cache_size(-3000)")
+	rq.Add("_pragma", "temp_store(MEMORY)")
+	rdb, err := sql.Open("sqlite", "file:"+path+"?"+rq.Encode())
+	if err != nil {
+		wdb.Close()
+		return nil, err
+	}
+	rdb.SetMaxOpenConns(4)
+	rdb.SetMaxIdleConns(2)
+	rdb.SetConnMaxIdleTime(2 * time.Minute)
+	s.db = &rwDB{wdb: wdb, rdb: rdb, rev: &s.rev}
+
+	// Truncate bloated WAL & prune stale tombstones/change_log on startup, then every 30m.
+	s.Compact()
+	go s.maintenanceLoop()
 	return s, nil
+}
+
+func (s *Store) maintenanceLoop() {
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopMaint:
+			return
+		case <-ticker.C:
+			s.Compact()
+		}
+	}
+}
+
+// Compact trims old change_log entries (>30 days), runs PRAGMA optimize, and checkpoints WAL.
+func (s *Store) Compact() {
+	if s == nil || s.db == nil {
+		return
+	}
+	cutoff := nowMs() - 30*24*60*60*1000
+	_, _ = s.db.wdb.Exec(`DELETE FROM change_log WHERE at > 0 AND at < ?`, cutoff)
+	_, _ = s.db.wdb.Exec(`PRAGMA optimize`)
+	_, _ = s.db.wdb.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 // DataDir returns the directory containing the SQLite database.
 func (s *Store) DataDir() string { return s.dir }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close stops background maintenance, checkpoints WAL, and closes both reader and writer pools.
+func (s *Store) Close() error {
+	if s.maintClosed.CompareAndSwap(false, true) && s.stopMaint != nil {
+		close(s.stopMaint)
+	}
+	_, _ = s.db.wdb.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return s.db.Close()
+}
 
-// DB exposes the underlying handle (tests).
-func (s *Store) DB() *sql.DB { return s.db }
+// DB exposes the underlying writer handle (tests).
+func (s *Store) DB() *sql.DB { return s.db.wdb }
 
 func (s *Store) migrate() error {
 	var v int

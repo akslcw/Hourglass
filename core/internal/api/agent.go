@@ -172,6 +172,8 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
 	unscheduledTodos, _ := srv.store.ListUnscheduledTodos()
 	pbContent, pbAuthor, pbUpdatedAt := assistant.LoadPlaybook(srv.store)
+	briefContent, briefAuthor, briefUpdatedAt := assistant.LoadMuseBrief(srv.store)
+	memContent, memAuthor, memUpdatedAt := assistant.LoadMuseMemory(srv.store)
 
 	return map[string]any{
 		"version":          model.Version,
@@ -189,6 +191,16 @@ func (srv *Server) buildAgentContext(date string, days int) (map[string]any, err
 			"content":   pbContent,
 			"author":    pbAuthor,
 			"updatedAt": pbUpdatedAt,
+		},
+		"museBrief": map[string]any{
+			"content":   briefContent,
+			"author":    briefAuthor,
+			"updatedAt": briefUpdatedAt,
+		},
+		"museMemory": map[string]any{
+			"content":   memContent,
+			"author":    memAuthor,
+			"updatedAt": memUpdatedAt,
 		},
 	}, nil
 }
@@ -212,6 +224,70 @@ func (srv *Server) handlePutPlaybook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	note, err := assistant.SavePlaybook(srv.store, body.Content, body.Author)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"content":   note.Content,
+		"author":    note.Model,
+		"updatedAt": note.UpdatedAt,
+	})
+}
+
+func (srv *Server) handleGetMuseBrief(w http.ResponseWriter, r *http.Request) {
+	content, author, updatedAt := assistant.LoadMuseBrief(srv.store)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content":   content,
+		"author":    author,
+		"updatedAt": updatedAt,
+	})
+}
+
+func (srv *Server) handlePutMuseBrief(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content string `json:"content"`
+		Author  string `json:"author"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	note, err := assistant.SaveMuseBrief(srv.store, body.Content, body.Author)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"content":   note.Content,
+		"author":    note.Model,
+		"updatedAt": note.UpdatedAt,
+	})
+}
+
+func (srv *Server) handleGetMuseMemory(w http.ResponseWriter, r *http.Request) {
+	content, author, updatedAt := assistant.LoadMuseMemory(srv.store)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content":   content,
+		"author":    author,
+		"updatedAt": updatedAt,
+	})
+}
+
+func (srv *Server) handlePutMuseMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content string `json:"content"`
+		Author  string `json:"author"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	note, err := assistant.SaveMuseMemory(srv.store, body.Content, body.Author)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -536,6 +612,46 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 			"updatedAt": note.UpdatedAt,
 		}, nil
 
+	case "hourglass_update_brief":
+		var a struct {
+			Content string `json:"content"`
+			Author  string `json:"author"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		note, err := assistant.SaveMuseBrief(srv.store, a.Content, a.Author)
+		if err != nil {
+			return nil, err
+		}
+		srv.triggerAsyncSync()
+		return map[string]any{
+			"ok":        true,
+			"content":   note.Content,
+			"author":    note.Model,
+			"updatedAt": note.UpdatedAt,
+		}, nil
+
+	case "hourglass_update_memory":
+		var a struct {
+			Content string `json:"content"`
+			Author  string `json:"author"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		note, err := assistant.SaveMuseMemory(srv.store, a.Content, a.Author)
+		if err != nil {
+			return nil, err
+		}
+		srv.triggerAsyncSync()
+		return map[string]any{
+			"ok":        true,
+			"content":   note.Content,
+			"author":    note.Model,
+			"updatedAt": note.UpdatedAt,
+		}, nil
+
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
@@ -663,6 +779,30 @@ func mcpToolDefinitions() []map[string]any {
 				"required": []string{"content"},
 				"properties": map[string]any{
 					"content": map[string]any{"type": "string", "description": "Markdown/plain-text scheduling rules, priorities, guardrails, postpone policy, and tone for the built-in AI"},
+					"author":  map[string]any{"type": "string", "description": "Agent name (default: muse)"},
+				},
+			},
+		},
+		{
+			"name":        "hourglass_update_brief",
+			"description": "Pin a concise 1–3 sentence commander directive ('Muse 今日指令') to the very top of the user's Today screen across phone, tablet, and desktop (e.g. today's single highest-leverage focus, morning nudge, or evening focus adjustment).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"content"},
+				"properties": map[string]any{
+					"content": map[string]any{"type": "string", "description": "Concise 1–3 sentence directive shown at top of Today"},
+					"author":  map[string]any{"type": "string", "description": "Agent name (default: muse)"},
+				},
+			},
+		},
+		{
+			"name":        "hourglass_update_memory",
+			"description": "Write or update rolling dynamic life/mood/project memory (what the user recently discussed with Muse, current blockers, energy state, recent exam weaknesses) so Hourglass's real-time built-in LLM shares Muse's live context.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"content"},
+				"properties": map[string]any{
+					"content": map[string]any{"type": "string", "description": "Concise rolling context digest of user's current situation"},
 					"author":  map[string]any{"type": "string", "description": "Agent name (default: muse)"},
 				},
 			},

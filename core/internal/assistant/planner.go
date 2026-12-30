@@ -71,6 +71,11 @@ func (svc *Service) generateProposalWithAI(
 		b.WriteString(pb)
 		b.WriteString("\n\n")
 	}
+	if mem, _, _ := LoadMuseMemory(svc.store); mem != "" {
+		b.WriteString("【Muse 同步的用户近期动态记忆（Live Memory）】\n")
+		b.WriteString(mem)
+		b.WriteString("\n\n")
+	}
 	b.WriteString("【硬规则】\n")
 	b.WriteString("1. 所有带 pinned=true 的硬锚点（例如周测/阶段验收）绝对不能被删除或挪走。\n")
 	b.WriteString("2. 不要按小时死排，只用 5 个弹性时段槽：morning（上午）、afternoon（下午）、evening（晚间）、flex（弹性换脑）、habit（每日小格20-30分）。\n")
@@ -133,6 +138,18 @@ func (svc *Service) generateProposalWithAI(
 		Summary: strings.TrimSpace(parsed.Summary),
 		Ops:     parsed.Ops,
 	}, nil
+}
+
+// NormalizeTaskTitleKey strips parenthetical targets like "（冲28min/80%+）" so carried blocks
+// and plan tasks of the same subject match cleanly and never double up ("顺延不翻倍").
+func NormalizeTaskTitleKey(title string) string {
+	s := strings.TrimSpace(title)
+	for _, sep := range []string{"（", "(", "·", " - "} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	return strings.ToLower(s)
 }
 
 var reDayNum = regexp.MustCompile(`(\d{1,2})\s*[号日]`)
@@ -228,12 +245,28 @@ func buildFallbackProposal(note model.ChangeNote, today string, pv timeline.Plan
 				}
 			}
 			if nextTargetDate != "" {
+				// Enforce "顺延不翻倍": do not stack a duplicate subject onto nextTargetDate if it already has one.
+				targetHasSubject := map[string]bool{}
+				for _, blk := range blocks {
+					if blk.Date == nextTargetDate && blk.Status != model.BlockReportedOff {
+						if k := NormalizeTaskTitleKey(blk.Title); k != "" {
+							targetHasSubject[k] = true
+						}
+					}
+				}
 				for _, blk := range blocks {
 					if !offSet[blk.Date] {
 						continue
 					}
 					if blk.Status != model.BlockTodo && blk.Status != model.BlockCarried {
 						continue
+					}
+					subjKey := NormalizeTaskTitleKey(blk.Title)
+					if subjKey != "" && targetHasSubject[subjKey] {
+						continue
+					}
+					if subjKey != "" {
+						targetHasSubject[subjKey] = true
 					}
 					ops = append(ops, model.ProposalOp{
 						Op:        model.OpMoveBlock,
@@ -400,8 +433,29 @@ func (svc *Service) GenerateDailyDraft(ctx context.Context, date string, author 
 	}
 
 	var mainTasks, flexTasks, habitTasks []timeline.PlanTaskView
+	// Deduplicate against blocks already scheduled/carried onto targetDate ("顺延不翻倍")
+	existingBlocks, _ := svc.store.ListDailyBlocks(targetDate)
+	existingTaskIDs := map[string]bool{}
+	existingSubjKeys := map[string]bool{}
+	existingTotalMin := 0
+	for _, eb := range existingBlocks {
+		if eb.Status == model.BlockReportedOff {
+			continue
+		}
+		if eb.TaskID != "" {
+			existingTaskIDs[eb.TaskID] = true
+		}
+		if k := NormalizeTaskTitleKey(eb.Title); k != "" {
+			existingSubjKeys[k] = true
+		}
+		existingTotalMin += eb.TargetMin
+	}
+
 	for _, t := range pv.Tasks {
 		if t.Status != model.TaskStatusActive {
+			continue
+		}
+		if existingTaskIDs[t.ID] || existingSubjKeys[NormalizeTaskTitleKey(t.Title)] {
 			continue
 		}
 		combined := t.GroupName + " " + t.Title

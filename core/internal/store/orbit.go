@@ -318,7 +318,7 @@ func (s *Store) UpsertDailyBlock(b model.DailyBlock) (model.DailyBlock, error) {
 	return b, nil
 }
 
-func upsertDailyBlockTx(tx *sql.Tx, selfID string, b model.DailyBlock) error {
+func upsertDailyBlockTx(tx *trackedTx, selfID string, b model.DailyBlock) error {
 	if _, err := tx.Exec(`
 INSERT INTO daily_blocks(id, device_id, date, slot, title, target_min, task_id, status, source, note, sort_order, completed_at, tz_offset_min, updated_at, deleted)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
@@ -972,7 +972,7 @@ type ClearGoalsResult struct {
 	EventAnchors int `json:"eventAnchors"`
 }
 
-func tombstoneRowsCountTx(tx *sql.Tx, selfID, table, whereSQL string, now int64, args ...any) (int, error) {
+func tombstoneRowsCountTx(tx *trackedTx, selfID, table, whereSQL string, now int64, args ...any) (int, error) {
 	rows, err := tx.Query(fmt.Sprintf(`SELECT id FROM %s WHERE %s`, table, whereSQL), args...)
 	if err != nil {
 		return 0, err
@@ -1001,7 +1001,7 @@ func tombstoneRowsCountTx(tx *sql.Tx, selfID, table, whereSQL string, now int64,
 	return len(ids), nil
 }
 
-func tombstoneRowsTx(tx *sql.Tx, selfID, table, whereSQL string, now int64, args ...any) error {
+func tombstoneRowsTx(tx *trackedTx, selfID, table, whereSQL string, now int64, args ...any) error {
 	_, err := tombstoneRowsCountTx(tx, selfID, table, whereSQL, now, args...)
 	return err
 }

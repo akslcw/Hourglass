@@ -65,6 +65,8 @@ func (svc *Service) RouteSay(ctx context.Context, text, today string) (*SayRoute
 	now := time.Now()
 
 	playbook, playbookAuthor, _ := LoadPlaybook(svc.store)
+	liveMemory, _, _ := LoadMuseMemory(svc.store)
+	museBrief, _, _ := LoadMuseBrief(svc.store)
 	anchors, _ := svc.store.ListAnchors()
 	pv, _ := timeline.LoadPlan(svc.store, today, now, svc.openSpan(), cfg.OfflineGapMinutes)
 	dayView, _ := timeline.LoadDay(svc.store, today, now, svc.openSpan(), cfg.OfflineGapMinutes)
@@ -82,8 +84,8 @@ func (svc *Service) RouteSay(ctx context.Context, text, today string) (*SayRoute
 	}
 
 	var sys strings.Builder
-	sys.WriteString("你是「沙漏 Hourglass」的内置实时语义调度助手。\n")
-	sys.WriteString("用户刚刚在「说一句」输入框里发了一句话。你需要结合用户的真实数据与专属规则，一次性准确理解他的意图（支持复合句，一句话可以同时包含提问、改日程、加待办、补记时间轴），并只输出一个合法 JSON 对象。\n\n")
+	sys.WriteString("你是「沙漏 Hourglass」的内置实时语义调度助手（Muse 的实时执行副官）。\n")
+	sys.WriteString("用户刚刚在「说一句」输入框里发了一句话。你需要结合用户的真实数据、Muse 的专属规则与动态记忆，一次性准确理解他的意图（支持复合句，一句话可以同时包含提问、改日程、加待办、补记时间轴），并只输出一个合法 JSON 对象。\n\n")
 
 	if playbook != "" {
 		sys.WriteString("【Muse 为该用户定制的专属规则与提示词（Playbook，最高优先级遵守）】\n")
@@ -91,6 +93,16 @@ func (svc *Service) RouteSay(ctx context.Context, text, today string) (*SayRoute
 			sys.WriteString(fmt.Sprintf("（由 %s 维护）\n", playbookAuthor))
 		}
 		sys.WriteString(playbook)
+		sys.WriteString("\n\n")
+	}
+	if liveMemory != "" {
+		sys.WriteString("【Muse 同步的用户近期动态记忆与状态（Live Memory）】\n")
+		sys.WriteString(liveMemory)
+		sys.WriteString("\n\n")
+	}
+	if museBrief != "" {
+		sys.WriteString("【Muse 今日主帅批注】\n")
+		sys.WriteString(museBrief)
 		sys.WriteString("\n\n")
 	}
 

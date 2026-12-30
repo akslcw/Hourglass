@@ -148,10 +148,22 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 	pv, _ := timeline.LoadPlan(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
 	wakeClock, lastClock := dayWakeAndLastClockIn(dayView, loc)
 
-	// Task actual minutes map (for automatic progress bars on DailyBlocks linked to a taskId)
+	// Task actual minutes map (by taskId AND normalized subject title so carried/Muse blocks
+	// without taskId still pick up real tracked screen time and auto-verify!)
 	taskActualMin := map[string]int{}
+	subjActualMin := map[string]int{}
+	subjToTaskID := map[string]string{}
 	for _, t := range pv.Tasks {
-		taskActualMin[t.ID] = int(t.TodayMs / 60000)
+		mins := int(t.TodayMs / 60000)
+		taskActualMin[t.ID] = mins
+		if k := assistant.NormalizeTaskTitleKey(t.Title); k != "" {
+			if mins > subjActualMin[k] {
+				subjActualMin[k] = mins
+			}
+			if subjToTaskID[k] == "" {
+				subjToTaskID[k] = t.ID
+			}
+		}
 	}
 
 	rawAnchors, err := srv.store.ListAnchors()
@@ -186,20 +198,47 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 		anchors = append(anchors, av)
 	}
 
+	isRealToday := date == model.PhysiologicalDate(now)
 	rawBlocks, err := srv.store.ListDailyBlocks(date)
 	if err != nil {
 		return nil, err
 	}
 	blocks := make([]dailyBlockView, 0, len(rawBlocks))
+	autoCompletedAny := false
 	for _, b := range rawBlocks {
 		actual := 0
 		if b.TaskID != "" {
 			actual = taskActualMin[b.TaskID]
 		}
+		if actual == 0 {
+			if k := assistant.NormalizeTaskTitleKey(b.Title); k != "" {
+				actual = subjActualMin[k]
+				if b.TaskID == "" && subjToTaskID[k] != "" {
+					b.TaskID = subjToTaskID[k]
+				}
+			}
+		}
+		// Automatic screen-time verification: once real tracked study/work time reaches the block's
+		// target duration today, automatically mark the block done without requiring manual check-in.
+		if isRealToday && b.Status != model.BlockDone && b.Status != model.BlockReportedOff && b.TargetMin >= 10 && actual >= b.TargetMin {
+			if updated, uErr := srv.store.UpdateDailyBlock(b.ID, func(db *model.DailyBlock) {
+				db.Status = model.BlockDone
+				db.CompletedAt = time.Now().UnixMilli()
+				if db.TaskID == "" && b.TaskID != "" {
+					db.TaskID = b.TaskID
+				}
+			}); uErr == nil {
+				b = updated
+				autoCompletedAny = true
+			}
+		}
 		blocks = append(blocks, dailyBlockView{
 			DailyBlock: b,
 			ActualMin:  actual,
 		})
+	}
+	if autoCompletedAny {
+		srv.triggerAsyncSync()
 	}
 
 	// Build Monday..Sunday week rhythm dots around `date`
@@ -241,30 +280,7 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 
 	notes, _ := srv.store.ListChangeNotes("", 15)
 	pendingProposals, _ := srv.store.ListProposals(model.ProposalPending, 10)
-
-	// Auto-generate pending draft once if active StagePlan exists:
-	// - Before 21:00: plan today (or remaining slots) if today has 0 blocks & 0 pending proposals.
-	// - From 21:00 onwards: plan TOMORROW instead of stuffing morning/afternoon blocks into tonight!
-	isRealToday := date == model.PhysiologicalDate(now)
-	if isRealToday && len(pendingProposals) == 0 && len(pv.Tasks) > 0 && srv.assistant != nil {
-		clockMin := now.Hour()*60 + now.Minute()
-		autoDate := date
-		needDraft := len(blocks) == 0
-		if clockMin >= 21*60 || clockMin < 4*60 {
-			autoDate = todayTime.AddDate(0, 0, 1).Format("2006-01-02")
-			tomBlocks, _ := srv.store.ListDailyBlocks(autoDate)
-			needDraft = len(tomBlocks) == 0
-		}
-		if needDraft {
-			seedKey := "auto_draft_v2_" + autoDate
-			if v, ok := srv.store.GetSetting(seedKey); !ok || v != "1" {
-				_ = srv.store.SetSetting(seedKey, "1")
-				if prop, err := srv.assistant.GenerateDailyDraft(context.Background(), autoDate, "builtin"); err == nil {
-					pendingProposals = append(pendingProposals, prop)
-				}
-			}
-		}
-	}
+	// Dumb background mechanical auto-drafting retired: Muse drives daily grids (or user taps「排今天」explicitly).
 
 	// Guardrails & live drift + wake comparison
 	driftLimitMin, bedtime, proposalOwner := srv.loadGuardrails()
@@ -319,9 +335,19 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 	}
 
 	unscheduledTodos, _ := srv.store.ListUnscheduledTodos()
+	briefContent, briefAuthor, briefUpdatedAt := assistant.LoadMuseBrief(srv.store)
+	var museBrief map[string]any
+	if briefContent != "" {
+		museBrief = map[string]any{
+			"content":   briefContent,
+			"author":    briefAuthor,
+			"updatedAt": briefUpdatedAt,
+		}
+	}
 
 	return map[string]any{
 		"date":             date,
+		"museBrief":        museBrief,
 		"wakeClock":        wakeClock,
 		"lastActiveClock":  lastClock,
 		"activeMs":         dayView.ActiveMs,
@@ -347,6 +373,22 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 	}, nil
 }
 
+func (srv *Server) orbitETag(date string, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
+	if strings.TrimSpace(date) == "" {
+		date = model.PhysiologicalDate(now)
+	}
+	openKey := "idle"
+	if os := srv.tracker.OpenSpan(); os != nil {
+		openKey = fmt.Sprintf("%s:%d", os.ID, now.Unix()/15)
+	}
+	_, tzOff := now.Zone()
+	return fmt.Sprintf(`W/"%d-%s-%s-%d"`, srv.store.Revision(), date, openKey, tzOff)
+}
+
 func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
 	loc := time.Local
@@ -355,12 +397,72 @@ func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
 			loc = time.FixedZone("client", tzMin*60)
 		}
 	}
+	etag := srv.orbitETag(date, loc)
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	snap, err := srv.buildOrbitSnapshotIn(date, loc)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Recompute ETag in case buildOrbitSnapshot triggered a one-time seed write.
+	w.Header().Set("ETag", srv.orbitETag(date, loc))
 	writeJSON(w, http.StatusOK, snap)
+}
+
+// handleGetBar serves a tiny (<200B) status + block counter payload for desktop top-bar widgets
+// so idle bar polling never serializes full timelines, segments, or 7-day structures.
+func (srv *Server) handleGetBar(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	date := model.PhysiologicalDate(now)
+	etag := srv.orbitETag(date, time.Local) + fmt.Sprintf(`-%v-%d`, srv.tracker.Presence(), srv.tracker.PausedUntil())
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	cfg := assistant.LoadConfig(srv.store)
+	dayView, _ := timeline.LoadDay(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
+	var driftMs int64
+	for _, ct := range dayView.Totals {
+		if ct.Category == model.CatLeisure || ct.Category == model.CatSocial {
+			driftMs += ct.DurationMs
+		}
+	}
+	driftLimitMin, _, _ := srv.loadGuardrails()
+	driftMin := int(driftMs / 60000)
+
+	rawBlocks, _ := srv.store.ListDailyBlocks(date)
+	done, total := 0, 0
+	for _, b := range rawBlocks {
+		if b.Status == model.BlockReportedOff {
+			continue
+		}
+		total++
+		if b.Status == model.BlockDone {
+			done++
+		}
+	}
+
+	pausedPtr := srv.tracker.PausedUntil()
+	col := srv.tracker.CollectorStatus()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"online":        true,
+		"state":         col.State,
+		"presence":      srv.tracker.Presence(),
+		"pausedUntil":   pausedPtr,
+		"activeMs":      dayView.ActiveMs,
+		"blocksDone":    done,
+		"blocksTotal":   total,
+		"driftMin":      driftMin,
+		"driftLimitMin": driftLimitMin,
+		"driftExceeded": driftMin > driftLimitMin,
+	})
 }
 
 func (srv *Server) handlePlanDay(w http.ResponseWriter, r *http.Request) {

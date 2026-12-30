@@ -823,3 +823,120 @@ func TestPlaybookAndUnifiedLLMSayRouter(t *testing.T) {
 		t.Fatalf("expected compound llm response (reply + 1 todo + proposal), got %+v", sayResp)
 	}
 }
+
+func TestETag304MuseBriefMemoryAndAutoComplete(t *testing.T) {
+	srv, st := newLocalTestOrbitServer(t)
+	srv.ConfigureAgentKey("hg_agent_test_secret_key_123456")
+
+	today := model.PhysiologicalDate(time.Now())
+
+	// 1. Muse writes Today Brief + Live Memory via Agent API
+	reqBrief := httptest.NewRequest(http.MethodPut, "/agent/v1/brief", bytes.NewBufferString(`{"content":"今天只抓资料分析一格破局。","author":"muse"}`))
+	reqBrief.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recBrief := httptest.NewRecorder()
+	srv.ServeHTTP(recBrief, reqBrief)
+	if recBrief.Code != http.StatusOK {
+		t.Fatalf("PUT /agent/v1/brief failed: %d", recBrief.Code)
+	}
+
+	reqMem := httptest.NewRequest(http.MethodPut, "/agent/v1/memory", bytes.NewBufferString(`{"content":"近期论文实验卡在数据集，优先保上午行测手感。","author":"muse"}`))
+	reqMem.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recMem := httptest.NewRecorder()
+	srv.ServeHTTP(recMem, reqMem)
+	if recMem.Code != http.StatusOK {
+		t.Fatalf("PUT /agent/v1/memory failed: %d", recMem.Code)
+	}
+
+	// 2. GET /api/orbit returns ETag & museBrief, and subsequent If-None-Match returns 304 Not Modified!
+	reqOrb1 := httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today, nil)
+	recOrb1 := httptest.NewRecorder()
+	srv.ServeHTTP(recOrb1, reqOrb1)
+	if recOrb1.Code != http.StatusOK || !bytes.Contains(recOrb1.Body.Bytes(), []byte("只抓资料分析一格破局")) {
+		t.Fatalf("expected 200 with museBrief, got %d %s", recOrb1.Code, recOrb1.Body.String())
+	}
+	etag := recOrb1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on /api/orbit")
+	}
+
+	reqOrb2 := httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today, nil)
+	reqOrb2.Header.Set("If-None-Match", etag)
+	recOrb2 := httptest.NewRecorder()
+	srv.ServeHTTP(recOrb2, reqOrb2)
+	if recOrb2.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified with matching ETag, got %d", recOrb2.Code)
+	}
+
+	// 3. Lightweight /api/bar endpoint returns <300B and supports 304
+	reqBar := httptest.NewRequest(http.MethodGet, "/api/bar", nil)
+	recBar := httptest.NewRecorder()
+	srv.ServeHTTP(recBar, reqBar)
+	if recBar.Code != http.StatusOK || recBar.Body.Len() > 350 {
+		t.Fatalf("expected compact /api/bar response, got code=%d len=%d", recBar.Code, recBar.Body.Len())
+	}
+
+	// 4. Automatic screen-time verification: carried block without taskId matches PlanTask by normalized title
+	// and auto-completes once tracked screen time reaches targetMin!
+	plan, _ := st.UpsertActiveStagePlan("测试蓝图", "红线")
+	_, _ = st.CreatePlanTask(model.PlanTask{
+		PlanID:         plan.ID,
+		Code:           "T1",
+		Title:          "资料分析（冲28min/80%+）",
+		TargetDailyMin: 30,
+		MatchPattern:   "粉笔",
+	})
+	carriedBlk, _ := st.UpsertDailyBlock(model.DailyBlock{
+		Date:      today,
+		Slot:      model.SlotMorning,
+		Title:     "资料分析（冲28min/80%+）",
+		TargetMin: 30,
+		TaskID:    "", // Simulate carried/Muse block without explicit taskId
+		Status:    model.BlockCarried,
+		Source:    "muse",
+	})
+	nowMs := time.Now().UnixMilli()
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-fenbi-study",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 35*60_000,
+		EndedAt:   nowMs - 1*60_000,
+		App:       "com.fenbi.android.servant",
+		Title:     "粉笔行测刷题",
+		Label:     "粉笔",
+		Category:  model.CatStudy,
+		Platform:  "android",
+	})
+
+	reqOrb3 := httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today, nil)
+	recOrb3 := httptest.NewRecorder()
+	srv.ServeHTTP(recOrb3, reqOrb3)
+	var snap3 struct {
+		DailyBlocks []struct {
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			ActualMin int    `json:"actualMin"`
+		} `json:"dailyBlocks"`
+	}
+	_ = json.Unmarshal(recOrb3.Body.Bytes(), &snap3)
+	if len(snap3.DailyBlocks) != 1 || snap3.DailyBlocks[0].ID != carriedBlk.ID ||
+		snap3.DailyBlocks[0].ActualMin < 30 || snap3.DailyBlocks[0].Status != model.BlockDone {
+		t.Fatalf("expected carried block to auto-track >=30m and auto-complete to done, got %+v", snap3.DailyBlocks)
+	}
+
+	// 5. GenerateDailyDraft must NOT duplicate a subject already on today ("顺延不翻倍")
+	_, _ = st.CreatePlanTask(model.PlanTask{
+		PlanID:         plan.ID,
+		Code:           "T2",
+		Title:          "言语与判断（稳75%+）",
+		TargetDailyMin: 45,
+	})
+	prop, err := srv.assistant.GenerateDailyDraft(t.Context(), today, "builtin")
+	if err != nil {
+		t.Fatalf("GenerateDailyDraft: %v", err)
+	}
+	for _, op := range prop.Ops {
+		if op.Title == "资料分析（冲28min/80%+）" {
+			t.Fatalf("GenerateDailyDraft violated 顺延不翻倍 by duplicating 资料分析: %+v", prop.Ops)
+		}
+	}
+}

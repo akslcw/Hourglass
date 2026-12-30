@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Process
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 data class CollectedSpan(
   val id: String,
@@ -33,6 +34,16 @@ data class AppUsageSummary(
 object UsageCollector {
   private const val MIN_SPAN_MS = 10_000L
   private const val MERGE_GAP_MS = 30_000L
+
+  // Process-wide caches eliminate repeated cross-process PackageManager Binder IPC & string scans
+  private val appLabelCache = ConcurrentHashMap<String, String>(64)
+  private val appCategoryCache = ConcurrentHashMap<String, String>(64)
+
+  // Incremental intraday raw-interval cache so foreground resumes only scan recent delta events
+  private val cacheLock = Any()
+  private var cachedDayStartMs: Long = 0L
+  private var cachedCursorMs: Long = 0L
+  private val cachedDayRaw = mutableListOf<Triple<String, Long, Long>>()
 
   private val SYSTEM_IGNORES = setOf(
     "android",
@@ -83,17 +94,82 @@ object UsageCollector {
   ): List<CollectedSpan> {
     if (!hasUsageAccess(context) || untilMs <= sinceMs) return emptyList()
     val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyList()
-    val events = usm.queryEvents(sinceMs, untilMs) ?: return emptyList()
 
-    val raw = mutableListOf<Triple<String, Long, Long>>()
+    val todayStart = physiologicalTodayStartMs(untilMs)
+    val useIntradayCache = (sinceMs == todayStart)
+    val raw: List<Triple<String, Long, Long>>
+
+    if (useIntradayCache) {
+      synchronized(cacheLock) {
+        if (cachedDayStartMs != todayStart || untilMs < cachedCursorMs) {
+          cachedDayStartMs = todayStart
+          cachedCursorMs = todayStart
+          cachedDayRaw.clear()
+        }
+        // Overlap by 2 minutes so any still-open foreground session at previous cursor is updated cleanly
+        val queryFrom = maxOf(todayStart, cachedCursorMs - 120_000L)
+        if (untilMs - cachedCursorMs >= 3_000L || cachedDayRaw.isEmpty()) {
+          val delta = queryRawIntervals(usm, queryFrom, untilMs)
+          cachedDayRaw.removeAll { it.third >= queryFrom }
+          cachedDayRaw.addAll(delta)
+          cachedCursorMs = untilMs
+        }
+        raw = cachedDayRaw.filterNot { shouldIgnore(it.first, excludedPackages) }
+      }
+    } else {
+      raw = queryRawIntervals(usm, sinceMs, untilMs).filterNot { shouldIgnore(it.first, excludedPackages) }
+    }
+
+    if (raw.isEmpty()) return emptyList()
+
+    // Merge consecutive intervals of the same app separated by < 30s
+    val merged = mutableListOf<Triple<String, Long, Long>>()
+    for (item in raw) {
+      val last = merged.lastOrNull()
+      if (last != null && last.first == item.first && item.second - last.third <= MERGE_GAP_MS) {
+        merged[merged.lastIndex] = Triple(last.first, last.second, maxOf(last.third, item.third))
+      } else {
+        merged.add(item)
+      }
+    }
+
+    val pm = context.packageManager
+    val tzOffsetMin = TimeZone.getDefault().getOffset(untilMs) / 60_000
+    val devPrefix = deviceId.take(8).ifEmpty { "android" }
+
+    return merged.map { (pkg, st, en) ->
+      val label = appLabelCache.getOrPut(pkg) { resolveAppLabel(pm, pkg) }
+      val cat = appCategoryCache.getOrPut(pkg) { classifyPackage(pkg, label) }
+      val pkgHash = pkg.hashCode().toUInt().toString(16)
+      CollectedSpan(
+        id = "and-$devPrefix-$st-$pkgHash",
+        deviceId = deviceId,
+        startedAt = st,
+        endedAt = en,
+        app = pkg,
+        label = label,
+        category = cat,
+        platform = platform,
+        tzOffsetMin = tzOffsetMin,
+      )
+    }
+  }
+
+  private fun queryRawIntervals(
+    usm: UsageStatsManager,
+    sinceMs: Long,
+    untilMs: Long,
+  ): List<Triple<String, Long, Long>> {
+    val events = usm.queryEvents(sinceMs, untilMs) ?: return emptyList()
+    val out = mutableListOf<Triple<String, Long, Long>>()
     var activePkg: String? = null
     var activeStart = 0L
     val ev = UsageEvents.Event()
 
     fun closeActive(endTs: Long) {
       val pkg = activePkg ?: return
-      if (endTs - activeStart >= MIN_SPAN_MS && !shouldIgnore(pkg, excludedPackages)) {
-        raw.add(Triple(pkg, activeStart, endTs))
+      if (endTs - activeStart >= MIN_SPAN_MS && pkg !in SYSTEM_IGNORES) {
+        out.add(Triple(pkg, activeStart, endTs))
       }
       activePkg = null
       activeStart = 0L
@@ -123,41 +199,7 @@ object UsageCollector {
       }
     }
     closeActive(untilMs)
-
-    if (raw.isEmpty()) return emptyList()
-
-    // Merge consecutive intervals of the same app separated by < 30s
-    val merged = mutableListOf<Triple<String, Long, Long>>()
-    for (item in raw) {
-      val last = merged.lastOrNull()
-      if (last != null && last.first == item.first && item.second - last.third <= MERGE_GAP_MS) {
-        merged[merged.lastIndex] = Triple(last.first, last.second, maxOf(last.third, item.third))
-      } else {
-        merged.add(item)
-      }
-    }
-
-    val pm = context.packageManager
-    val labelCache = mutableMapOf<String, String>()
-    val tzOffsetMin = TimeZone.getDefault().getOffset(untilMs) / 60_000
-    val devPrefix = deviceId.take(8).ifEmpty { "android" }
-
-    return merged.map { (pkg, st, en) ->
-      val label = labelCache.getOrPut(pkg) { resolveAppLabel(pm, pkg) }
-      val cat = classifyPackage(pkg, label)
-      val pkgHash = pkg.hashCode().toUInt().toString(16)
-      CollectedSpan(
-        id = "and-$devPrefix-$st-$pkgHash",
-        deviceId = deviceId,
-        startedAt = st,
-        endedAt = en,
-        app = pkg,
-        label = label,
-        category = cat,
-        platform = platform,
-        tzOffsetMin = tzOffsetMin,
-      )
-    }
+    return out
   }
 
   fun todaySummary(context: Context, excludedPackages: Set<String>): Pair<Long, List<AppUsageSummary>> {

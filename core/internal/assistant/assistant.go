@@ -33,6 +33,14 @@ const (
 	PlaybookNoteID   = "ai-playbook-v1"
 	PlaybookNoteDate = "0000-00-00"
 	PlaybookNoteKind = "playbook"
+
+	MuseBriefNoteID   = "muse-brief-v1"
+	MuseBriefNoteDate = "0000-00-00"
+	MuseBriefNoteKind = "muse_brief"
+
+	MuseMemoryNoteID   = "muse-memory-v1"
+	MuseMemoryNoteDate = "0000-00-00"
+	MuseMemoryNoteKind = "muse_memory"
 )
 
 // Config holds the AI and timeline settings loaded from the store.
@@ -113,6 +121,66 @@ func SavePlaybook(s *store.Store, content, author string) (model.AssistantNote, 
 		ID:      PlaybookNoteID,
 		Date:    PlaybookNoteDate,
 		Kind:    PlaybookNoteKind,
+		Content: strings.TrimSpace(content),
+		Model:   author,
+	})
+}
+
+// LoadMuseBrief loads Muse's pinned commander directive shown at the top of Today across all devices.
+func LoadMuseBrief(s *store.Store) (content string, author string, updatedAt int64) {
+	if s == nil {
+		return "", "", 0
+	}
+	note, err := s.GetAssistantNote(MuseBriefNoteDate, MuseBriefNoteKind)
+	if err != nil {
+		return "", "", 0
+	}
+	return strings.TrimSpace(note.Content), strings.TrimSpace(note.Model), note.UpdatedAt
+}
+
+// SaveMuseBrief persists Muse's Today directive into assistant_notes so all devices sync it immediately.
+func SaveMuseBrief(s *store.Store, content, author string) (model.AssistantNote, error) {
+	if s == nil {
+		return model.AssistantNote{}, errors.New("store is nil")
+	}
+	author = strings.TrimSpace(author)
+	if author == "" {
+		author = "muse"
+	}
+	return s.SaveAssistantNote(model.AssistantNote{
+		ID:      MuseBriefNoteID,
+		Date:    MuseBriefNoteDate,
+		Kind:    MuseBriefNoteKind,
+		Content: strings.TrimSpace(content),
+		Model:   author,
+	})
+}
+
+// LoadMuseMemory loads Muse's rolling dynamic life/mood/project memory shared with the built-in LLM.
+func LoadMuseMemory(s *store.Store) (content string, author string, updatedAt int64) {
+	if s == nil {
+		return "", "", 0
+	}
+	note, err := s.GetAssistantNote(MuseMemoryNoteDate, MuseMemoryNoteKind)
+	if err != nil {
+		return "", "", 0
+	}
+	return strings.TrimSpace(note.Content), strings.TrimSpace(note.Model), note.UpdatedAt
+}
+
+// SaveMuseMemory persists Muse's rolling live memory so the built-in LLM shares Muse's latest context.
+func SaveMuseMemory(s *store.Store, content, author string) (model.AssistantNote, error) {
+	if s == nil {
+		return model.AssistantNote{}, errors.New("store is nil")
+	}
+	author = strings.TrimSpace(author)
+	if author == "" {
+		author = "muse"
+	}
+	return s.SaveAssistantNote(model.AssistantNote{
+		ID:      MuseMemoryNoteID,
+		Date:    MuseMemoryNoteDate,
+		Kind:    MuseMemoryNoteKind,
 		Content: strings.TrimSpace(content),
 		Model:   author,
 	})

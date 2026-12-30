@@ -181,6 +181,17 @@ func loadDayWithContext(
 	endMs := dayEnd.UnixMilli()
 	nowMs := now.UnixMilli()
 
+	openID := ""
+	var openStart int64
+	if openSpan != nil {
+		openID = openSpan.ID
+		openStart = openSpan.StartedAt
+	}
+	ck := makeDayCacheKey(s, dateStr, offlineGapMinutes, startMs, endMs, nowMs, openID, openStart)
+	if cached, ok := getCachedDay(ck); ok {
+		return cached, nil
+	}
+
 	spans, err := s.SpansInRange(startMs, endMs)
 	if err != nil {
 		return DayView{}, err
@@ -240,6 +251,7 @@ func loadDayWithContext(
 			}
 		}
 	}
+	putCachedDay(ck, dv)
 	return dv, nil
 }
 

@@ -298,6 +298,18 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
       </div>
     </div>
 
+    <!-- Pinned Muse Commander Directive ("Muse 今日指令") -->
+    <section v-if="orbit?.museBrief?.content" class="app-card block-card muse-brief-card">
+      <div class="card-head-row" style="margin-bottom: 4px">
+        <span class="card-label" style="margin: 0; color: var(--accent)">
+          ✦ {{ (orbit.museBrief.author || 'Muse').toUpperCase() }} 今日主线
+        </span>
+      </div>
+      <div class="review-excerpt" style="font-size: 13.5px; line-height: 1.55">
+        <SafeMarkdown :content="orbit.museBrief.content" />
+      </div>
+    </section>
+
     <div v-if="loading && !orbit" class="empty-state">正在加载…</div>
 
     <!-- ==================== MOMENT 1: MORNING START ==================== -->

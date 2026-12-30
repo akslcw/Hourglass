@@ -236,6 +236,33 @@ BarWidget {
     }
   }
 
+  // Ultra-light bar-only refresh (~160B, 0 7-day plan scan) used whenever popup is closed
+  function refreshBar() {
+    if (root.popupOpen) {
+      refreshCore()
+      return
+    }
+    requestJson("GET", "/api/bar", null, function(ok, data) {
+      if (!ok || !data) {
+        root.online = false
+        root.paused = false
+        root.pausedUntilMs = 0
+        return
+      }
+      root.online = true
+      var st = String(data.state || "")
+      root.paused = (st === "paused") || (data.pausedUntil !== null && data.pausedUntil !== undefined && Number(data.pausedUntil) > Date.now())
+      root.pausedUntilMs = data.pausedUntil ? Number(data.pausedUntil) : 0
+      root.presence = data.presence ? String(data.presence) : "active"
+      if (typeof data.activeMs === "number") root.activeMs = Math.max(0, data.activeMs)
+      if (typeof data.blocksDone === "number") root.blocksDoneCount = Math.max(0, Math.round(data.blocksDone))
+      if (typeof data.blocksTotal === "number") root.blocksTotalCount = Math.max(0, Math.round(data.blocksTotal))
+      if (typeof data.driftMin === "number") root.driftMin = Math.max(0, Math.round(data.driftMin))
+      if (typeof data.driftLimitMin === "number") root.driftLimitMin = Math.max(10, Math.round(data.driftLimitMin))
+      root.driftExceeded = data.driftExceeded === true
+    })
+  }
+
   function refreshCore() {
     requestJson("GET", "/api/status", null, function(ok, data) {
       if (!ok || !data) {
@@ -426,14 +453,15 @@ BarWidget {
     if (popupOpen) refreshCore()
   }
 
-  Component.onCompleted: refreshCore()
+  Component.onCompleted: refreshBar()
 
   Timer {
     id: pollTimer
-    interval: root.pollMs
+    // Automatically stretch polling interval to 2 minutes when user is idle and popup is closed
+    interval: (!root.popupOpen && root.presence === "idle") ? Math.max(root.pollMs, 120000) : root.pollMs
     repeat: true
     running: root.visible && !root.underFullscreen
-    onTriggered: root.refreshCore()
+    onTriggered: root.popupOpen ? root.refreshCore() : root.refreshBar()
   }
 
   implicitWidth: trigger.implicitWidth

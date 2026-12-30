@@ -8,10 +8,13 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
+
+var winUserIdle atomic.Bool
 
 const (
 	DefaultIdleTimeout = 5 * time.Minute
@@ -108,12 +111,18 @@ func Run(ctx context.Context, onFocus func(app, title string, at time.Time), onS
 			}
 		}
 	}
+	var tickCount uint64
 	check()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			tickCount++
+			// When user is idle / screen locked, back off foreground polling from 1s to 5s to save laptop battery.
+			if winUserIdle.Load() && tickCount%5 != 0 {
+				continue
+			}
 			check()
 		}
 	}
@@ -136,11 +145,13 @@ func RunIdle(ctx context.Context, timeout time.Duration, onIdle func(idle bool, 
 			d := idleDuration()
 			if !isIdle && d >= timeout {
 				isIdle = true
+				winUserIdle.Store(true)
 				if onIdle != nil {
 					onIdle(true, time.Now().Add(-d))
 				}
 			} else if isIdle && d < 5*time.Second {
 				isIdle = false
+				winUserIdle.Store(false)
 				if onIdle != nil {
 					onIdle(false, time.Now())
 				}
