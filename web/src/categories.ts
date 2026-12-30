@@ -16,24 +16,24 @@ export type CategoryKey =
 export interface CategoryInfo {
   key: CategoryKey
   name: string
-  /** Modern Opal / Apple Screen Time inspired harmonic palette */
+  /** Horological Minimalism harmonic semantic palette (Apple Watch / Cron inspired) */
   color: string
   life: boolean
 }
 
 export const CATEGORIES: CategoryInfo[] = [
-  { key: 'work', name: '工作', color: '#4a6583', life: false },
-  { key: 'study', name: '学习', color: '#4e8072', life: false },
-  { key: 'leisure', name: '娱乐', color: '#c96a4b', life: false },
-  { key: 'social', name: '社交', color: '#8b6d8e', life: false },
-  { key: 'tools', name: '工具', color: '#8c857b', life: false },
-  { key: 'sleep', name: '睡眠', color: '#5a5c82', life: true },
-  { key: 'meal', name: '吃饭', color: '#c48b3b', life: true },
-  { key: 'exercise', name: '运动', color: '#5b7c54', life: true },
-  { key: 'commute', name: '通勤/外出', color: '#96735b', life: true },
-  { key: 'reading', name: '阅读', color: '#4c7582', life: true },
-  { key: 'rest', name: '休息', color: '#6e947e', life: true },
-  { key: 'other', name: '其他', color: '#a0988e', life: false },
+  { key: 'work', name: '工作', color: '#3b82f6', life: false },
+  { key: 'study', name: '学习', color: '#10b981', life: false },
+  { key: 'leisure', name: '娱乐', color: '#e5484d', life: false },
+  { key: 'social', name: '社交', color: '#8b5cf6', life: false },
+  { key: 'tools', name: '工具', color: '#64748b', life: false },
+  { key: 'sleep', name: '睡眠', color: '#6366f1', life: true },
+  { key: 'meal', name: '吃饭', color: '#f59e0b', life: true },
+  { key: 'exercise', name: '运动', color: '#22c55e', life: true },
+  { key: 'commute', name: '通勤/外出', color: '#0ea5e9', life: true },
+  { key: 'reading', name: '阅读', color: '#14b8a6', life: true },
+  { key: 'rest', name: '休息', color: '#94a3b8', life: true },
+  { key: 'other', name: '其他', color: '#71717a', life: false },
 ]
 
 const byKey = new Map<string, CategoryInfo>(CATEGORIES.map((c) => [c.key, c]))

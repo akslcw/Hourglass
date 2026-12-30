@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -115,7 +116,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-// ── Warm Editorial Sand (Light) & Warm Obsidian Amber (Dark) ──
+// ── Horological Minimalism: Alabaster Light & Obsidian Charcoal Dark ──
 private data class HgColors(
   val canvas: Color,
   val surface: Color,
@@ -136,41 +137,41 @@ private data class HgColors(
 )
 
 private val LightHgColors = HgColors(
-  canvas = Color(0xFFF3EFE7),
-  surface = Color(0xFFFDFBF7),
-  surfaceWarm = Color(0xFFFAF4E8),
-  pill = Color(0xFFEDE7DC),
-  hairline = Color(0xFFE5DDD0),
-  inkPrimary = Color(0xFF1C1917),
-  inkSecondary = Color(0xFF57534E),
-  inkMuted = Color(0xFF8C847A),
-  accent = Color(0xFFC46D3B),
-  ok = Color(0xFF437A5B),
-  warn = Color(0xFFB77928),
-  danger = Color(0xFFB54738),
-  dockBg = Color(0xFF1C1917),
-  dockActiveBg = Color(0xFFFDFBF7),
-  dockActiveInk = Color(0xFF1C1917),
-  dockInactiveInk = Color(0xB3FDFBF7),
+  canvas = Color(0xFFF6F7F9),
+  surface = Color(0xFFFFFFFF),
+  surfaceWarm = Color(0xFFF5F6F8),
+  pill = Color(0xFFF1F3F6),
+  hairline = Color(0xFFE6E8EC),
+  inkPrimary = Color(0xFF141619),
+  inkSecondary = Color(0xFF374151),
+  inkMuted = Color(0xFF6B7280),
+  accent = Color(0xFF2563EB),
+  ok = Color(0xFF10B981),
+  warn = Color(0xFFD97706),
+  danger = Color(0xFFE5484D),
+  dockBg = Color(0xFFFFFFFF),
+  dockActiveBg = Color(0x172563EB),
+  dockActiveInk = Color(0xFF2563EB),
+  dockInactiveInk = Color(0xFF6B7280),
 )
 
 private val DarkHgColors = HgColors(
-  canvas = Color(0xFF121110),
-  surface = Color(0xFF1B1917),
-  surfaceWarm = Color(0xFF211E1B),
-  pill = Color(0xFF272320),
-  hairline = Color(0xFF2F2A26),
-  inkPrimary = Color(0xFFF4EFE6),
-  inkSecondary = Color(0xFFCFC7BC),
-  inkMuted = Color(0xFF968D82),
-  accent = Color(0xFFE08A52),
-  ok = Color(0xFF5EA37A),
-  warn = Color(0xFFD89B44),
-  danger = Color(0xFFD46252),
-  dockBg = Color(0xFF26221F),
-  dockActiveBg = Color(0xFFF4EFE6),
-  dockActiveInk = Color(0xFF141211),
-  dockInactiveInk = Color(0xB3F4EFE6),
+  canvas = Color(0xFF0D0F12),
+  surface = Color(0xFF14171C),
+  surfaceWarm = Color(0xFF111317),
+  pill = Color(0xFF1C2027),
+  hairline = Color(0x17FFFFFF),
+  inkPrimary = Color(0xFFF3F5F8),
+  inkSecondary = Color(0xFFD5DBE5),
+  inkMuted = Color(0xFF848C9B),
+  accent = Color(0xFF3B82F6),
+  ok = Color(0xFF34D399),
+  warn = Color(0xFFF59E0B),
+  danger = Color(0xFFE5484D),
+  dockBg = Color(0xFF111317),
+  dockActiveBg = Color(0x223B82F6),
+  dockActiveInk = Color(0xFF60A5FA),
+  dockInactiveInk = Color(0xFF848C9B),
 )
 
 private val LocalHgColors = staticCompositionLocalOf { LightHgColors }
@@ -237,7 +238,6 @@ private fun HourglassAppContent() {
   var showAddTaskDialog by remember { mutableStateOf(false) }
   var showImportPlanDialog by remember { mutableStateOf(false) }
   var orbitRefreshTick by remember { mutableIntStateOf(0) }
-  var showAiSheet by remember { mutableStateOf(false) }
   var showAllApps by remember { mutableStateOf(false) }
   var selectedModuleForSheet by remember { mutableStateOf<MergedAppModule?>(null) }
   var selectedLifePreset by remember { mutableStateOf<LifePreset?>(null) }
@@ -482,15 +482,30 @@ private fun HourglassAppContent() {
     }
   }
 
+  val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+
   Scaffold(containerColor = CanvasSand) { innerPadding ->
-    Box(
+    Row(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding),
     ) {
+      if (isTablet) {
+        PadNavigationRail(
+          selectedTab = selectedTab,
+          onSelect = { selectedTab = it },
+          onOpenSettings = { showSettingsSheet = true },
+          onQuickAdd = { selectedTab = 0 },
+        )
+      }
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight(),
+      ) {
       val contentBoxModifier = Modifier
         .fillMaxSize()
-        .widthIn(max = 680.dp)
+        .widthIn(max = if (isTablet) 960.dp else 680.dp)
         .align(Alignment.TopCenter)
 
       if (selectedTab == 2) {
@@ -724,16 +739,6 @@ private fun HourglassAppContent() {
                       }
                     }
                     Surface(
-                      modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showAiSheet = true },
-                      shape = CircleShape,
-                      color = tabSurface,
-                      border = BorderStroke(1.dp, tabAccent.copy(alpha = 0.55f)),
-                    ) {
-                      Box(contentAlignment = Alignment.Center) {
-                        Text(text = "✦", fontSize = 14.sp, color = tabAccent, fontWeight = FontWeight.Bold)
-                      }
-                    }
-                    Surface(
                       modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showSettingsSheet = true },
                       shape = CircleShape,
                       color = tabSurface,
@@ -785,7 +790,7 @@ private fun HourglassAppContent() {
                     if (pairing == null) showSettingsSheet = true else triggerSync()
                   },
                   onOpenSettings = { showSettingsSheet = true },
-                  onOpenAi = { showAiSheet = true },
+                  onOpenAi = { selectedTab = 0 },
                   onOpenPlanTab = { selectedTab = 2 },
                   onTogglePlanTask = { task ->
                     val next = if (task.status == "done") "active" else "done"
@@ -871,16 +876,20 @@ private fun HourglassAppContent() {
         accentColor = SandAccent,
       )
 
-      // Floating Capsule Bottom Dock
-      FloatingCapsuleDock(
-        selectedTab = selectedTab,
-        needsSyncSetup = false,
-        onSelect = { selectedTab = it },
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .navigationBarsPadding()
-          .padding(bottom = 16.dp),
-      )
+      // Phone Bottom Navigation Bar (hidden on Pad where left Navigation Rail is shown)
+      if (!isTablet) {
+        FloatingCapsuleDock(
+          selectedTab = selectedTab,
+          needsSyncSetup = false,
+          onSelect = { selectedTab = it },
+          onOpenSettings = { showSettingsSheet = true },
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 14.dp),
+        )
+      }
+      }
     }
   }
 
@@ -988,26 +997,7 @@ private fun HourglassAppContent() {
     }
   }
 
-  // AI Mentor & Review Sheet
-  if (showAiSheet) {
-    val aiSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-      onDismissRequest = { showAiSheet = false },
-      sheetState = aiSheetState,
-      containerColor = CanvasSand,
-    ) {
-      AiMentorSheetContent(
-        surfaceColor = SurfaceIvory,
-        hairlineColor = HairlineWarm,
-        inkPrimary = InkEspresso,
-        inkMuted = InkSand,
-        accentColor = SandAccent,
-        warnColor = OchreWarn,
-      )
-    }
-  }
-
-  // Settings & Cloud Sync Sheet (tucked cleanly behind top-right gear icon)
+  // Settings, Guardrails & Cloud Sync Sheet (tucked cleanly behind gear icon)
   if (showSettingsSheet) {
     val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -1025,6 +1015,13 @@ private fun HourglassAppContent() {
           .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
+        GuardrailsSettingsCard(
+          onSaved = {
+            orbitRefreshTick++
+            bannerIsError = false
+            bannerMsg = "红线与草案策略已保存"
+          },
+        )
         SyncTab(
           pairing = pairing,
           hasUsageAccess = hasUsageAccess,
@@ -2469,19 +2466,223 @@ private fun AppIconBox(icon: ImageBitmap?, fallback: String, tint: Color) {
 }
 
 @Composable
+private fun GuardrailsSettingsCard(
+  onSaved: () -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val colors = LocalHgColors.current
+  var driftLimitText by remember { mutableStateOf("60") }
+  var bedtimeText by remember { mutableStateOf("00:00") }
+  var proposalOwner by remember { mutableStateOf("muse_first") }
+  var busy by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    SyncClient.fetchOrbit(context).onSuccess { snap ->
+      if (snap != null) {
+        driftLimitText = snap.driftLimitMin.toString()
+        bedtimeText = snap.bedtime
+        proposalOwner = snap.proposalOwner
+      }
+    }
+  }
+
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    color = colors.surface,
+    border = BorderStroke(1.dp, colors.hairline),
+  ) {
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("红线与草案策略", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.inkPrimary)
+        Button(
+          onClick = {
+            if (busy) return@Button
+            busy = true
+            val limit = driftLimitText.toIntOrNull() ?: 60
+            scope.launch {
+              SyncClient.saveGuardrails(context, limit, bedtimeText, proposalOwner).onSuccess { onSaved() }
+              busy = false
+            }
+          },
+          enabled = !busy,
+          shape = RoundedCornerShape(999.dp),
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+          colors = ButtonDefaults.buttonColors(containerColor = colors.inkPrimary, contentColor = colors.canvas),
+        ) {
+          Text(if (busy) "保存中…" else "保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+          value = driftLimitText,
+          onValueChange = { driftLimitText = it.filter { ch -> ch.isDigit() } },
+          modifier = Modifier.weight(1f),
+          label = { Text("刷屏上限(分)", fontSize = 11.5.sp) },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+        )
+        OutlinedTextField(
+          value = bedtimeText,
+          onValueChange = { bedtimeText = it },
+          modifier = Modifier.weight(1f),
+          label = { Text("放手机时间", fontSize = 11.5.sp) },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+        )
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("muse_first" to "Muse 优先", "builtin" to "内置立即出", "muse_only" to "只交 Muse").forEach { (key, lbl) ->
+          val active = proposalOwner == key
+          Surface(
+            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { proposalOwner = key },
+            shape = RoundedCornerShape(999.dp),
+            color = if (active) colors.dockActiveBg else colors.canvas,
+            border = BorderStroke(1.dp, if (active) colors.accent else colors.hairline),
+          ) {
+            Text(
+              lbl,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              fontSize = 11.5.sp,
+              color = if (active) colors.accent else colors.inkMuted,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PadNavigationRail(
+  selectedTab: Int,
+  onSelect: (Int) -> Unit,
+  onOpenSettings: () -> Unit,
+  onQuickAdd: () -> Unit,
+) {
+  val colors = LocalHgColors.current
+  Surface(
+    modifier = Modifier
+      .width(84.dp)
+      .fillMaxHeight(),
+    color = colors.surfaceWarm,
+    border = BorderStroke(1.dp, colors.hairline),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxHeight()
+        .padding(vertical = 18.dp, horizontal = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        Surface(
+          modifier = Modifier.size(40.dp),
+          shape = RoundedCornerShape(12.dp),
+          color = colors.surface,
+          border = BorderStroke(1.dp, colors.hairline),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Text("沙", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.inkPrimary)
+          }
+        }
+        Spacer(Modifier.height(4.dp))
+        listOf(0 to "今天", 1 to "账本", 2 to "蓝图").forEach { (idx, label) ->
+          val active = selectedTab == idx
+          Column(
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .clickable { onSelect(idx) }
+              .padding(vertical = 6.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .width(52.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(if (active) colors.dockActiveBg else Color.Transparent),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = when (idx) {
+                  0 -> "◷"
+                  1 -> "↺"
+                  else -> "◎"
+                },
+                fontSize = 16.sp,
+                color = if (active) colors.dockActiveInk else colors.dockInactiveInk,
+              )
+            }
+            Text(
+              text = label,
+              fontSize = 11.5.sp,
+              fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+              color = if (active) colors.inkPrimary else colors.inkMuted,
+            )
+          }
+        }
+        Column(
+          modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onOpenSettings() }
+            .padding(vertical = 6.dp, horizontal = 6.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .width(52.dp)
+              .height(30.dp)
+              .clip(RoundedCornerShape(15.dp)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text("⚙", fontSize = 15.sp, color = colors.dockInactiveInk)
+          }
+          Text("设置", fontSize = 11.5.sp, color = colors.inkMuted)
+        }
+      }
+
+      Surface(
+        modifier = Modifier
+          .size(46.dp)
+          .clip(RoundedCornerShape(14.dp))
+          .clickable { onQuickAdd() },
+        shape = RoundedCornerShape(14.dp),
+        color = colors.inkPrimary,
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text("+", fontSize = 22.sp, fontWeight = FontWeight.Medium, color = colors.canvas)
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun FloatingCapsuleDock(
   selectedTab: Int,
   needsSyncSetup: Boolean,
   onSelect: (Int) -> Unit,
+  onOpenSettings: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalHgColors.current
   Surface(
     modifier = modifier
-      .shadow(elevation = 12.dp, shape = RoundedCornerShape(999.dp), ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.22f)),
+      .shadow(elevation = 10.dp, shape = RoundedCornerShape(999.dp), ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.18f)),
     shape = RoundedCornerShape(999.dp),
     color = colors.dockBg,
-    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.35f)),
+    border = BorderStroke(1.dp, colors.hairline),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
@@ -2495,17 +2696,25 @@ private fun FloatingCapsuleDock(
         onClick = { onSelect(0) },
       )
       DockItem(
-        label = "回看",
+        label = "账本",
         active = selectedTab == 1,
         showDot = false,
         onClick = { onSelect(1) },
       )
       DockItem(
-        label = "目标",
+        label = "蓝图",
         active = selectedTab == 2,
         showDot = needsSyncSetup,
         onClick = { onSelect(2) },
       )
+      if (onOpenSettings != null) {
+        DockItem(
+          label = "设置",
+          active = false,
+          showDot = false,
+          onClick = onOpenSettings,
+        )
+      }
     }
   }
 }

@@ -144,5 +144,6 @@ export function createHttpApi(fetchImpl: FetchLike = (...a) => fetch(...a)): Api
     generateGoalBlueprint: (input) => r('POST', '/api/goals/generate', input),
     clearGoals: (input) => r('POST', '/api/goals/clear', input ?? { includeEventAnchors: true, includeTodos: false }),
     classifyAI: () => r('POST', '/api/classify/ai', {}),
+    dismissMuseReply: (scope) => r('DELETE', `/api/assistant/reply?scope=${q(scope)}`),
   }
 }

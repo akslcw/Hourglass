@@ -289,7 +289,8 @@ func (srv *Server) scheduleMuseFallback(note model.ChangeNote, date string, dela
 func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Text          string   `json:"text"`
-		Intent        string   `json:"intent"` // "" / "auto" / "note" / "change" / "block" / "ask"
+		Intent        string   `json:"intent"` // "" / "auto" / "muse" / "note" / "change" / "block" / "ask"
+		Scope         string   `json:"scope"`  // "" / "today" (default) | "blueprint"
 		Date          string   `json:"date"`
 		AffectedDates []string `json:"affectedDates"`
 	}
@@ -307,9 +308,14 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 		date = model.PhysiologicalDate(time.Now())
 	}
 
+	scope := model.ScopeToday
+	if strings.EqualFold(strings.TrimSpace(body.Scope), model.ScopeBlueprint) {
+		scope = model.ScopeBlueprint
+	}
+
 	intent := strings.TrimSpace(body.Intent)
-	// Direct @Muse messages ALWAYS bypass built-in LLM so they stay status='open' for Muse's 30s hook!
-	if intent == "muse" || isDirectMuseMessage(text) {
+	// Blueprint-scoped messages or direct @Muse messages stay open for Muse's 30s hook!
+	if scope == model.ScopeBlueprint || intent == "muse" || isDirectMuseMessage(text) {
 		intent = "muse"
 	} else if intent == "" || intent == "auto" {
 		// Try unified LLM semantic router first (uses Muse's synced Playbook + live context).
@@ -339,7 +345,12 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 		if clean == "" {
 			clean = text
 		}
-		note, err := srv.store.CreateChangeNote("[Muse] "+clean, body.AffectedDates)
+		_, _ = assistant.SaveMuseReply(srv.store, scope, "", "user")
+		prefix := "[Muse] "
+		if scope == model.ScopeBlueprint {
+			prefix = "[蓝图] "
+		}
+		note, err := srv.store.CreateScopedChangeNote(scope, prefix+clean, body.AffectedDates)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -348,8 +359,9 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 		srv.triggerAsyncSync()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"intent":  "muse",
+			"scope":   scope,
 			"note":    note,
-			"message": "已发给 Muse（约 30 秒内唤醒亲自处理并推回草案）",
+			"message": "已发给 Muse（约 30 秒内在此页返回方案或回复）",
 		})
 
 	case "todo":

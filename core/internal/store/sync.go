@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/akslcw/hourglass/internal/model"
 )
 
 // SyncChange represents one table row in the sync protocol.
@@ -50,11 +52,11 @@ var syncTableCols = map[string][]string{
 		"tz_offset_min", "updated_at", "deleted",
 	},
 	"change_notes": {
-		"id", "device_id", "content", "affected_dates_json", "status",
+		"id", "device_id", "scope", "content", "affected_dates_json", "status",
 		"created_at", "tz_offset_min", "updated_at", "deleted",
 	},
 	"plan_proposals": {
-		"id", "device_id", "note_id", "author", "summary", "ops_json",
+		"id", "device_id", "note_id", "scope", "author", "summary", "ops_json",
 		"status", "created_at", "applied_at", "tz_offset_min", "updated_at", "deleted",
 	},
 }
@@ -425,13 +427,16 @@ ON CONFLICT(id) DO UPDATE SET
 		if statusVal == "" {
 			statusVal = "open"
 		}
+		contentVal := asString(ch.Row["content"])
+		scopeVal := model.InferNoteScope(asString(ch.Row["scope"]), contentVal)
 		_, err = tx.Exec(`
 INSERT INTO change_notes(
-  id, device_id, content, affected_dates_json, status, created_at,
+  id, device_id, scope, content, affected_dates_json, status, created_at,
   tz_offset_min, updated_at, deleted
-) VALUES(?,?,?,?,?,?,?,?,?)
+) VALUES(?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   device_id=excluded.device_id,
+  scope=excluded.scope,
   content=excluded.content,
   affected_dates_json=excluded.affected_dates_json,
   status=excluded.status,
@@ -441,7 +446,8 @@ ON CONFLICT(id) DO UPDATE SET
   deleted=excluded.deleted`,
 			id,
 			asString(ch.Row["device_id"]),
-			asString(ch.Row["content"]),
+			scopeVal,
+			contentVal,
 			datesJSON,
 			statusVal,
 			asInt64(ch.Row["created_at"]),
@@ -462,14 +468,18 @@ ON CONFLICT(id) DO UPDATE SET
 		if author == "" {
 			author = "builtin"
 		}
+		var parsedOps []model.ProposalOp
+		_ = json.Unmarshal([]byte(opsJSON), &parsedOps)
+		scopeVal := model.InferProposalScope(asString(ch.Row["scope"]), parsedOps, "")
 		_, err = tx.Exec(`
 INSERT INTO plan_proposals(
-  id, device_id, note_id, author, summary, ops_json, status,
+  id, device_id, note_id, scope, author, summary, ops_json, status,
   created_at, applied_at, tz_offset_min, updated_at, deleted
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   device_id=excluded.device_id,
   note_id=excluded.note_id,
+  scope=excluded.scope,
   author=excluded.author,
   summary=excluded.summary,
   ops_json=excluded.ops_json,
@@ -482,6 +492,7 @@ ON CONFLICT(id) DO UPDATE SET
 			id,
 			asString(ch.Row["device_id"]),
 			asString(ch.Row["note_id"]),
+			scopeVal,
 			author,
 			asString(ch.Row["summary"]),
 			opsJSON,

@@ -332,7 +332,7 @@ func (srv *Server) handleAgentChangeNotes(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
 }
 
-func (srv *Server) submitAgentProposal(noteID, author, summary string, ops []model.ProposalOp) (model.PlanProposal, error) {
+func (srv *Server) submitAgentProposal(noteID, scope, author, summary string, ops []model.ProposalOp) (model.PlanProposal, error) {
 	if strings.TrimSpace(author) == "" {
 		author = "muse"
 	}
@@ -346,6 +346,7 @@ func (srv *Server) submitAgentProposal(noteID, author, summary string, ops []mod
 		}
 		prop, err := srv.store.CreateProposal(model.PlanProposal{
 			NoteID:  noteID,
+			Scope:   strings.TrimSpace(scope),
 			Author:  strings.TrimSpace(author),
 			Summary: strings.TrimSpace(summary),
 			Ops:     ops,
@@ -358,11 +359,14 @@ func (srv *Server) submitAgentProposal(noteID, author, summary string, ops []mod
 				_ = srv.store.UpdateChangeNoteStatus(n.ID, model.ChangeProposed)
 			}
 		}
+		// Clear any prior clarifying-question reply in this scope once a concrete proposal arrives.
+		_, _ = assistant.SaveMuseReply(srv.store, prop.Scope, "", author)
 		srv.triggerAsyncSync()
 		return prop, nil
 	}
 	return srv.store.CreateProposal(model.PlanProposal{
 		NoteID:  noteID,
+		Scope:   strings.TrimSpace(scope),
 		Author:  strings.TrimSpace(author),
 		Summary: strings.TrimSpace(summary),
 		Ops:     ops,
@@ -429,33 +433,65 @@ func reflectStorePtr(v any) uintptr {
 	return p
 }
 
+func (srv *Server) ackAgentInbox(noteID string, all bool, reply, explicitScope, author string) (map[string]any, error) {
+	target := strings.TrimSpace(noteID)
+	if all {
+		target = ""
+	}
+	acked, inferredScope, err := srv.store.AckOpenChangeNotes(target)
+	if err != nil {
+		return nil, err
+	}
+	scope := strings.ToLower(strings.TrimSpace(explicitScope))
+	if scope != model.ScopeBlueprint && scope != model.ScopeToday {
+		scope = inferredScope
+	}
+	reply = strings.TrimSpace(reply)
+	if reply != "" {
+		_, _ = assistant.SaveMuseReply(srv.store, scope, reply, author)
+	}
+	if acked > 0 || reply != "" {
+		srv.triggerAsyncSync()
+	}
+	return map[string]any{
+		"ok":    true,
+		"acked": acked,
+		"scope": scope,
+		"reply": reply,
+	}, nil
+}
+
 func (srv *Server) handleAgentInboxAck(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		NoteID string `json:"noteId"`
 		All    bool   `json:"all"`
+		Reply  string `json:"reply"`
+		Scope  string `json:"scope"`
+		Author string `json:"author"`
 	}
 	_ = decodeJSON(w, r, &body)
-	target := strings.TrimSpace(body.NoteID)
-	if body.All {
-		target = ""
-	}
-	acked, err := srv.store.AckOpenChangeNotes(target)
+	res, err := srv.ackAgentInbox(body.NoteID, body.All, body.Reply, body.Scope, body.Author)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if acked > 0 {
-		srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (srv *Server) handleDismissMuseReply(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	if _, err := assistant.SaveMuseReply(srv.store, scope, "", "user"); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"acked": acked,
-	})
+	srv.triggerAsyncSync()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (srv *Server) handleAgentSubmitProposal(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		NoteID  string             `json:"noteId"`
+		Scope   string             `json:"scope"`
 		Author  string             `json:"author"`
 		Summary string             `json:"summary"`
 		Ops     []model.ProposalOp `json:"ops"`
@@ -464,7 +500,7 @@ func (srv *Server) handleAgentSubmitProposal(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	prop, err := srv.submitAgentProposal(body.NoteID, body.Author, body.Summary, body.Ops)
+	prop, err := srv.submitAgentProposal(body.NoteID, body.Scope, body.Author, body.Summary, body.Ops)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -670,6 +706,7 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 	case "hourglass_submit_proposal":
 		var a struct {
 			NoteID  string             `json:"noteId"`
+			Scope   string             `json:"scope"`
 			Author  string             `json:"author"`
 			Summary string             `json:"summary"`
 			Ops     []model.ProposalOp `json:"ops"`
@@ -677,7 +714,7 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
-		return srv.submitAgentProposal(a.NoteID, a.Author, a.Summary, a.Ops)
+		return srv.submitAgentProposal(a.NoteID, a.Scope, a.Author, a.Summary, a.Ops)
 
 	case "hourglass_write_reconcile":
 		var a struct {
@@ -767,20 +804,12 @@ func (srv *Server) callMCPTool(name string, rawArgs json.RawMessage) (any, error
 		var a struct {
 			NoteID string `json:"noteId"`
 			All    bool   `json:"all"`
+			Reply  string `json:"reply"`
+			Scope  string `json:"scope"`
+			Author string `json:"author"`
 		}
 		_ = json.Unmarshal(rawArgs, &a)
-		target := strings.TrimSpace(a.NoteID)
-		if a.All {
-			target = ""
-		}
-		acked, err := srv.store.AckOpenChangeNotes(target)
-		if err != nil {
-			return nil, err
-		}
-		if acked > 0 {
-			srv.triggerAsyncSync()
-		}
-		return map[string]any{"ok": true, "acked": acked}, nil
+		return srv.ackAgentInbox(a.NoteID, a.All, a.Reply, a.Scope, a.Author)
 
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
@@ -939,12 +968,15 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "hourglass_ack_inbox",
-			"description": "Acknowledge / clear unread @Muse inbox notes when no schedule proposal was needed (e.g. after updating brief/memory/playbook) so the 30-second polling hook resets count to 0.",
+			"description": "Acknowledge / clear unread @Muse inbox notes when no schedule proposal was needed (or when asking the user a clarifying question). Pass `reply` to display your message directly in-place on the exact screen where the user sent the note ('today' or 'blueprint') so they never have to leave Hourglass.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"noteId": map[string]any{"type": "string", "description": "Specific change note ID to mark handled (omit or set all=true to clear all open inbox notes)"},
 					"all":    map[string]any{"type": "boolean", "description": "Clear all currently open inbox notes"},
+					"reply":  map[string]any{"type": "string", "description": "Optional in-app reply or clarifying question shown directly on the user's Today or Blueprint screen"},
+					"scope":  map[string]any{"type": "string", "enum": []string{"today", "blueprint"}, "description": "Optional override for where reply renders (defaults to the acked note's scope)"},
+					"author": map[string]any{"type": "string", "description": "Agent name (default: muse)"},
 				},
 			},
 		},

@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.akslcw.hourglass.data.SyncClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -48,31 +49,49 @@ fun GoalsOrbitHeader(
   inkPrimary: Color,
   inkMuted: Color,
   accentColor: Color,
-  dangerColor: Color = Color(0xFFB84A39),
+  dangerColor: Color = Color(0xFFE5484D),
   onChanged: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
   var snapshot by remember { mutableStateOf<SyncClient.OrbitSnapshot?>(null) }
+  var composerOpen by remember { mutableStateOf(false) }
   var goalText by remember { mutableStateOf("") }
-  var driftLimitText by remember { mutableStateOf("60") }
-  var bedtimeText by remember { mutableStateOf("00:00") }
-  var proposalOwner by remember { mutableStateOf("muse_first") }
   var busy by remember { mutableStateOf(false) }
   var msg by remember { mutableStateOf<String?>(null) }
   var showClearConfirm by remember { mutableStateOf(false) }
+  var waitingMuse by remember { mutableStateOf(false) }
+  var pollJob by remember { mutableStateOf<Job?>(null) }
 
   fun reload() {
     scope.launch {
       SyncClient.fetchOrbit(context).onSuccess { snap ->
         snapshot = snap
-        if (snap != null) {
-          driftLimitText = snap.driftLimitMin.toString()
-          bedtimeText = snap.bedtime
-          proposalOwner = snap.proposalOwner
+      }
+    }
+  }
+
+  fun startMusePoll() {
+    pollJob?.cancel()
+    val basePropIds = snapshot?.blueprintProposals?.map { it.id }?.toSet() ?: emptySet()
+    val baseReply = snapshot?.blueprintMuseReply
+    waitingMuse = true
+    pollJob = scope.launch {
+      repeat(12) {
+        delay(5000L)
+        val latest = SyncClient.fetchOrbit(context).getOrNull()
+        if (latest != null) {
+          snapshot = latest
+          val gotProp = latest.blueprintProposals.any { it.id !in basePropIds }
+          val gotReply = !latest.blueprintMuseReply.isNullOrBlank() && latest.blueprintMuseReply != baseReply
+          if (gotProp || gotReply) {
+            waitingMuse = false
+            return@launch
+          }
         }
       }
+      waitingMuse = false
     }
   }
 
@@ -90,218 +109,332 @@ fun GoalsOrbitHeader(
     cursorColor = accentColor,
   )
 
+  val snap = snapshot
+  val blueprintProposals = snap?.blueprintProposals ?: emptyList()
+  val blueprintReply = snap?.blueprintMuseReply
+  val eventAnchors = snap?.anchors?.filter { it.kind == "event" } ?: emptyList()
+
   Column(
     modifier = Modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. One-sentence Goal Generator
+    // 1. Compact Collapsible "定/改目标（交给 Muse）" Trigger Bar
     Surface(
       modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(20.dp),
+      shape = RoundedCornerShape(18.dp),
       color = surfaceColor,
       border = BorderStroke(1.dp, hairlineColor),
     ) {
-      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("一句话定目标", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
-        Text("说清方向，自动生成阶段蓝图、锚点与推进格草案。", fontSize = 12.sp, color = inkMuted)
-        OutlinedTextField(
-          value = goalText,
-          onValueChange = { goalText = it },
-          modifier = Modifier.fillMaxWidth(),
-          minLines = 2,
-          placeholder = {
-            Text("例如：3个月通过职业资格考试，同时完成毕业设计…", fontSize = 12.5.sp, color = inkMuted)
-          },
-          shape = RoundedCornerShape(14.dp),
-          colors = fieldColors,
-        )
-        if (!msg.isNullOrBlank()) {
-          Text(msg!!, fontSize = 12.sp, color = accentColor)
-        }
+      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          TextButton(
-            onClick = { showClearConfirm = true },
-            enabled = !busy,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-          ) {
-            Text("清空目标", fontSize = 12.sp, color = dangerColor)
-          }
-          Spacer(Modifier.weight(1f))
-          OutlinedButton(
-            onClick = {
-              if (busy || goalText.isBlank()) return@OutlinedButton
-              busy = true
-              val t = goalText
-              scope.launch {
-                SyncClient.generateGoalBlueprint(context, t, immediate = true)
-                  .onSuccess { m ->
-                    goalText = ""
-                    msg = m
-                    onChanged()
-                  }
-                  .onFailure { msg = it.message }
-                busy = false
-              }
-            },
-            enabled = !busy && goalText.isNotBlank(),
-            shape = RoundedCornerShape(999.dp),
-            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-            border = BorderStroke(1.dp, hairlineColor),
-          ) {
-            Text("立即出蓝图", fontSize = 12.sp, color = inkPrimary)
-          }
-          Button(
-            onClick = {
-              if (busy || goalText.isBlank()) return@Button
-              busy = true
-              val t = goalText
-              scope.launch {
-                SyncClient.generateGoalBlueprint(context, t, immediate = false)
-                  .onSuccess { m ->
-                    goalText = ""
-                    msg = m
-                    onChanged()
-                  }
-                  .onFailure { msg = it.message }
-                busy = false
-              }
-            },
-            enabled = !busy && goalText.isNotBlank(),
-            shape = RoundedCornerShape(999.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
-          ) {
-            Text(if (busy) "发送中…" else "交给 Muse", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-          }
-        }
-      }
-    }
-
-    // 2. Guardrails & Proposal Strategy
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(20.dp),
-      color = surfaceColor,
-      border = BorderStroke(1.dp, hairlineColor),
-    ) {
-      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { composerOpen = !composerOpen },
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("红线与草案策略", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
-          Button(
-            onClick = {
-              if (busy) return@Button
-              busy = true
-              val limit = driftLimitText.toIntOrNull() ?: 60
-              scope.launch {
-                SyncClient.saveGuardrails(context, limit, bedtimeText, proposalOwner)
-                  .onSuccess {
-                    msg = "红线与草案策略已保存"
-                    reload()
-                    onChanged()
-                  }
-                  .onFailure { msg = it.message }
-                busy = false
-              }
-            },
-            enabled = !busy,
-            shape = RoundedCornerShape(999.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = inkPrimary, contentColor = surfaceColor),
-          ) {
-            Text("保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+          Column {
+            Text("定 / 改目标（交给 Muse）", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+            Text("就地生成并确认新蓝图，无需跳回「今天」", fontSize = 11.5.sp, color = inkMuted)
           }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          OutlinedTextField(
-            value = driftLimitText,
-            onValueChange = { driftLimitText = it.filter { ch -> ch.isDigit() } },
-            modifier = Modifier.weight(1f),
-            label = { Text("刷屏上限(分)", fontSize = 11.5.sp) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors,
-          )
-          OutlinedTextField(
-            value = bedtimeText,
-            onValueChange = { bedtimeText = it },
-            modifier = Modifier.weight(1f),
-            label = { Text("放手机时间", fontSize = 11.5.sp) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors,
+          Text(
+            text = if (composerOpen) "收起" else "展开",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
           )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          listOf(
-            "muse_first" to "Muse 优先",
-            "builtin" to "内置立即出",
-            "muse_only" to "只交 Muse",
-          ).forEach { (key, lbl) ->
-            val active = proposalOwner == key
-            Surface(
-              modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .clickable { proposalOwner = key },
-              shape = RoundedCornerShape(999.dp),
-              color = if (active) accentColor.copy(alpha = 0.16f) else canvasColor,
-              border = BorderStroke(1.dp, if (active) accentColor else hairlineColor),
+        if (composerOpen) {
+          OutlinedTextField(
+            value = goalText,
+            onValueChange = { goalText = it },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            placeholder = {
+              Text("例如：3个月冲刺省考 + 后端项目，每周日模考…", fontSize = 12.5.sp, color = inkMuted)
+            },
+            shape = RoundedCornerShape(12.dp),
+            colors = fieldColors,
+          )
+          if (!msg.isNullOrBlank()) {
+            Text(msg!!, fontSize = 12.sp, color = accentColor)
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            TextButton(
+              onClick = { showClearConfirm = true },
+              enabled = !busy,
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
             ) {
-              Text(
-                lbl,
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                fontSize = 11.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) accentColor else inkMuted,
-              )
+              Text("清空旧目标", fontSize = 12.sp, color = dangerColor)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+              onClick = {
+                if (busy || goalText.isBlank()) return@OutlinedButton
+                busy = true
+                val t = goalText
+                scope.launch {
+                  SyncClient.generateGoalBlueprint(context, t, immediate = true)
+                    .onSuccess { m ->
+                      goalText = ""
+                      composerOpen = false
+                      msg = m
+                      reload()
+                      onChanged()
+                    }
+                    .onFailure { msg = it.message }
+                  busy = false
+                }
+              },
+              enabled = !busy && goalText.isNotBlank(),
+              shape = RoundedCornerShape(999.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+              border = BorderStroke(1.dp, hairlineColor),
+            ) {
+              Text("立即出蓝图", fontSize = 12.sp, color = inkPrimary)
+            }
+            Button(
+              onClick = {
+                if (busy || goalText.isBlank()) return@Button
+                busy = true
+                val t = goalText
+                scope.launch {
+                  SyncClient.generateGoalBlueprint(context, t, immediate = false)
+                    .onSuccess { m ->
+                      goalText = ""
+                      composerOpen = false
+                      msg = m
+                      reload()
+                      startMusePoll()
+                    }
+                    .onFailure { msg = it.message }
+                  busy = false
+                }
+              },
+              enabled = !busy && goalText.isNotBlank(),
+              shape = RoundedCornerShape(999.dp),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+            ) {
+              Text(if (busy) "发送中…" else "交给 Muse", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
           }
         }
       }
     }
 
-    // 3. Immovable Anchors summary
-    val anchors = snapshot?.anchors.orEmpty()
-    if (anchors.isNotEmpty()) {
+    // 2. Waiting for Muse 60s Auto-Poll Indicator
+    if (waitingMuse) {
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = surfaceColor,
-        border = BorderStroke(1.dp, hairlineColor),
+        shape = RoundedCornerShape(14.dp),
+        color = accentColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.30f)),
       ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("不可挪动锚点（${anchors.size}）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
-          anchors.forEach { a ->
-            Row(
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            "已交给 Muse，正在等待蓝图响应（约 30 秒）…",
+            fontSize = 12.5.sp,
+            color = inkPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            "停止",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
+            modifier = Modifier.clickable {
+              pollJob?.cancel()
+              waitingMuse = false
+            },
+          )
+        }
+      }
+    }
+
+    // 3. In-Place Blueprint Muse Reply / Follow-up Card
+    if (!blueprintReply.isNullOrBlank()) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = accentColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+      ) {
+        Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              "${snap?.blueprintMuseReplyAuthor ?: "Muse"} 蓝图追问 / 回信",
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = accentColor,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              Text(
+                "就地回复",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                modifier = Modifier.clickable { composerOpen = true },
+              )
+              Text(
+                "知道了",
+                fontSize = 12.sp,
+                color = inkMuted,
+                modifier = Modifier.clickable {
+                  scope.launch {
+                    SyncClient.dismissMuseReply(context, "blueprint").onSuccess {
+                      snapshot = snapshot?.copy(blueprintMuseReply = null)
+                    }
+                  }
+                },
+              )
+            }
+          }
+          Text(blueprintReply, fontSize = 13.5.sp, lineHeight = 20.sp, color = inkPrimary)
+        }
+      }
+    }
+
+    // 4. In-Place Blueprint Proposals (Preview + Apply / Reject right here!)
+    blueprintProposals.forEach { prop ->
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("待确认新阶段蓝图", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+            Text("来自 ${prop.author}", fontSize = 11.5.sp, color = inkMuted)
+          }
+          if (prop.summary.isNotBlank()) {
+            Text(prop.summary, fontSize = 12.5.sp, color = inkMuted)
+          }
+          if (!prop.blueprintTitle.isNullOrBlank()) {
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(canvasColor)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(prop.blueprintTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
+              if (!prop.blueprintGuardrail.isNullOrBlank()) {
+                Text(prop.blueprintGuardrail, fontSize = 12.sp, color = inkMuted)
+              }
+              prop.blueprintTasks.forEachIndexed { idx, t ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    t.code.ifBlank { "T${idx + 1}" },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                  )
+                  Text(
+                    t.title,
+                    fontSize = 12.5.sp,
+                    color = inkPrimary,
+                    modifier = Modifier.weight(1f),
+                  )
+                  if (t.targetDailyMin > 0) {
+                    Text("${t.targetDailyMin}m/天", fontSize = 11.5.sp, color = inkMuted)
+                  }
+                }
+              }
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedButton(
+              onClick = {
+                if (busy) return@OutlinedButton
+                busy = true
+                scope.launch {
+                  SyncClient.rejectProposal(context, prop.id).onSuccess { reload() }
+                  busy = false
+                }
+              },
+              enabled = !busy,
+              shape = RoundedCornerShape(999.dp),
+              border = BorderStroke(1.dp, hairlineColor),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+              Text("暂不", fontSize = 12.sp, color = inkMuted)
+            }
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Button(
+              onClick = {
+                if (busy) return@Button
+                busy = true
+                scope.launch {
+                  SyncClient.applyProposal(context, prop.id).onSuccess {
+                    reload()
+                    onChanged()
+                  }
+                  busy = false
+                }
+              },
+              enabled = !busy,
+              shape = RoundedCornerShape(999.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+              Text("确认应用新蓝图", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Hard Event Anchors Strip (Countdown & Quick Visibility)
+    if (eventAnchors.isNotEmpty()) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, hairlineColor),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("硬锚点倒计时", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+          eventAnchors.forEach { a ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(a.title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
-              if (a.timeOfDay.isNotBlank()) {
-                Text("  ${a.timeOfDay}", fontSize = 12.sp, color = inkMuted)
+              Text(a.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = inkPrimary)
+              val cd = when (val d = a.daysUntil) {
+                null -> a.timeOfDay
+                0 -> "今天 ${a.timeOfDay}"
+                else -> "${d} 天后 · ${a.timeOfDay}"
               }
-              Spacer(Modifier.weight(1f))
-              if (a.badge.isNotBlank()) {
-                Text(
-                  a.badge,
-                  fontSize = 11.5.sp,
-                  fontWeight = FontWeight.Medium,
-                  color = if (a.kind == "event") accentColor else inkMuted,
-                )
-              }
+              Text(cd, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = accentColor)
             }
           }
         }
@@ -313,24 +446,23 @@ fun GoalsOrbitHeader(
     AlertDialog(
       onDismissRequest = { showClearConfirm = false },
       containerColor = surfaceColor,
-      title = { Text("清空旧目标", color = inkPrimary) },
+      title = { Text("清空当前目标？", color = inkPrimary, fontWeight = FontWeight.Bold) },
       text = {
         Text(
-          "将清空当前目标、任务、推进格、草案与事件锚点；作息节点与历史时间记录会保留。",
+          "将清空当前阶段蓝图、推进格、草案与硬事件锚点；作息节点与历史时间记录会保留。",
           fontSize = 13.sp,
           color = inkMuted,
         )
       },
       confirmButton = {
-        TextButton(
+        Button(
           onClick = {
             showClearConfirm = false
-            if (busy) return@TextButton
             busy = true
             scope.launch {
-              SyncClient.clearGoals(context)
-                .onSuccess { m ->
-                  msg = m
+              SyncClient.clearGoals(context, includeEventAnchors = true, includeTodos = false)
+                .onSuccess {
+                  msg = "已清空旧目标"
                   reload()
                   onChanged()
                 }
@@ -338,7 +470,10 @@ fun GoalsOrbitHeader(
               busy = false
             }
           },
-        ) { Text("确认清空", color = dangerColor, fontWeight = FontWeight.SemiBold) }
+          colors = ButtonDefaults.buttonColors(containerColor = dangerColor, contentColor = Color.White),
+        ) {
+          Text("确认清空")
+        }
       },
       dismissButton = {
         TextButton(onClick = { showClearConfirm = false }) {

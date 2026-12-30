@@ -377,12 +377,27 @@ export interface ProposalOp {
   timeOfDay?: string
   weekday?: number
   pinned?: boolean
-  blueprint?: { title: string; guardrail?: string; tasks?: { title: string; targetDailyMin?: number }[] }
+  blueprint?: {
+    title: string
+    guardrail?: string
+    tasks?: {
+      code?: string
+      groupName?: string
+      deadline?: string
+      title: string
+      targetDailyMin?: number
+      matchPattern?: string
+      checklist?: string[]
+    }[]
+  }
 }
+
+export type OrbitScope = 'today' | 'blueprint'
 
 export interface PlanProposal {
   id: string
   noteId?: string
+  scope?: OrbitScope
   author: string
   summary: string
   ops: ProposalOp[]
@@ -428,6 +443,8 @@ export interface MuseNoteLite {
 export interface OrbitSnapshot {
   date: string
   museBrief?: MuseNoteLite | null
+  todayMuseReply?: MuseNoteLite | null
+  blueprintMuseReply?: MuseNoteLite | null
   wakeClock?: string
   lastActiveClock?: string
   activeMs?: number
@@ -437,6 +454,8 @@ export interface OrbitSnapshot {
   weekRhythm: WeekDayDot[]
   changeNotes: ChangeNote[]
   pendingProposals: PlanProposal[]
+  todayProposals?: PlanProposal[]
+  blueprintProposals?: PlanProposal[]
   offlineGaps?: OfflineGapLite[]
   guardrails?: OrbitGuardrails
   todayReview?: OrbitReviewLite | null
@@ -498,7 +517,8 @@ export interface Api {
   createChangeNote(input: { content: string; affectedDates?: string[]; autoPropose?: boolean; date?: string }): Promise<{ note: ChangeNote; proposal?: PlanProposal }>
   applyProposal(id: string): Promise<PlanProposal>
   rejectProposal(id: string): Promise<PlanProposal>
-  say(input: { text: string; intent?: SayIntent; date?: string }): Promise<SayResponse>
+  say(input: { text: string; intent?: SayIntent; scope?: OrbitScope; date?: string }): Promise<SayResponse>
+  dismissMuseReply(scope: OrbitScope): Promise<{ ok: boolean }>
   saveGuardrails(input: { driftLimitMin?: number; bedtime?: string; proposalOwner?: string }): Promise<{ ok: boolean; driftLimitMin: number; bedtime: string; proposalOwner: string }>
   upsertAnchor(input: { id?: string; kind: 'event' | 'rhythm'; title: string; timeOfDay: string; date?: string; weekday?: number; pinned?: boolean }): Promise<AnchorView>
   deleteAnchor(id: string): Promise<void>

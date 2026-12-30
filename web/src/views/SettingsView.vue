@@ -6,6 +6,7 @@ import type { AssistantTestResult, MatchField, Rule, RuleType, SettingsUpdate } 
 import { CATEGORIES, categoryColor, categoryName } from '../categories'
 import DevicesCard from '../components/DevicesCard.vue'
 import { useAppState } from '../composables/useAppState'
+import { todayKey } from '../lib/date'
 
 const { markReachable, markUnreachable, refreshStatus, showToast } = useAppState()
 
@@ -22,6 +23,28 @@ const sendRawTitles = ref(false)
 const offlineGapMinutes = ref(25)
 const deviceName = ref('')
 const savedSnapshot = ref('')
+
+// Guardrails & Proposal Strategy (moved from GoalsView to SettingsView)
+const driftLimitMin = ref(60)
+const bedtime = ref('00:00')
+const proposalOwner = ref<'muse_first' | 'builtin' | 'muse_only'>('muse_first')
+const savingGuard = ref(false)
+
+async function saveGuardrails() {
+  savingGuard.value = true
+  try {
+    await api.saveGuardrails({
+      driftLimitMin: Number(driftLimitMin.value) || 60,
+      bedtime: bedtime.value,
+      proposalOwner: proposalOwner.value,
+    })
+    showToast('红线与草案策略已保存', 'ok')
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    savingGuard.value = false
+  }
+}
 
 const AI_PRESETS = [
   { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -67,13 +90,18 @@ async function loadAll() {
   loading.value = true
   loadError.value = null
   try {
-    const [s, r] = await Promise.all([api.settings(), api.rules()])
+    const [s, r, orb] = await Promise.all([api.settings(), api.rules(), api.orbit(todayKey()).catch(() => null)])
     baseUrl.value = s.ai.baseUrl
     model.value = s.ai.model
     hasKey.value = s.ai.hasKey
     sendRawTitles.value = s.ai.sendRawTitles
     offlineGapMinutes.value = s.offlineGapMinutes
     deviceName.value = s.deviceName
+    if (orb?.guardrails) {
+      driftLimitMin.value = orb.guardrails.driftLimitMin
+      bedtime.value = orb.guardrails.bedtime
+      proposalOwner.value = orb.guardrails.proposalOwner
+    }
     apiKeyInput.value = ''
     confirmClearKey.value = false
     savedSnapshot.value = currentSnapshot()
@@ -314,6 +342,37 @@ async function removeRule(rule: Rule) {
           <button type="submit" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中…' : '保存设置' }}</button>
         </div>
       </form>
+
+      <!-- Guardrails & Proposal Strategy -->
+      <section class="app-card panel">
+        <div class="panel-head">
+          <div>
+            <h2>红线与草案策略</h2>
+            <p class="muted">控制每日刷屏红线、睡前放手机时间与 Muse 草案响应策略</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="savingGuard" @click="saveGuardrails">
+            {{ savingGuard ? '保存中…' : '保存红线' }}
+          </button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>每日刷屏上限（分钟）</span>
+            <input v-model.number="driftLimitMin" type="number" min="10" max="480" class="input tabular" />
+          </label>
+          <label class="field">
+            <span>最晚放手机时间</span>
+            <input v-model="bedtime" type="time" class="input tabular" />
+          </label>
+          <label class="field" style="grid-column: 1 / -1">
+            <span>变动板草案默认由谁出</span>
+            <select v-model="proposalOwner" class="select">
+              <option value="muse_first">Muse 优先（10 分钟未回由内置助手补一版）</option>
+              <option value="builtin">内置助手立即出草案</option>
+              <option value="muse_only">只交给 Muse</option>
+            </select>
+          </label>
+        </div>
+      </section>
 
       <DevicesCard />
 

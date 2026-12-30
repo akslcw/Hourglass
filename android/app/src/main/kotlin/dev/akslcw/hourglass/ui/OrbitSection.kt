@@ -1,6 +1,7 @@
 package dev.akslcw.hourglass.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -35,7 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -43,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.akslcw.hourglass.data.SyncClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -128,6 +135,34 @@ fun OrbitSection(
   var replyText by remember { mutableStateOf<String?>(null) }
   var replyModel by remember { mutableStateOf("") }
   var closedForNight by remember { mutableStateOf(false) }
+  var waitingMuse by remember { mutableStateOf(false) }
+  var pollJob by remember { mutableStateOf<Job?>(null) }
+
+  fun startMusePoll() {
+    pollJob?.cancel()
+    val basePropIds = snapshot?.todayProposals?.map { it.id }?.toSet() ?: emptySet()
+    val baseReply = snapshot?.todayMuseReply
+    val baseBrief = snapshot?.museBrief
+    waitingMuse = true
+    pollJob = scope.launch {
+      repeat(12) {
+        delay(5000L)
+        val res = SyncClient.fetchOrbit(context)
+        val latest = res.getOrNull()
+        if (latest != null) {
+          snapshot = latest
+          val gotProp = latest.todayProposals.any { it.id !in basePropIds }
+          val gotReply = !latest.todayMuseReply.isNullOrBlank() && latest.todayMuseReply != baseReply
+          val gotBrief = !latest.museBrief.isNullOrBlank() && latest.museBrief != baseBrief
+          if (gotProp || gotReply || gotBrief) {
+            waitingMuse = false
+            return@launch
+          }
+        }
+      }
+      waitingMuse = false
+    }
+  }
 
   fun reload() {
     scope.launch {
@@ -215,7 +250,7 @@ fun OrbitSection(
   val nowBlock = todoBlocks.firstOrNull()
   val restTodos = if (todoBlocks.size > 1) todoBlocks.drop(1) else emptyList()
   val eventAnchor = snap.anchors.firstOrNull { it.kind == "event" }
-  val firstProposal = snap.pendingProposals.firstOrNull()
+  val firstProposal = snap.todayProposals.firstOrNull()
   val activeDisplayMs = if (snap.activeMs > 0L) snap.activeMs else fallbackActiveMs
   val autoIntent = detectSayIntent(sayText)
   val activeIntentKey = manualIntentKey ?: autoIntent.first
@@ -233,7 +268,148 @@ fun OrbitSection(
     modifier = Modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. Single-line Status Strip (Date + Progress/Anchor + Live Drift Redline)
+    // 1. Horological Summary Card (Apple Watch 3-Ring Dial + 2x2 Metrics + 04:00–04:00 Bar)
+    val driftRatio = (snap.driftMin.toFloat() / snap.driftLimitMin.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val taskRatio = if (actionable.isEmpty()) 0f else (doneBlocks.size.toFloat() / actionable.size.toFloat()).coerceIn(0f, 1f)
+    val focusRatio = (activeDisplayMs.toFloat() / (6f * 60f * 60f * 1000f)).coerceIn(0f, 1f)
+    val okGreen = Color(0xFF10B981)
+    val nowMinutesSince4 = (((nowTime.hour - 4 + 24) % 24) * 60 + nowTime.minute).coerceIn(0, 1440)
+    val nowFraction = (nowMinutesSince4 / 1440f).coerceIn(0.02f, 0.98f)
+
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(18.dp))
+        .clickable { onOpenReview() },
+      shape = RoundedCornerShape(18.dp),
+      color = surfaceColor,
+      border = BorderStroke(1.dp, hairlineColor),
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          Canvas(modifier = Modifier.size(76.dp)) {
+            val strokePx = 6.5.dp.toPx()
+            val rings = listOf(
+              Triple(dangerColor, driftRatio, 0f),
+              Triple(okGreen, taskRatio, strokePx + 3.dp.toPx()),
+              Triple(accentColor, focusRatio, (strokePx + 3.dp.toPx()) * 2f),
+            )
+            rings.forEach { (col, ratio, inset) ->
+              val topLeft = Offset(inset + strokePx / 2f, inset + strokePx / 2f)
+              val diameter = (size.minDimension - (inset * 2f) - strokePx).coerceAtLeast(8f)
+              val arcSize = Size(diameter, diameter)
+              drawArc(
+                color = col.copy(alpha = 0.16f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+              )
+              drawArc(
+                color = col,
+                startAngle = -90f,
+                sweepAngle = (ratio * 360f).coerceAtLeast(12f),
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+              )
+            }
+          }
+
+          Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("专注", fontSize = 11.5.sp, color = inkMuted)
+                Text(formatDurationCompact(activeDisplayMs), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text("推进", fontSize = 11.5.sp, color = inkMuted)
+                Text("${doneBlocks.size}/${actionable.size} 格", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = inkPrimary)
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("偏航", fontSize = 11.5.sp, color = inkMuted)
+                Text(
+                  "${snap.driftMin}/${snap.driftLimitMin}m",
+                  fontSize = 15.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = if (snap.driftExceeded) dangerColor else inkPrimary,
+                )
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text("起床", fontSize = 11.5.sp, color = inkMuted)
+                Text(
+                  snap.wakeClock.ifBlank { "--:--" },
+                  fontSize = 15.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = if (snap.wakeExceeded) dangerColor else inkPrimary,
+                )
+              }
+            }
+          }
+        }
+
+        HorizontalDivider(color = hairlineColor)
+
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          Canvas(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(22.dp),
+          ) {
+            drawRoundRect(
+              color = hairlineColor.copy(alpha = 0.65f),
+              cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+              size = size,
+            )
+            val fillW = (size.width * focusRatio * nowFraction).coerceAtLeast(8.dp.toPx())
+            drawRoundRect(
+              color = accentColor.copy(alpha = 0.85f),
+              topLeft = Offset(size.width * 0.18f, 3.dp.toPx()),
+              size = Size(fillW.coerceAtMost(size.width * (nowFraction - 0.18f).coerceAtLeast(0.05f)), size.height - 6.dp.toPx()),
+              cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+            )
+            val needleX = size.width * nowFraction
+            drawLine(
+              color = dangerColor,
+              start = Offset(needleX, -2.dp.toPx()),
+              end = Offset(needleX, size.height + 2.dp.toPx()),
+              strokeWidth = 2.dp.toPx(),
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            listOf("04", "08", "12", "16", "20", "00", "04").forEach { tick ->
+              Text(tick, fontSize = 10.5.sp, color = inkMuted)
+            }
+          }
+        }
+      }
+    }
+
+    // 1.1 Single-line Status Strip (Date + Progress/Anchor + Live Drift Redline)
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -283,6 +459,94 @@ fun OrbitSection(
           fontWeight = FontWeight.SemiBold,
           color = if (snap.driftExceeded) dangerColor else inkMuted,
         )
+      }
+    }
+
+    // 1.4 Waiting for Muse 60s zero-traffic auto-poll indicator
+    if (waitingMuse) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = accentColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.30f)),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            "已交给 Muse，正在等待响应（约 30 秒）…",
+            fontSize = 12.5.sp,
+            color = inkPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            "停止",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
+            modifier = Modifier.clickable {
+              pollJob?.cancel()
+              waitingMuse = false
+            },
+          )
+        }
+      }
+    }
+
+    // 1.45 In-Place Today Muse Reply / Follow-up Card
+    if (!snap.todayMuseReply.isNullOrBlank()) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = accentColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+      ) {
+        Column(
+          modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "${snap.todayMuseReplyAuthor} 回信",
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+              color = accentColor,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              Text(
+                text = "回复",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                modifier = Modifier.clickable { manualIntentKey = "muse" },
+              )
+              Text(
+                text = "知道了",
+                fontSize = 12.sp,
+                color = inkMuted,
+                modifier = Modifier.clickable {
+                  scope.launch {
+                    SyncClient.dismissMuseReply(context, "today").onSuccess {
+                      snapshot = snapshot?.copy(todayMuseReply = null)
+                    }
+                  }
+                },
+              )
+            }
+          }
+          Text(
+            text = snap.todayMuseReply,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = inkPrimary,
+          )
+        }
       }
     }
 
@@ -920,7 +1184,7 @@ fun OrbitSection(
               val txt = sayText
               val intent = manualIntentKey ?: "auto"
               scope.launch {
-                SyncClient.say(context, txt, intent, snap.date)
+                SyncClient.say(context, txt, intent, snap.date, scope = "today")
                   .onSuccess { res ->
                     sayText = ""
                     manualIntentKey = null
@@ -932,6 +1196,9 @@ fun OrbitSection(
                       statusMsg = res.message
                     }
                     reload()
+                    if (intent == "muse" || intent == "change" || res.intent == "muse" || res.intent == "change") {
+                      startMusePoll()
+                    }
                   }
                   .onFailure { statusMsg = it.message }
                 busy = false

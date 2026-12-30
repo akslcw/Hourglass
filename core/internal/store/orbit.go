@@ -387,6 +387,11 @@ func (s *Store) DeleteDailyBlock(id string) error {
 
 // CreateChangeNote saves a natural-language user note on the Change Board.
 func (s *Store) CreateChangeNote(content string, affectedDates []string) (model.ChangeNote, error) {
+	return s.CreateScopedChangeNote("", content, affectedDates)
+}
+
+// CreateScopedChangeNote saves a natural-language user note tagged with its originating scope ("today" | "blueprint").
+func (s *Store) CreateScopedChangeNote(scope, content string, affectedDates []string) (model.ChangeNote, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return model.ChangeNote{}, errors.New("change note content is required")
@@ -394,10 +399,12 @@ func (s *Store) CreateChangeNote(content string, affectedDates []string) (model.
 	if affectedDates == nil {
 		affectedDates = []string{}
 	}
+	resolvedScope := model.InferNoteScope(scope, content)
 	datesJSON, _ := json.Marshal(affectedDates)
 	now := nowMs()
 	n := model.ChangeNote{
 		ID:            model.NewID(),
+		Scope:         resolvedScope,
 		Content:       content,
 		AffectedDates: affectedDates,
 		Status:        model.ChangeOpen,
@@ -412,9 +419,9 @@ func (s *Store) CreateChangeNote(content string, affectedDates []string) (model.
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`
-INSERT INTO change_notes(id, device_id, content, affected_dates_json, status, created_at, tz_offset_min, updated_at, deleted)
-VALUES(?,?,?,?,?,?,?,?,0)`,
-		n.ID, n.DeviceID, n.Content, string(datesJSON), n.Status, n.CreatedAt, n.TZOffsetMin, n.UpdatedAt,
+INSERT INTO change_notes(id, device_id, scope, content, affected_dates_json, status, created_at, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,?,0)`,
+		n.ID, n.DeviceID, n.Scope, n.Content, string(datesJSON), n.Status, n.CreatedAt, n.TZOffsetMin, n.UpdatedAt,
 	); err != nil {
 		return model.ChangeNote{}, err
 	}
@@ -433,7 +440,7 @@ func (s *Store) ListChangeNotes(status string, limit int) ([]model.ChangeNote, e
 		limit = 30
 	}
 	query := `
-SELECT id, device_id, content, affected_dates_json, status, created_at, tz_offset_min, updated_at
+SELECT id, device_id, scope, content, affected_dates_json, status, created_at, tz_offset_min, updated_at
 FROM change_notes
 WHERE deleted=0`
 	args := []any{}
@@ -452,10 +459,11 @@ WHERE deleted=0`
 	out := []model.ChangeNote{}
 	for rows.Next() {
 		var n model.ChangeNote
-		var datesJSON string
-		if err := rows.Scan(&n.ID, &n.DeviceID, &n.Content, &datesJSON, &n.Status, &n.CreatedAt, &n.TZOffsetMin, &n.UpdatedAt); err != nil {
+		var rawScope, datesJSON string
+		if err := rows.Scan(&n.ID, &n.DeviceID, &rawScope, &n.Content, &datesJSON, &n.Status, &n.CreatedAt, &n.TZOffsetMin, &n.UpdatedAt); err != nil {
 			return nil, err
 		}
+		n.Scope = model.InferNoteScope(rawScope, n.Content)
 		n.AffectedDates = []string{}
 		if strings.TrimSpace(datesJSON) != "" {
 			_ = json.Unmarshal([]byte(datesJSON), &n.AffectedDates)
@@ -503,53 +511,52 @@ func (s *Store) OpenChangeNotesMeta() (count int, latestID string, updatedAt int
 
 // AckOpenChangeNotes marks a specific open change note (or all open notes when noteID is empty)
 // as applied so external polling hooks do not re-wake on already-handled messages.
-func (s *Store) AckOpenChangeNotes(noteID string) (int, error) {
+// Returns (ackedCount, primaryScope, error) so any accompanying Muse reply routes back to the exact screen.
+func (s *Store) AckOpenChangeNotes(noteID string) (int, string, error) {
 	now := nowMs()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, model.ScopeToday, err
 	}
 	defer tx.Rollback()
 
 	var ids []string
+	resolvedScope := model.ScopeToday
 	noteID = strings.TrimSpace(noteID)
+	var rows *sql.Rows
 	if noteID != "" {
-		rows, err := tx.Query(`SELECT id FROM change_notes WHERE id=? AND status=? AND deleted=0`, noteID, model.ChangeOpen)
-		if err != nil {
-			return 0, err
-		}
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
-		}
-		rows.Close()
+		rows, err = tx.Query(`SELECT id, scope, content FROM change_notes WHERE id=? AND status=? AND deleted=0`, noteID, model.ChangeOpen)
 	} else {
-		rows, err := tx.Query(`SELECT id FROM change_notes WHERE status=? AND deleted=0`, model.ChangeOpen)
-		if err != nil {
-			return 0, err
-		}
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
-		}
-		rows.Close()
+		rows, err = tx.Query(`SELECT id, scope, content FROM change_notes WHERE status=? AND deleted=0 ORDER BY created_at DESC`, model.ChangeOpen)
 	}
+	if err != nil {
+		return 0, model.ScopeToday, err
+	}
+	for rows.Next() {
+		var id, rawScope, content string
+		if rows.Scan(&id, &rawScope, &content) == nil {
+			if len(ids) == 0 {
+				resolvedScope = model.InferNoteScope(rawScope, content)
+			} else if model.InferNoteScope(rawScope, content) == model.ScopeBlueprint {
+				resolvedScope = model.ScopeBlueprint
+			}
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
 	for _, id := range ids {
 		if _, err := tx.Exec(`UPDATE change_notes SET status=?, updated_at=? WHERE id=?`, model.ChangeApplied, now, id); err != nil {
-			return 0, err
+			return 0, resolvedScope, err
 		}
 		if err := logChange(tx, "change_notes", id, s.SelfID); err != nil {
-			return 0, err
+			return 0, resolvedScope, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, resolvedScope, err
 	}
-	return len(ids), nil
+	return len(ids), resolvedScope, nil
 }
 
 // ---- plan_proposals ----
@@ -569,6 +576,14 @@ func (s *Store) CreateProposal(p model.PlanProposal) (model.PlanProposal, error)
 	if strings.TrimSpace(p.Author) == "" {
 		p.Author = "builtin"
 	}
+	linkedNoteScope := ""
+	if nid := strings.TrimSpace(p.NoteID); nid != "" {
+		var rawScope, noteContent string
+		if s.db.QueryRow(`SELECT scope, content FROM change_notes WHERE id=?`, nid).Scan(&rawScope, &noteContent) == nil {
+			linkedNoteScope = model.InferNoteScope(rawScope, noteContent)
+		}
+	}
+	p.Scope = model.InferProposalScope(p.Scope, p.Ops, linkedNoteScope)
 	p.Status = model.ProposalPending
 	now := nowMs()
 	if p.CreatedAt == 0 {
@@ -587,9 +602,9 @@ func (s *Store) CreateProposal(p model.PlanProposal) (model.PlanProposal, error)
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`
-INSERT INTO plan_proposals(id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at, deleted)
-VALUES(?,?,?,?,?,?,?,?,0,?,?,0)`,
-		p.ID, p.DeviceID, strings.TrimSpace(p.NoteID), p.Author, p.Summary, string(opsJSON), p.Status, p.CreatedAt, p.TZOffsetMin, p.UpdatedAt,
+INSERT INTO plan_proposals(id, device_id, note_id, scope, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at, deleted)
+VALUES(?,?,?,?,?,?,?,?,?,0,?,?,0)`,
+		p.ID, p.DeviceID, strings.TrimSpace(p.NoteID), p.Scope, p.Author, p.Summary, string(opsJSON), p.Status, p.CreatedAt, p.TZOffsetMin, p.UpdatedAt,
 	); err != nil {
 		return model.PlanProposal{}, err
 	}
@@ -616,15 +631,17 @@ func (s *Store) ListProposals(status string, limit int) ([]model.PlanProposal, e
 		limit = 20
 	}
 	query := `
-SELECT id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at
-FROM plan_proposals
-WHERE deleted=0`
+SELECT p.id, p.device_id, p.note_id, p.scope, p.author, p.summary, p.ops_json, p.status, p.created_at, p.applied_at, p.tz_offset_min, p.updated_at,
+       COALESCE(cn.scope, ''), COALESCE(cn.content, '')
+FROM plan_proposals p
+LEFT JOIN change_notes cn ON cn.id = p.note_id
+WHERE p.deleted=0`
 	args := []any{}
 	if strings.TrimSpace(status) != "" {
-		query += ` AND status=?`
+		query += ` AND p.status=?`
 		args = append(args, strings.TrimSpace(status))
 	}
-	query += ` ORDER BY created_at DESC LIMIT ?`
+	query += ` ORDER BY p.created_at DESC LIMIT ?`
 	args = append(args, limit)
 
 	rows, err := s.db.Query(query, args...)
@@ -635,14 +652,19 @@ WHERE deleted=0`
 	out := []model.PlanProposal{}
 	for rows.Next() {
 		var p model.PlanProposal
-		var opsJSON string
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.NoteID, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt); err != nil {
+		var rawScope, opsJSON, cnScope, cnContent string
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.NoteID, &rawScope, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt, &cnScope, &cnContent); err != nil {
 			return nil, err
 		}
 		p.Ops = []model.ProposalOp{}
 		if strings.TrimSpace(opsJSON) != "" {
 			_ = json.Unmarshal([]byte(opsJSON), &p.Ops)
 		}
+		linkedScope := ""
+		if p.NoteID != "" {
+			linkedScope = model.InferNoteScope(cnScope, cnContent)
+		}
+		p.Scope = model.InferProposalScope(rawScope, p.Ops, linkedScope)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -651,11 +673,14 @@ WHERE deleted=0`
 // GetProposal returns a single proposal by id.
 func (s *Store) GetProposal(id string) (model.PlanProposal, error) {
 	var p model.PlanProposal
-	var opsJSON string
+	var rawScope, opsJSON, cnScope, cnContent string
 	err := s.db.QueryRow(`
-SELECT id, device_id, note_id, author, summary, ops_json, status, created_at, applied_at, tz_offset_min, updated_at
-FROM plan_proposals WHERE id=? AND deleted=0`, id).Scan(
-		&p.ID, &p.DeviceID, &p.NoteID, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt,
+SELECT p.id, p.device_id, p.note_id, p.scope, p.author, p.summary, p.ops_json, p.status, p.created_at, p.applied_at, p.tz_offset_min, p.updated_at,
+       COALESCE(cn.scope, ''), COALESCE(cn.content, '')
+FROM plan_proposals p
+LEFT JOIN change_notes cn ON cn.id = p.note_id
+WHERE p.id=? AND p.deleted=0`, id).Scan(
+		&p.ID, &p.DeviceID, &p.NoteID, &rawScope, &p.Author, &p.Summary, &opsJSON, &p.Status, &p.CreatedAt, &p.AppliedAt, &p.TZOffsetMin, &p.UpdatedAt, &cnScope, &cnContent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.PlanProposal{}, ErrNotFound
@@ -667,6 +692,11 @@ FROM plan_proposals WHERE id=? AND deleted=0`, id).Scan(
 	if strings.TrimSpace(opsJSON) != "" {
 		_ = json.Unmarshal([]byte(opsJSON), &p.Ops)
 	}
+	linkedScope := ""
+	if p.NoteID != "" {
+		linkedScope = model.InferNoteScope(cnScope, cnContent)
+	}
+	p.Scope = model.InferProposalScope(rawScope, p.Ops, linkedScope)
 	return p, nil
 }
 

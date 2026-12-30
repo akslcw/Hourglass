@@ -19,19 +19,23 @@ class MainActivity : ComponentActivity() {
       val dark = isSystemInDarkTheme()
       val scheme = if (dark) {
         darkColorScheme(
-          primary = Color(0xFFE08A52),
-          background = Color(0xFF121110),
-          surface = Color(0xFF1B1917),
-          onBackground = Color(0xFFF4EFE6),
-          onSurface = Color(0xFFF4EFE6),
+          primary = Color(0xFF3B82F6),
+          background = Color(0xFF0D0F12),
+          surface = Color(0xFF14171C),
+          surfaceVariant = Color(0xFF1C2027),
+          onBackground = Color(0xFFF3F5F8),
+          onSurface = Color(0xFFF3F5F8),
+          error = Color(0xFFE5484D),
         )
       } else {
         lightColorScheme(
-          primary = Color(0xFF1C1917),
-          background = Color(0xFFF3EFE7),
-          surface = Color(0xFFFDFBF7),
-          onBackground = Color(0xFF1C1917),
-          onSurface = Color(0xFF1C1917),
+          primary = Color(0xFF2563EB),
+          background = Color(0xFFFFFFFF),
+          surface = Color(0xFFFCFCFD),
+          surfaceVariant = Color(0xFFF5F6F8),
+          onBackground = Color(0xFF141619),
+          onSurface = Color(0xFF141619),
+          error = Color(0xFFE5484D),
         )
       }
       MaterialTheme(colorScheme = scheme) {

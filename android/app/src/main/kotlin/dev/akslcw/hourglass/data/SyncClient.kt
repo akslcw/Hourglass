@@ -545,22 +545,40 @@ object SyncClient {
     val note: String,
   )
 
+  data class OrbitBlueprintTask(
+    val code: String,
+    val groupName: String,
+    val deadline: String,
+    val title: String,
+    val targetDailyMin: Int,
+  )
+
   data class OrbitProposal(
     val id: String,
+    val scope: String = "today", // "today" | "blueprint"
     val author: String,
     val summary: String,
     val opCount: Int,
     val previewBlocks: List<OrbitBlock> = emptyList(),
+    val blueprintTitle: String? = null,
+    val blueprintGuardrail: String? = null,
+    val blueprintTasks: List<OrbitBlueprintTask> = emptyList(),
   )
 
   data class OrbitSnapshot(
     val date: String,
     val museBrief: String? = null,
     val museBriefAuthor: String = "Muse",
+    val todayMuseReply: String? = null,
+    val todayMuseReplyAuthor: String = "Muse",
+    val blueprintMuseReply: String? = null,
+    val blueprintMuseReplyAuthor: String = "Muse",
     val anchors: List<OrbitAnchor>,
     val dailyBlocks: List<OrbitBlock>,
     val unscheduledTodos: List<OrbitBlock> = emptyList(),
     val pendingProposals: List<OrbitProposal>,
+    val todayProposals: List<OrbitProposal> = emptyList(),
+    val blueprintProposals: List<OrbitProposal> = emptyList(),
     val activeMs: Long = 0L,
     val driftMin: Int = 0,
     val driftLimitMin: Int = 60,
@@ -685,16 +703,20 @@ object SyncClient {
             )
           }
         }
-        val propsArr = obj.optJSONArray("pendingProposals") ?: JSONArray()
-        val proposals = buildList {
-          for (i in 0 until propsArr.length()) {
-            val p = propsArr.optJSONObject(i) ?: continue
+        fun parseProposalList(arr: JSONArray): List<OrbitProposal> = buildList {
+          for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
             val author = p.optString("author", "builtin")
+            val rawScope = p.optString("scope", "")
             val opsArr = p.optJSONArray("ops") ?: JSONArray()
+            var bpTitle: String? = null
+            var bpGuardrail: String? = null
+            val bpTasks = mutableListOf<OrbitBlueprintTask>()
             val preview = buildList {
               for (j in 0 until opsArr.length()) {
                 val op = opsArr.optJSONObject(j) ?: continue
-                if (op.optString("op") == "upsert_block" && op.optString("title").isNotBlank()) {
+                val opName = op.optString("op")
+                if (opName == "upsert_block" && op.optString("title").isNotBlank()) {
                   add(
                     OrbitBlock(
                       id = op.optString("blockId", "prev-$j"),
@@ -706,34 +728,83 @@ object SyncClient {
                       note = op.optString("note"),
                     ),
                   )
+                } else if (opName == "upsert_blueprint") {
+                  val bp = op.optJSONObject("blueprint")
+                  if (bp != null) {
+                    bpTitle = bp.optString("title").takeIf { it.isNotBlank() }
+                    bpGuardrail = bp.optString("guardrail").takeIf { it.isNotBlank() }
+                    val tArr = bp.optJSONArray("tasks") ?: JSONArray()
+                    for (k in 0 until tArr.length()) {
+                      val tObj = tArr.optJSONObject(k) ?: continue
+                      val tTitle = tObj.optString("title")
+                      if (tTitle.isNotBlank()) {
+                        bpTasks.add(
+                          OrbitBlueprintTask(
+                            code = tObj.optString("code", "T${k + 1}"),
+                            groupName = tObj.optString("groupName"),
+                            deadline = tObj.optString("deadline"),
+                            title = tTitle,
+                            targetDailyMin = tObj.optInt("targetDailyMin", 30),
+                          ),
+                        )
+                      }
+                    }
+                  }
                 }
               }
+            }
+            val resolvedScope = when {
+              rawScope == "blueprint" || bpTitle != null || bpTasks.isNotEmpty() -> "blueprint"
+              else -> "today"
             }
             add(
               OrbitProposal(
                 id = p.optString("id"),
+                scope = resolvedScope,
                 author = if (author == "builtin" || author.isBlank()) "沙漏助手" else author,
                 summary = p.optString("summary"),
                 opCount = opsArr.length(),
                 previewBlocks = preview,
+                blueprintTitle = bpTitle,
+                blueprintGuardrail = bpGuardrail,
+                blueprintTasks = bpTasks,
               ),
             )
           }
         }
+
+        val proposals = parseProposalList(obj.optJSONArray("pendingProposals") ?: JSONArray())
+        val todayProps = obj.optJSONArray("todayProposals")?.let(::parseProposalList)
+          ?: proposals.filter { it.scope != "blueprint" }
+        val blueprintProps = obj.optJSONArray("blueprintProposals")?.let(::parseProposalList)
+          ?: proposals.filter { it.scope == "blueprint" }
+
         val g = obj.optJSONObject("guardrails")
         val mb = obj.optJSONObject("museBrief")
         val mbText = mb?.optString("content")?.takeIf { it.isNotBlank() }
         val mbAuthor = mb?.optString("author")?.takeIf { it.isNotBlank() } ?: "Muse"
+        val tReplyObj = obj.optJSONObject("todayMuseReply")
+        val tReply = tReplyObj?.optString("content")?.takeIf { it.isNotBlank() }
+        val tReplyAuthor = tReplyObj?.optString("author")?.takeIf { it.isNotBlank() } ?: "Muse"
+        val bpReplyObj = obj.optJSONObject("blueprintMuseReply")
+        val bpReply = bpReplyObj?.optString("content")?.takeIf { it.isNotBlank() }
+        val bpReplyAuthor = bpReplyObj?.optString("author")?.takeIf { it.isNotBlank() } ?: "Muse"
         val tr = obj.optJSONObject("todayReview")?.optString("content")?.takeIf { it.isNotBlank() }
         val yr = obj.optJSONObject("yesterdayReview")?.optString("content")?.takeIf { it.isNotBlank() }
         val parsedSnap = OrbitSnapshot(
           date = obj.optString("date"),
           museBrief = mbText,
           museBriefAuthor = mbAuthor,
+          todayMuseReply = tReply,
+          todayMuseReplyAuthor = tReplyAuthor,
+          blueprintMuseReply = bpReply,
+          blueprintMuseReplyAuthor = bpReplyAuthor,
           anchors = anchors,
           dailyBlocks = blocks,
           unscheduledTodos = todos,
-          pendingProposals = proposals,
+          pendingProposals = todayProps,
+          todayProposals = todayProps,
+          blueprintProposals = blueprintProps,
           activeMs = obj.optLong("activeMs", 0L),
           driftMin = g?.optInt("driftMin", 0) ?: 0,
           driftLimitMin = g?.optInt("driftLimitMin", 60) ?: 60,
@@ -818,7 +889,8 @@ object SyncClient {
         if (code !in 200..299) {
           return@withContext Result.failure(IllegalStateException(obj?.optString("error")?.ifBlank { null } ?: "请求失败（HTTP $code）"))
         }
-        Result.success(obj?.optString("message").orEmpty().ifBlank { "已生成蓝图草案，请回「今天」确认" })
+        invalidateOrbitCache()
+        Result.success(obj?.optString("message").orEmpty().ifBlank { "已在当前蓝图页提交，稍候查看草案或回复" })
       } finally {
         conn.disconnect()
       }
@@ -882,18 +954,22 @@ object SyncClient {
       .put("proposalOwner", proposalOwner.trim().ifBlank { "muse_first" }),
   )
 
+  suspend fun dismissMuseReply(context: Context, scope: String = "today"): Result<Unit> =
+    planRequest(context, "DELETE", "/sync/v1/assistant/reply?scope=$scope", null, refreshSummary = false)
+
   suspend fun say(
     context: Context,
     text: String,
     intent: String = "auto",
     date: String = "",
+    scope: String = "today",
   ): Result<SayResult> = withContext(Dispatchers.IO) {
     val cfg = PrefsStore(context).loadPairing()
       ?: return@withContext Result.failure(IllegalStateException("请先登录云端同步账号"))
     var activeUrl = resolveActiveUrl(cfg.urls)
       ?: return@withContext Result.failure(IllegalStateException("无法连接云端服务器"))
     try {
-      val body = JSONObject().put("text", text.trim()).put("intent", intent)
+      val body = JSONObject().put("text", text.trim()).put("intent", intent).put("scope", scope)
       if (date.isNotBlank()) body.put("date", date)
       val (code, respText) = try {
         executePlanHttp(activeUrl, cfg.token, "POST", "/sync/v1/say", body)

@@ -6,105 +6,120 @@ import StatusPill from './StatusPill.vue'
 
 const route = useRoute()
 const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = useAppState()
+
+const NAV_ITEMS = [
+  { to: '/', label: '今天', icon: 'today' },
+  { to: '/review', label: '时间账本', icon: 'review' },
+  { to: '/goals', label: '阶段蓝图', icon: 'goals' },
+  { to: '/settings', label: '设置', icon: 'settings' },
+] as const
 </script>
 
 <template>
-  <header class="app-header">
-    <div class="header-inner">
+  <aside class="nav-shell" aria-label="主导航">
+    <div class="rail-top">
       <RouterLink to="/" class="brand" aria-label="沙漏首页">
-        <span class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 108 108" fill="none">
-            <rect width="108" height="108" rx="26" fill="#181615" />
-            <path d="M34.4 29.1 Q34.4 27 36.5 27 L71.5 27 Q73.6 27 73.6 29.1 C73.6 40.7 64.8 49.4 54 49.4 C43.2 49.4 34.4 40.7 34.4 29.1 Z" fill="#F4EFE6" />
-            <circle cx="54" cy="54" r="2.8" fill="#F2AE72" />
-            <path d="M34.4 78.9 Q34.4 81 36.5 81 L71.5 81 Q73.6 81 73.6 78.9 C73.6 67.3 64.8 58.6 54 58.6 C43.2 58.6 34.4 67.3 34.4 78.9 Z" fill="#D97742" />
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 3h14M5 21h14M7 3v3.5a5 5 0 0 0 5 5 5 5 0 0 0 5-5V3M7 21v-3.5a5 5 0 0 1 5-5 5 5 0 0 1 5 5V21" />
           </svg>
         </span>
         <span class="brand-name">沙漏</span>
         <span v-if="MOCK" class="demo-dot">演示</span>
       </RouterLink>
 
-      <nav class="main-nav" aria-label="主导航">
-        <RouterLink to="/" class="nav-link" :class="{ active: route.path === '/' }">今天</RouterLink>
-        <RouterLink to="/review" class="nav-link" :class="{ active: route.path === '/review' }">回看</RouterLink>
-        <RouterLink to="/goals" class="nav-link" :class="{ active: route.path === '/goals' }">目标</RouterLink>
-      </nav>
-
-      <div class="header-right">
-        <StatusPill
-          :status="status"
-          :busy="statusBusy"
-          :unreachable="unreachable"
-          @pause="pauseCollector"
-          @resume="resumeCollector"
-        />
+      <nav class="rail-nav">
         <RouterLink
-          to="/settings"
-          class="icon-btn"
-          :class="{ active: route.path === '/settings' }"
-          aria-label="设置"
-          title="设置"
+          v-for="item in NAV_ITEMS"
+          :key="item.to"
+          :to="item.to"
+          class="nav-link"
+          :class="{ active: route.path === item.to }"
         >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-            <circle cx="10" cy="10" r="2.75" />
-            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round" />
-          </svg>
+          <span class="nav-icon" aria-hidden="true">
+            <svg v-if="item.icon === 'today'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <svg v-else-if="item.icon === 'review'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            <svg v-else-if="item.icon === 'goals'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" />
+            </svg>
+          </span>
+          <span class="nav-label">{{ item.label }}</span>
         </RouterLink>
-      </div>
+      </nav>
     </div>
-  </header>
+
+    <div class="rail-foot">
+      <StatusPill
+        :status="status"
+        :busy="statusBusy"
+        :unreachable="unreachable"
+        @pause="pauseCollector"
+        @resume="resumeCollector"
+      />
+    </div>
+  </aside>
 </template>
 
 <style scoped>
-.app-header {
-  position: sticky;
+/* Desktop Left Navigation Rail (≥ 1100px) */
+.nav-shell {
+  position: fixed;
   top: 0;
-  z-index: 40;
-  background: color-mix(in srgb, var(--bg) 86%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-bottom: 1px solid var(--border);
+  left: 0;
+  bottom: 0;
+  width: var(--rail-width);
+  background: var(--rail-bg);
+  border-right: 1px solid var(--border);
+  padding: 24px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  z-index: 50;
 }
 
-.header-inner {
-  width: 100%;
-  max-width: 780px;
-  margin: 0 auto;
-  height: 54px;
-  padding: 0 clamp(10px, 2.8vw, 18px);
+.rail-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 22px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  padding: 4px 10px;
   color: var(--ink);
-  flex-shrink: 0;
 }
 
-.brand-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  overflow: hidden;
+.brand-mark {
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
-.brand-icon svg {
-  width: 26px;
-  height: 26px;
+.brand-mark svg {
+  width: 21px;
+  height: 21px;
 }
 
 .brand-name {
-  font-size: 15.5px;
+  font-size: 17px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
 }
 
 .demo-dot {
@@ -116,84 +131,185 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
   color: var(--ink-muted);
 }
 
-.main-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .nav-link {
-  padding: 6px 15px;
-  border-radius: var(--radius-pill);
-  font-size: 13px;
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 14.5px;
+  font-weight: 500;
   color: var(--ink-muted);
-  white-space: nowrap;
-  transition: background-color 180ms var(--ease-spring), color 180ms var(--ease-spring), box-shadow 180ms var(--ease-spring);
+  transition: background-color 160ms var(--ease-spring), color 160ms ease, box-shadow 160ms ease;
 }
 
 .nav-link:hover {
   color: var(--ink);
+  background: var(--surface-hover);
 }
 
 .nav-link.active {
-  background: var(--surface);
+  background: var(--surface-elevated);
   color: var(--ink);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-.header-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.icon-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+.nav-icon {
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ink-muted);
-  border: 1px solid transparent;
-  transition: background-color 160ms var(--ease-spring), color 160ms ease, border-color 160ms ease;
+  flex-shrink: 0;
 }
 
-.icon-btn:hover {
-  background: var(--surface-subtle);
-  color: var(--ink);
+.nav-icon svg {
+  width: 18px;
+  height: 18px;
 }
 
-.icon-btn.active {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  color: var(--ink);
+.rail-foot {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
 }
 
-.icon-btn svg {
-  width: 17px;
-  height: 17px;
-}
-
-@media (max-width: 560px) {
-  .header-inner {
-    height: 50px;
-    padding: 0 10px;
-    gap: 6px;
+/* Pad / Tablet Compact Navigation Rail (768px – 1099px) */
+@media (max-width: 1099px) and (min-width: 768px) {
+  .nav-shell {
+    width: 84px;
+    padding: 18px 8px 18px;
+    align-items: center;
   }
 
-  .brand-name {
+  .rail-top {
+    align-items: center;
+    width: 100%;
+  }
+
+  .brand {
+    padding: 8px;
+    border-radius: 12px;
+    background: var(--surface-elevated);
+    border: 1px solid var(--border);
+  }
+
+  .brand-name,
+  .demo-dot {
     display: none;
   }
 
+  .rail-nav {
+    width: 100%;
+    align-items: center;
+    gap: 10px;
+  }
+
   .nav-link {
-    padding: 6px 12px;
-    font-size: 12.5px;
+    flex-direction: column;
+    justify-content: center;
+    height: auto;
+    width: 64px;
+    padding: 6px 0;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .nav-link.active {
+    background: transparent;
+    box-shadow: none;
+    color: var(--ink);
+  }
+
+  .nav-link.active .nav-icon {
+    width: 52px;
+    height: 30px;
+    border-radius: 15px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .rail-foot {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .rail-foot :deep(.pill) {
+    padding: 4px 8px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .rail-foot :deep(.pill-label) {
+    display: none;
+  }
+}
+
+/* Phone Material-3 Bottom Navigation Bar (< 768px) */
+@media (max-width: 767px) {
+  .nav-shell {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: auto;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    border-right: 0;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--rail-bg) 94%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    flex-direction: row;
+  }
+
+  .rail-top {
+    width: 100%;
+    gap: 0;
+  }
+
+  .brand,
+  .rail-foot {
+    display: none;
+  }
+
+  .rail-nav {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+
+  .nav-link {
+    flex-direction: column;
+    justify-content: center;
+    height: 48px;
+    padding: 2px 0;
+    gap: 3px;
+    font-size: 11.5px;
+  }
+
+  .nav-link.active {
+    background: transparent;
+    box-shadow: none;
+    color: var(--ink);
+  }
+
+  .nav-link.active .nav-icon {
+    width: 54px;
+    height: 28px;
+    border-radius: 14px;
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 }
 </style>

@@ -1041,4 +1041,73 @@ func TestAgentInboxHookZeroContentAndMuseFlow(t *testing.T) {
 	if !bytes.Contains(recIn4.Body.Bytes(), []byte(`"count":1`)) {
 		t.Fatalf("expected plain schedule change to remain open (count=1) for Muse's 30s hook, got %s", recIn4.Body.String())
 	}
+
+	// Clear inbox before scoped blueprint test
+	reqAckClean := httptest.NewRequest(http.MethodPost, "/agent/v1/inbox/ack", bytes.NewBufferString(`{"all":true}`))
+	reqAckClean.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	srv.ServeHTTP(httptest.NewRecorder(), reqAckClean)
+
+	// 7. Scoped Blueprint flow: user submits goal in Blueprint tab -> Muse replies via inbox/ack with clarifying question
+	// -> blueprintMuseReply populates (and todayMuseReply stays empty!), then Muse submits upsert_blueprint -> blueprintProposals populates (and todayProposals stays empty!).
+	reqGoal := httptest.NewRequest(http.MethodPost, "/sync/v1/goals/generate", bytes.NewBufferString(`{"text":"重新帮我设计计划","immediate":false}`))
+	reqGoal.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recGoal := httptest.NewRecorder()
+	srv.ServeHTTP(recGoal, reqGoal)
+	if recGoal.Code != http.StatusOK {
+		t.Fatalf("goals/generate failed: %d %s", recGoal.Code, recGoal.Body.String())
+	}
+
+	reqAckReply := httptest.NewRequest(http.MethodPost, "/agent/v1/inbox/ack", bytes.NewBufferString(`{"all":true,"reply":"想重点调整省考每日时长，还是把实习技术栈加进蓝图？"}`))
+	reqAckReply.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recAckReply := httptest.NewRecorder()
+	srv.ServeHTTP(recAckReply, reqAckReply)
+	if recAckReply.Code != http.StatusOK {
+		t.Fatalf("ack with reply failed: %d %s", recAckReply.Code, recAckReply.Body.String())
+	}
+
+	reqOrbScoped := httptest.NewRequest(http.MethodGet, "/sync/v1/orbit", nil)
+	reqOrbScoped.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recOrbScoped := httptest.NewRecorder()
+	srv.ServeHTTP(recOrbScoped, reqOrbScoped)
+	var orbScoped struct {
+		TodayMuseReply     map[string]any       `json:"todayMuseReply"`
+		BlueprintMuseReply map[string]any       `json:"blueprintMuseReply"`
+		TodayProposals     []model.PlanProposal `json:"todayProposals"`
+		BlueprintProposals []model.PlanProposal `json:"blueprintProposals"`
+	}
+	_ = json.Unmarshal(recOrbScoped.Body.Bytes(), &orbScoped)
+	if orbScoped.TodayMuseReply != nil {
+		t.Fatalf("expected todayMuseReply to stay nil for blueprint question, got %+v", orbScoped.TodayMuseReply)
+	}
+	if orbScoped.BlueprintMuseReply == nil || orbScoped.BlueprintMuseReply["content"] != "想重点调整省考每日时长，还是把实习技术栈加进蓝图？" {
+		t.Fatalf("expected blueprintMuseReply to render in-place on Blueprint screen, got %+v", orbScoped.BlueprintMuseReply)
+	}
+
+	// Now Muse submits a blueprint proposal -> routed to blueprintProposals (NOT todayProposals!) and clears blueprintMuseReply
+	bpPropJSON := `{"author":"muse","summary":"新阶段蓝图","ops":[{"op":"upsert_blueprint","blueprint":{"title":"新蓝图","guardrail":"红线","tasks":[{"code":"T1","title":"资料分析","targetDailyMin":75}]}}]}`
+	reqBpProp := httptest.NewRequest(http.MethodPost, "/agent/v1/proposals", bytes.NewBufferString(bpPropJSON))
+	reqBpProp.Header.Set("Authorization", "Bearer hg_agent_test_secret_key_123456")
+	recBpProp := httptest.NewRecorder()
+	srv.ServeHTTP(recBpProp, reqBpProp)
+	if recBpProp.Code != http.StatusCreated {
+		t.Fatalf("submit blueprint proposal failed: %d %s", recBpProp.Code, recBpProp.Body.String())
+	}
+
+	reqOrbScoped2 := httptest.NewRequest(http.MethodGet, "/sync/v1/orbit", nil)
+	reqOrbScoped2.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recOrbScoped2 := httptest.NewRecorder()
+	srv.ServeHTTP(recOrbScoped2, reqOrbScoped2)
+	var orbScoped2 struct {
+		BlueprintMuseReply map[string]any       `json:"blueprintMuseReply"`
+		TodayProposals     []model.PlanProposal `json:"todayProposals"`
+		BlueprintProposals []model.PlanProposal `json:"blueprintProposals"`
+	}
+	_ = json.Unmarshal(recOrbScoped2.Body.Bytes(), &orbScoped2)
+	if len(orbScoped2.TodayProposals) != 1 || orbScoped2.TodayProposals[0].Summary != "今晚只留论文小步推进40分钟" ||
+		len(orbScoped2.BlueprintProposals) != 1 || orbScoped2.BlueprintProposals[0].Summary != "新阶段蓝图" {
+		t.Fatalf("expected isolated todayProposal and blueprintProposal, got today=%+v bp=%+v", orbScoped2.TodayProposals, orbScoped2.BlueprintProposals)
+	}
+	if orbScoped2.BlueprintMuseReply != nil {
+		t.Fatalf("expected blueprintMuseReply cleared when blueprintProposal arrives, got %+v", orbScoped2.BlueprintMuseReply)
+	}
 }

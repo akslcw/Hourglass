@@ -41,6 +41,12 @@ const (
 	MuseMemoryNoteID   = "muse-memory-v1"
 	MuseMemoryNoteDate = "0000-00-00"
 	MuseMemoryNoteKind = "muse_memory"
+
+	MuseReplyTodayNoteID       = "muse-reply-today-v1"
+	MuseReplyTodayNoteKind     = "muse_reply_today"
+	MuseReplyBlueprintNoteID   = "muse-reply-blueprint-v1"
+	MuseReplyBlueprintNoteKind = "muse_reply_blueprint"
+	MuseReplyNoteDate          = "0000-00-00"
 )
 
 // Config holds the AI and timeline settings loaded from the store.
@@ -181,6 +187,45 @@ func SaveMuseMemory(s *store.Store, content, author string) (model.AssistantNote
 		ID:      MuseMemoryNoteID,
 		Date:    MuseMemoryNoteDate,
 		Kind:    MuseMemoryNoteKind,
+		Content: strings.TrimSpace(content),
+		Model:   author,
+	})
+}
+
+func museReplyNoteKey(scope string) (id string, kind string) {
+	if strings.ToLower(strings.TrimSpace(scope)) == model.ScopeBlueprint {
+		return MuseReplyBlueprintNoteID, MuseReplyBlueprintNoteKind
+	}
+	return MuseReplyTodayNoteID, MuseReplyTodayNoteKind
+}
+
+// LoadMuseReply loads Muse's in-place reply / clarifying question for the given scope ("today" | "blueprint").
+func LoadMuseReply(s *store.Store, scope string) (content string, author string, updatedAt int64) {
+	if s == nil {
+		return "", "", 0
+	}
+	_, kind := museReplyNoteKey(scope)
+	note, err := s.GetAssistantNote(MuseReplyNoteDate, kind)
+	if err != nil {
+		return "", "", 0
+	}
+	return strings.TrimSpace(note.Content), strings.TrimSpace(note.Model), note.UpdatedAt
+}
+
+// SaveMuseReply persists (or clears when content == "") Muse's scoped reply so it renders in-place on Today or Blueprint.
+func SaveMuseReply(s *store.Store, scope, content, author string) (model.AssistantNote, error) {
+	if s == nil {
+		return model.AssistantNote{}, errors.New("store is nil")
+	}
+	id, kind := museReplyNoteKey(scope)
+	author = strings.TrimSpace(author)
+	if author == "" {
+		author = "muse"
+	}
+	return s.SaveAssistantNote(model.AssistantNote{
+		ID:      id,
+		Date:    MuseReplyNoteDate,
+		Kind:    kind,
 		Content: strings.TrimSpace(content),
 		Model:   author,
 	})

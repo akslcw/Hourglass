@@ -5,12 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Version is the engine version reported by /api/status.
-const Version = "0.8.1"
+const Version = "0.9.0"
 
 // DayRolloverHour is the local clock hour (04:00) at which a physiological day begins.
 const DayRolloverHour = 4
@@ -293,17 +294,37 @@ type DailyBlock struct {
 	Deleted     bool   `json:"-"`
 }
 
-// ChangeNote statuses.
+// ChangeNote statuses and scopes.
 const (
 	ChangeOpen      = "open"
 	ChangeProposed  = "proposed"
 	ChangeApplied   = "applied"
 	ChangeDismissed = "dismissed"
+
+	ScopeToday     = "today"
+	ScopeBlueprint = "blueprint"
 )
+
+// InferNoteScope resolves whether a ChangeNote belongs to the Today schedule or the Stage Blueprint.
+func InferNoteScope(rawScope, content string) string {
+	s := strings.ToLower(strings.TrimSpace(rawScope))
+	if s == ScopeBlueprint {
+		return ScopeBlueprint
+	}
+	if s == ScopeToday {
+		return ScopeToday
+	}
+	c := strings.TrimSpace(content)
+	if strings.HasPrefix(c, "[目标]") || strings.HasPrefix(c, "[蓝图]") || strings.HasPrefix(c, "[Muse·蓝图]") {
+		return ScopeBlueprint
+	}
+	return ScopeToday
+}
 
 // ChangeNote is a natural-language note submitted by the user on the Change Board.
 type ChangeNote struct {
 	ID            string   `json:"id"`
+	Scope         string   `json:"scope"` // "today" | "blueprint"
 	Content       string   `json:"content"`
 	AffectedDates []string `json:"affectedDates"`
 	Status        string   `json:"status"`
@@ -365,10 +386,31 @@ type ProposalOp struct {
 	Blueprint *BlueprintSpec `json:"blueprint,omitempty"`
 }
 
+// InferProposalScope determines whether a PlanProposal belongs to "blueprint" (Goals page) or "today" (Today page).
+func InferProposalScope(rawScope string, ops []ProposalOp, linkedNoteScope string) string {
+	s := strings.ToLower(strings.TrimSpace(rawScope))
+	if s == ScopeBlueprint {
+		return ScopeBlueprint
+	}
+	for _, op := range ops {
+		if op.Op == OpUpsertBlueprint {
+			return ScopeBlueprint
+		}
+	}
+	if strings.ToLower(strings.TrimSpace(linkedNoteScope)) == ScopeBlueprint {
+		return ScopeBlueprint
+	}
+	if s == ScopeToday {
+		return ScopeToday
+	}
+	return ScopeToday
+}
+
 // PlanProposal is an AI-generated schedule/rebalance draft awaiting user confirmation.
 type PlanProposal struct {
 	ID          string       `json:"id"`
 	NoteID      string       `json:"noteId,omitempty"`
+	Scope       string       `json:"scope"`  // "today" | "blueprint"
 	Author      string       `json:"author"` // "builtin" | "muse" | custom agent name
 	Summary     string       `json:"summary"`
 	Ops         []ProposalOp `json:"ops"`

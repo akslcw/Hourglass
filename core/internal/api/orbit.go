@@ -345,19 +345,41 @@ func (srv *Server) buildOrbitSnapshotIn(date string, loc *time.Location) (map[st
 		}
 	}
 
+	todayProposals := make([]model.PlanProposal, 0, len(pendingProposals))
+	blueprintProposals := make([]model.PlanProposal, 0, len(pendingProposals))
+	for _, p := range pendingProposals {
+		if p.Scope == model.ScopeBlueprint {
+			blueprintProposals = append(blueprintProposals, p)
+		} else {
+			todayProposals = append(todayProposals, p)
+		}
+	}
+
+	var todayMuseReply, blueprintMuseReply map[string]any
+	if rc, ra, ru := assistant.LoadMuseReply(srv.store, model.ScopeToday); rc != "" {
+		todayMuseReply = map[string]any{"content": rc, "author": ra, "updatedAt": ru, "scope": model.ScopeToday}
+	}
+	if rc, ra, ru := assistant.LoadMuseReply(srv.store, model.ScopeBlueprint); rc != "" {
+		blueprintMuseReply = map[string]any{"content": rc, "author": ra, "updatedAt": ru, "scope": model.ScopeBlueprint}
+	}
+
 	return map[string]any{
-		"date":             date,
-		"museBrief":        museBrief,
-		"wakeClock":        wakeClock,
-		"lastActiveClock":  lastClock,
-		"activeMs":         dayView.ActiveMs,
-		"anchors":          anchors,
-		"dailyBlocks":      blocks,
-		"unscheduledTodos": unscheduledTodos,
-		"weekRhythm":       weekDots,
-		"changeNotes":      notes,
-		"pendingProposals": pendingProposals,
-		"offlineGaps":      offlineGaps,
+		"date":               date,
+		"museBrief":          museBrief,
+		"todayMuseReply":     todayMuseReply,
+		"blueprintMuseReply": blueprintMuseReply,
+		"wakeClock":          wakeClock,
+		"lastActiveClock":    lastClock,
+		"activeMs":           dayView.ActiveMs,
+		"anchors":            anchors,
+		"dailyBlocks":        blocks,
+		"unscheduledTodos":   unscheduledTodos,
+		"weekRhythm":         weekDots,
+		"changeNotes":        notes,
+		"pendingProposals":   pendingProposals,
+		"todayProposals":     todayProposals,
+		"blueprintProposals": blueprintProposals,
+		"offlineGaps":        offlineGaps,
 		"guardrails": map[string]any{
 			"driftMin":        driftMin,
 			"driftLimitMin":   driftLimitMin,
@@ -535,7 +557,8 @@ func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if !body.Immediate {
-		note, err := srv.store.CreateChangeNote("[目标] "+text, nil)
+		_, _ = assistant.SaveMuseReply(srv.store, model.ScopeBlueprint, "", "user")
+		note, err := srv.store.CreateScopedChangeNote(model.ScopeBlueprint, "[目标] "+text, nil)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -545,7 +568,8 @@ func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Re
 		srv.triggerAsyncSync()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"note":    note,
-			"message": "已发给 Muse 规划（10 分钟未回将由内置助手自动生成蓝图草案）",
+			"scope":   model.ScopeBlueprint,
+			"message": "已交给 Muse，约 30 秒内将在当前蓝图页返回方案或回复",
 		})
 		return
 	}
@@ -553,6 +577,7 @@ func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusServiceUnavailable, "assistant unavailable")
 		return
 	}
+	_, _ = assistant.SaveMuseReply(srv.store, model.ScopeBlueprint, "", "user")
 	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 	defer cancel()
 	prop, err := srv.assistant.GenerateGoalBlueprintProposal(ctx, text, body.Date)
@@ -563,7 +588,8 @@ func (srv *Server) handleGenerateGoalBlueprint(w http.ResponseWriter, r *http.Re
 	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"proposal": prop,
-		"message":  "已生成阶段蓝图与日程草案，请确认应用",
+		"scope":    model.ScopeBlueprint,
+		"message":  "已生成阶段蓝图草案，请在当前页确认应用",
 	})
 }
 
@@ -800,6 +826,7 @@ func (srv *Server) handleApplyProposal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	_, _ = assistant.SaveMuseReply(srv.store, applied.Scope, "", "user")
 	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, applied)
 }

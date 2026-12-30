@@ -132,6 +132,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("PUT /api/assistant/brief", srv.handlePutMuseBrief)
 	m.HandleFunc("GET /api/assistant/memory", srv.handleGetMuseMemory)
 	m.HandleFunc("PUT /api/assistant/memory", srv.handlePutMuseMemory)
+	m.HandleFunc("DELETE /api/assistant/reply", srv.handleDismissMuseReply)
 
 	// Orbit v0.6 (Anchors, Elastic Daily Blocks, Change Board, Proposals, Agent Config)
 	m.HandleFunc("GET /api/orbit", srv.handleGetOrbit)
@@ -182,6 +183,7 @@ func (srv *Server) routes() {
 	m.HandleFunc("PUT /sync/v1/assistant/brief", srv.withSyncBearer(srv.handlePutMuseBrief))
 	m.HandleFunc("GET /sync/v1/assistant/memory", srv.withSyncBearer(srv.handleGetMuseMemory))
 	m.HandleFunc("PUT /sync/v1/assistant/memory", srv.withSyncBearer(srv.handlePutMuseMemory))
+	m.HandleFunc("DELETE /sync/v1/assistant/reply", srv.withSyncBearer(srv.handleDismissMuseReply))
 	m.HandleFunc("GET /sync/v1/orbit", srv.withSyncBearer(srv.handleGetOrbit))
 	m.HandleFunc("POST /sync/v1/orbit/plan-day", srv.withSyncBearer(srv.handlePlanDay))
 	m.HandleFunc("POST /sync/v1/anchors", srv.withSyncBearer(srv.handleUpsertAnchor))

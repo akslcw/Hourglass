@@ -618,6 +618,7 @@ const delay = <T>(v: T, ms = 120): Promise<T> => new Promise((r) => setTimeout((
 
 export function createMockApi(): Api {
   return {
+    dismissMuseReply: () => delay({ ok: true }),
     status: () => delay(buildStatus(), 60),
     timeline: (date) => delay(buildTimeline(date)),
     bindTimeline: (input) => {

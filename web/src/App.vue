@@ -72,8 +72,13 @@ onUnmounted(() => {
 <template>
   <div v-if="authRequired" class="login-screen">
     <form class="app-card login-card" @submit.prevent="submitLogin">
-      <h1>沙漏 Hourglass</h1>
-      <p class="muted">请输入个人访问口令以进入私人云端账本</p>
+      <div class="login-brand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 3h14M5 21h14M7 3v3.5a5 5 0 0 0 5 5 5 5 0 0 0 5-5V3M7 21v-3.5a5 5 0 0 1 5-5 5 5 0 0 1 5 5V21" />
+        </svg>
+        <h1>沙漏 Hourglass</h1>
+      </div>
+      <p class="muted">请输入个人访问口令以进入私人时间账本</p>
       <input
         v-model="loginPassword"
         type="password"
@@ -91,9 +96,11 @@ onUnmounted(() => {
 
   <div v-else class="app-shell">
     <AppHeader />
-    <EngineBanner :visible="unreachable" @retry="refreshStatus" />
-    <div class="page-container">
-      <RouterView />
+    <div class="shell-main">
+      <EngineBanner :visible="unreachable" @retry="refreshStatus" />
+      <div class="page-container" :class="{ 'is-today': route.path === '/' }">
+        <RouterView />
+      </div>
     </div>
     <ToastContainer />
   </div>
@@ -102,6 +109,25 @@ onUnmounted(() => {
 <style scoped>
 .app-shell {
   min-height: 100vh;
+  background: var(--bg);
+}
+
+.shell-main {
+  min-height: 100vh;
+  margin-left: var(--rail-width);
+  transition: margin-left 180ms var(--ease-spring);
+}
+
+@media (max-width: 1099px) and (min-width: 768px) {
+  .shell-main {
+    margin-left: 84px;
+  }
+}
+
+@media (max-width: 767px) {
+  .shell-main {
+    margin-left: 0;
+  }
 }
 
 .login-screen {
@@ -110,6 +136,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  background: var(--bg);
 }
 
 .login-card {
@@ -121,10 +148,23 @@ onUnmounted(() => {
   gap: 14px;
 }
 
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.login-brand svg {
+  width: 22px;
+  height: 22px;
+  color: var(--ink);
+}
+
 .login-card h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .login-card p {

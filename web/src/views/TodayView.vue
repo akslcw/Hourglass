@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import type { DailyBlockView, OrbitSnapshot, Timeline } from '../api/types'
@@ -15,7 +15,7 @@ import SayBar from '../components/SayBar.vue'
 type MomentMode = 'morning' | 'day' | 'night'
 
 const router = useRouter()
-const { selectedDate, markReachable, markUnreachable, showToast } = useAppState()
+const { selectedDate, status, unreachable, stepSelectedDate, markReachable, markUnreachable, showToast } = useAppState()
 
 const orbit = ref<OrbitSnapshot | null>(null)
 const timeline = ref<Timeline | null>(null)
@@ -26,6 +26,46 @@ const closedForNight = ref(false)
 const reviewBusy = ref(false)
 const planDayBusy = ref(false)
 const sayBarRef = ref<InstanceType<typeof SayBar> | null>(null)
+const waitingMuse = ref(false)
+let musePollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopMusePoll() {
+  if (musePollTimer) {
+    clearInterval(musePollTimer)
+    musePollTimer = null
+  }
+  waitingMuse.value = false
+}
+
+function startMusePoll() {
+  stopMusePoll()
+  waitingMuse.value = true
+  const baselinePropIds = new Set(todayProposals.value.map((p) => p.id))
+  const baselineReplyAt = orbit.value?.todayMuseReply?.updatedAt ?? 0
+  const baselineBriefAt = orbit.value?.museBrief?.updatedAt ?? 0
+  let ticks = 0
+  musePollTimer = setInterval(async () => {
+    ticks++
+    await loadAll(selectedDate.value, true)
+    const hasNewProp = todayProposals.value.some((p) => !baselinePropIds.has(p.id))
+    const hasNewReply = (orbit.value?.todayMuseReply?.updatedAt ?? 0) > baselineReplyAt
+    const hasNewBrief = (orbit.value?.museBrief?.updatedAt ?? 0) > baselineBriefAt
+    if (hasNewProp || hasNewReply || hasNewBrief || ticks >= 12) {
+      stopMusePoll()
+    }
+  }, 5000)
+}
+
+onUnmounted(() => stopMusePoll())
+
+async function dismissTodayReply() {
+  try {
+    await api.dismissMuseReply('today')
+    if (orbit.value) orbit.value = { ...orbit.value, todayMuseReply: null }
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  }
+}
 
 const SLOT_SHORT: Record<string, string> = {
   morning: '上午',
@@ -90,9 +130,13 @@ const guardrails = computed(() => ({
   bedtime: orbit.value?.guardrails?.bedtime ?? '00:00',
 }))
 
-const pendingProposals = computed(() => orbit.value?.pendingProposals ?? [])
+const todayProposals = computed(() =>
+  orbit.value?.todayProposals ?? (orbit.value?.pendingProposals ?? []).filter((p) => p.scope !== 'blueprint'),
+)
+const pendingProposals = todayProposals
+const todayMuseReply = computed(() => orbit.value?.todayMuseReply ?? null)
 const offlineGaps = computed(() => orbit.value?.offlineGaps ?? [])
-const confirmCount = computed(() => pendingProposals.value.length + offlineGaps.value.length)
+const confirmCount = computed(() => todayProposals.value.length + offlineGaps.value.length)
 
 const confirmSummaryText = computed(() => {
   const parts: string[] = []
@@ -107,6 +151,7 @@ const proposalIsForTomorrow = computed(() => {
   const tom = shiftDate(selectedDate.value, 1)
   return firstProp.ops.some((op) => op.date === tom)
 })
+
 const morningPreviewBlocks = computed(() => {
   if (actionableBlocks.value.length) return actionableBlocks.value
   const firstProp = pendingProposals.value[0]
@@ -122,24 +167,17 @@ const morningPreviewBlocks = computed(() => {
     }))
 })
 
-// Auto-select moment by local clock (morning / day / night)
 const autoMoment = computed<MomentMode>(() => {
   const now = new Date()
   const mins = now.getHours() * 60 + now.getMinutes()
-  // Night reconcile: from 22:30 (or 1h before reconcile anchor) until 04:00
   let nightStart = 22 * 60 + 30
   if (reconcileAnchor.value?.timeOfDay) {
     const [h, m] = reconcileAnchor.value.timeOfDay.split(':').map(Number)
     if (!Number.isNaN(h) && !Number.isNaN(m)) nightStart = Math.max(18 * 60, h * 60 + m - 60)
   }
   if (mins >= nightStart || mins < 4 * 60) return 'night'
-  // Whenever today has no confirmed blocks yet and a pending draft is ready, show the Morning Start card
-  if (totalCount.value === 0 && pendingProposals.value.length > 0) {
-    return 'morning'
-  }
-  if (mins < 10 * 60 + 30 && doneCount.value === 0 && orbit.value?.yesterdayReview) {
-    return 'morning'
-  }
+  if (totalCount.value === 0 && pendingProposals.value.length > 0) return 'morning'
+  if (mins < 10 * 60 + 30 && doneCount.value === 0 && orbit.value?.yesterdayReview) return 'morning'
   return 'day'
 })
 
@@ -152,21 +190,111 @@ const isPastBedtime = computed(() => {
 
 const dateShort = computed(() => formatDateLabel(selectedDate.value))
 
-// Mini 24h bar segments for the 1-line mirror row
-const miniBars = computed(() => {
+// Horological Ring Calculations (Apple Watch concentric rings)
+const driftRatio = computed(() => {
+  const lim = Math.max(1, guardrails.value.driftLimitMin)
+  return Math.min(1, guardrails.value.driftMin / lim)
+})
+const taskRatio = computed(() => {
+  if (totalCount.value <= 0) return 0
+  return Math.min(1, doneCount.value / totalCount.value)
+})
+const focusRatio = computed(() => {
+  const targetMs = 6 * 60 * 60 * 1000
+  return Math.min(1, (orbit.value?.activeMs ?? 0) / targetMs)
+})
+
+const RING_OUTER_C = 2 * Math.PI * 42
+const RING_MID_C = 2 * Math.PI * 31
+const RING_INNER_C = 2 * Math.PI * 20
+
+// Cron-style 04:00–04:00 physiological timeline bar
+const timelineSegments = computed(() => {
   const tl = timeline.value
   if (!tl || !tl.segments.length || !tl.dayStartAt || !tl.dayEndAt) return []
   const startAt = tl.dayStartAt
   const span = Math.max(1, tl.dayEndAt - startAt)
   return tl.segments
-    .filter((s) => s.kind === 'activity')
-    .slice(0, 60)
+    .filter((s) => s.kind === 'activity' || s.kind === 'life' || s.kind === 'offline')
+    .slice(0, 80)
     .map((s) => ({
       id: s.id,
       left: Math.max(0, ((s.startedAt - startAt) / span) * 100),
-      width: Math.max(0.6, ((s.endedAt - s.startedAt) / span) * 100),
-      color: categoryColor(s.category),
+      width: Math.max(0.8, ((s.endedAt - s.startedAt) / span) * 100),
+      color: s.kind === 'offline' ? '#f59e0b' : categoryColor(s.category),
     }))
+})
+
+const nowNeedle = computed(() => {
+  const tl = timeline.value
+  const nowMs = Date.now()
+  if (tl?.dayStartAt && tl?.dayEndAt && nowMs >= tl.dayStartAt && nowMs <= tl.dayEndAt) {
+    const pct = ((nowMs - tl.dayStartAt) / Math.max(1, tl.dayEndAt - tl.dayStartAt)) * 100
+    return { show: true, left: Math.min(98, Math.max(2, pct)), clock: formatClock(nowMs) }
+  }
+  return { show: false, left: 50, clock: formatClock(nowMs) }
+})
+
+// Live chronological feed for right inspector (latest first)
+const liveFeedItems = computed(() => {
+  const items: Array<{
+    id: string
+    kind: 'activity' | 'life' | 'offline'
+    startedAt: number
+    endedAt: number
+    durationMs: number
+    title: string
+    subtitle: string
+    color: string
+    isBreach: boolean
+  }> = []
+
+  for (const g of offlineGaps.value) {
+    items.push({
+      id: `gap-${g.id}`,
+      kind: 'offline',
+      startedAt: g.startedAt,
+      endedAt: g.endedAt,
+      durationMs: g.durationMs,
+      title: '离屏空白',
+      subtitle: g.sugLabel ? `${g.sugLabel}？` : '待确认归类',
+      color: 'var(--warn)',
+      isBreach: false,
+    })
+  }
+
+  for (const s of timeline.value?.segments ?? []) {
+    if (s.kind !== 'activity' && s.kind !== 'life') continue
+    const dur = Math.max(0, s.endedAt - s.startedAt)
+    if (dur < 60_000) continue
+    const isLeisure = s.category === 'leisure'
+    items.push({
+      id: s.id,
+      kind: s.kind,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      durationMs: dur,
+      title: s.app || s.title || '活动记录',
+      subtitle: s.title && s.title !== s.app ? s.title : (isLeisure ? '偏航' : '专注记录'),
+      color: categoryColor(s.category),
+      isBreach: isLeisure && guardrails.value.driftExceeded,
+    })
+  }
+
+  return items.sort((a, b) => b.startedAt - a.startedAt).slice(0, 7)
+})
+
+const mentorHeadline = computed(() => {
+  if (orbit.value?.museBrief?.content) return orbit.value.museBrief.content
+  if (orbit.value?.todayReview?.content) return orbit.value.todayReview.content
+  if (guardrails.value.driftExceeded) {
+    const over = guardrails.value.driftMin - guardrails.value.driftLimitMin
+    return `今日偏航已达 **${guardrails.value.driftMin}m**（超出 ${guardrails.value.driftLimitMin}m 红线 +${over}m）。${nowBlock.value ? `建议立刻回到「${nowBlock.value.title}」收口。` : '建议立刻收口，把注意力拉回主线。'}`
+  }
+  if (nowBlock.value) {
+    return `当前主线推进中：**${nowBlock.value.title}**。保持专注节律，23:30 统一对账。`
+  }
+  return '节奏平稳。随时在上方一句话补记线下事，或直接向导师发问。'
 })
 
 async function toggleBlock(b: DailyBlockView) {
@@ -266,349 +394,466 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
 </script>
 
 <template>
-  <div class="today-v7">
-    <!-- Single-line Status Bar (Date + Progress/Anchor + Live Drift Redline) -->
-    <div class="status-strip">
-      <div class="status-left">
-        <span class="date-label tabular">{{ dateShort }}</span>
-        <span class="sep">·</span>
-        <span v-if="totalCount > 0" class="progress-text tabular">已挪 {{ doneCount }}/{{ totalCount }} 格</span>
-        <button
-          v-else-if="nextEventAnchor?.passedToday && !nextEventAnchor.hasTodayScore"
-          type="button"
-          class="anchor-action-link"
-          @click="router.push('/goals')"
-        >
-          {{ nextEventAnchor.title }}已结束 · 记成绩 ›
-        </button>
-        <span v-else-if="nextEventAnchor && nextEventAnchor.daysUntil !== undefined" class="progress-text tabular">
-          距{{ nextEventAnchor.title }} {{ nextEventAnchor.daysUntil === 0 ? '今天' : `${nextEventAnchor.daysUntil} 天` }}
-        </span>
-        <span v-else class="progress-text muted">待排格</span>
-      </div>
-
-      <div class="status-right">
-        <span
-          class="redline-pill tabular"
-          :class="{ 'is-over': guardrails.driftExceeded }"
-          :title="`每日刷屏红线 ${guardrails.driftLimitMin} 分钟`"
-        >
-          刷屏 {{ guardrails.driftMin }}m/{{ guardrails.driftLimitMin }}m
-        </span>
-      </div>
-    </div>
-
-    <!-- Pinned Muse Commander Directive ("Muse 今日指令") -->
-    <section v-if="orbit?.museBrief?.content" class="app-card block-card muse-brief-card">
-      <div class="card-head-row" style="margin-bottom: 4px">
-        <span class="card-label" style="margin: 0; color: var(--accent)">
-          ✦ {{ (orbit.museBrief.author || 'Muse').toUpperCase() }} 今日主线
-        </span>
-      </div>
-      <div class="review-excerpt" style="font-size: 13.5px; line-height: 1.55">
-        <SafeMarkdown :content="orbit.museBrief.content" />
-      </div>
-    </section>
-
-    <div v-if="loading && !orbit" class="empty-state">正在加载…</div>
-
-    <!-- ==================== MOMENT 1: MORNING START ==================== -->
-    <template v-else-if="currentMoment === 'morning'">
-      <section v-if="orbit?.yesterdayReview" class="app-card block-card">
-        <div class="card-label">昨晚对账（{{ orbit.yesterdayReview.model || '助手' }}）</div>
-        <div class="review-excerpt">
-          <SafeMarkdown :content="orbit.yesterdayReview.content" />
+  <div class="today-workspace">
+    <!-- ==================== CENTER PRIMARY WORKSPACE ==================== -->
+    <main class="primary-pane">
+      <!-- Header: Date + Physiological Day + Date Step + Moment Switch -->
+      <header class="pane-header">
+        <div class="date-col">
+          <div class="date-title-row">
+            <h1>{{ dateShort }}</h1>
+            <div class="date-step">
+              <button type="button" class="step-btn" aria-label="前一天" @click="stepSelectedDate(-1)">‹</button>
+              <button type="button" class="step-btn" aria-label="后一天" @click="stepSelectedDate(1)">›</button>
+            </div>
+          </div>
+          <div class="date-sub tabular">
+            生理日 04:00–04:00
+            <template v-if="nextEventAnchor && nextEventAnchor.daysUntil !== undefined">
+              · 距{{ nextEventAnchor.title }} {{ nextEventAnchor.daysUntil === 0 ? '今天' : `${nextEventAnchor.daysUntil} 天` }}
+            </template>
+          </div>
         </div>
-      </section>
 
-      <section class="app-card block-card">
-        <div class="card-head-row">
-          <strong>
-            {{ pendingProposals.length ? (proposalIsForTomorrow ? '明天的草案（待确认）' : '今天的草案（待确认）') : `今天的 ${totalCount} 格` }}
-          </strong>
-          <span v-if="nextEventAnchor && nextEventAnchor.daysUntil !== undefined" class="muted tabular" style="font-size: 12px">
-            距{{ nextEventAnchor.title }} {{ nextEventAnchor.daysUntil }} 天
+        <div class="header-tools">
+          <span class="mobile-status-chip">
+            <span class="live-dot" :class="{ paused: Boolean(status?.pausedUntil && status.pausedUntil > Date.now()) || unreachable }"></span>
+            {{ unreachable ? '离线' : status?.pausedUntil && status.pausedUntil > Date.now() ? '已暂停' : '采集中' }}
           </span>
-        </div>
-
-        <p v-if="pendingProposals.length" class="proposal-note">{{ pendingProposals[0].summary }}</p>
-
-        <div v-if="morningPreviewBlocks.length" class="compact-list">
-          <div v-for="b in morningPreviewBlocks" :key="b.id" class="compact-row">
-            <span class="slot-tag">{{ SLOT_SHORT[b.slot] || b.slot }}</span>
-            <span class="compact-title">{{ b.title }}</span>
-            <span v-if="b.targetMin > 0" class="muted tabular">{{ b.targetMin }}m</span>
+          <div class="moment-switch" role="tablist" aria-label="时段视图">
+            <button type="button" :class="{ active: currentMoment === 'morning' }" @click="manualMoment = 'morning'">晨起</button>
+            <button type="button" :class="{ active: currentMoment === 'day' }" @click="manualMoment = 'day'">专注</button>
+            <button type="button" :class="{ active: currentMoment === 'night' }" @click="manualMoment = 'night'">对账</button>
           </div>
         </div>
-        <p v-else-if="!pendingProposals.length" class="muted" style="margin: 0; font-size: 13px">
-          今天还没有排推进格，点下方按钮直接从阶段计划生成。
-        </p>
+      </header>
 
-        <div class="morning-actions">
-          <button type="button" class="btn btn-primary" @click="startToday">
-            {{ pendingProposals.length ? (proposalIsForTomorrow ? '确认明天安排' : '确认并开始今天') : '开始今天' }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-soft"
-            @click="sayBarRef?.focusWith('调整一下今天的安排：', 'change')"
-          >
-            调一下
-          </button>
+      <!-- Inline Things 3 Quick Capture Bar -->
+      <SayBar
+        ref="sayBarRef"
+        :date="selectedDate"
+        scope="today"
+        inline
+        @committed="loadAll(selectedDate, true)"
+        @muse-sent="startMusePoll"
+      />
+
+      <!-- Muse 60s Zero-Traffic Auto-Poll Banner -->
+      <div v-if="waitingMuse" class="muse-wait-banner">
+        <span class="wait-dot"></span>
+        <span>已交给 Muse，正在等待响应（约 30 秒，每 5 秒自动刷新）…</span>
+        <button type="button" class="text-action" @click="stopMusePoll">停止等待</button>
+      </div>
+
+      <!-- In-Place Today Muse Reply / Follow-up Card -->
+      <section v-if="todayMuseReply?.content" class="app-card muse-reply-card">
+        <div class="section-head">
+          <strong style="font-size: 13.5px; color: var(--accent-text)">
+            {{ todayMuseReply.author || 'Muse' }} 回信
+          </strong>
+          <div style="display: flex; gap: 10px">
+            <button type="button" class="text-action" @click="sayBarRef?.focusWith('', 'muse')">回复</button>
+            <button type="button" class="text-action" @click="dismissTodayReply">知道了</button>
+          </div>
+        </div>
+        <div class="review-body" style="font-size: 13.5px; line-height: 1.6">
+          <SafeMarkdown :content="todayMuseReply.content" />
         </div>
       </section>
-    </template>
 
-    <!-- ==================== MOMENT 3: NIGHT RECONCILE ==================== -->
-    <template v-else-if="currentMoment === 'night'">
-      <section v-if="closedForNight" class="app-card sleep-card">
-        <strong>今天已收工</strong>
-        <p class="muted">明天 {{ wakeAnchor?.timeOfDay || '08:00' }} 见。</p>
-        <p v-if="isPastBedtime" class="text-danger" style="font-size: 12.5px; margin: 4px 0 0">
-          已过 {{ guardrails.bedtime }}，放下手机早点睡。
-        </p>
-        <button type="button" class="btn btn-ghost btn-sm" @click="closedForNight = false">再看一下</button>
+      <!-- Signature Horological Strip (Apple Watch Concentric Rings + Cron 04:00–04:00 Bar) -->
+      <section class="app-card horo-card" aria-label="今日表盘节律">
+        <div class="horo-rings">
+          <svg class="dial-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <!-- Outer Coral Ring: Drift Guardrail -->
+            <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(229,72,77,0.16)" stroke-width="7.5" />
+            <circle
+              cx="50"
+              cy="50"
+              r="42"
+              fill="none"
+              stroke="var(--danger)"
+              stroke-width="7.5"
+              stroke-linecap="round"
+              :stroke-dasharray="`${Math.max(4, driftRatio * RING_OUTER_C)} ${RING_OUTER_C}`"
+              transform="rotate(-90 50 50)"
+            />
+            <!-- Middle Emerald Ring: Daily Blocks Progress -->
+            <circle cx="50" cy="50" r="31" fill="none" stroke="rgba(16,185,129,0.16)" stroke-width="7.5" />
+            <circle
+              cx="50"
+              cy="50"
+              r="31"
+              fill="none"
+              stroke="var(--ok)"
+              stroke-width="7.5"
+              stroke-linecap="round"
+              :stroke-dasharray="`${Math.max(4, taskRatio * RING_MID_C)} ${RING_MID_C}`"
+              transform="rotate(-90 50 50)"
+            />
+            <!-- Inner Sapphire Ring: Active Focus Time -->
+            <circle cx="50" cy="50" r="20" fill="none" stroke="rgba(59,130,246,0.18)" stroke-width="7.5" />
+            <circle
+              cx="50"
+              cy="50"
+              r="20"
+              fill="none"
+              stroke="var(--accent)"
+              stroke-width="7.5"
+              stroke-linecap="round"
+              :stroke-dasharray="`${Math.max(4, focusRatio * RING_INNER_C)} ${RING_INNER_C}`"
+              transform="rotate(-90 50 50)"
+            />
+          </svg>
+
+          <div class="dial-metrics tabular">
+            <div class="m-row">
+              <span class="m-k">专注</span>
+              <span class="m-v">{{ formatDurationShort(orbit?.activeMs ?? 0) }}</span>
+            </div>
+            <div class="m-row">
+              <span class="m-k">推进</span>
+              <span class="m-v">{{ doneCount }}/{{ totalCount }} 格</span>
+            </div>
+            <div class="m-row">
+              <span class="m-k">偏航</span>
+              <span class="m-v" :class="{ 'text-danger': guardrails.driftExceeded }">
+                {{ guardrails.driftMin }}/{{ guardrails.driftLimitMin }}m
+              </span>
+            </div>
+            <div class="m-row">
+              <span class="m-k">起床</span>
+              <span class="m-v" :class="{ 'text-danger': guardrails.wakeExceeded }">
+                {{ orbit?.wakeClock || '--:--' }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="horo-timeline" title="查看完整时间流与回看" @click="router.push('/review')">
+          <div v-if="nowNeedle.show" class="now-pill tabular" :style="{ left: `${nowNeedle.left}%` }">
+            {{ nowNeedle.clock }}
+          </div>
+          <div class="cron-track">
+            <span
+              v-for="seg in timelineSegments"
+              :key="seg.id"
+              class="cron-seg"
+              :style="{ left: `${seg.left}%`, width: `${seg.width}%`, background: seg.color }"
+            ></span>
+            <span v-if="nowNeedle.show" class="cron-needle" :style="{ left: `${nowNeedle.left}%` }"></span>
+          </div>
+          <div class="cron-ticks tabular">
+            <span>04</span><span>08</span><span>12</span><span>16</span><span>20</span><span>00</span><span>04</span>
+          </div>
+        </button>
       </section>
 
-      <template v-else>
-        <!-- 1. Progress & Triage Unfinished Blocks -->
-        <section class="app-card block-card">
-          <div class="card-head-row">
-            <strong>推进 · {{ doneCount }} / {{ totalCount }} 格完成</strong>
-            <span class="muted tabular" style="font-size: 12px">{{ reconcileAnchor?.timeOfDay || '23:30' }} 对账</span>
-          </div>
+      <!-- Mobile-only 1-line Mentor Alert Strip -->
+      <button
+        type="button"
+        class="mobile-mentor-strip"
+        :class="{ 'is-alert': guardrails.driftExceeded }"
+        @click="drawerOpen = true"
+      >
+        <span class="strip-dot" :class="{ 'is-alert': guardrails.driftExceeded }"></span>
+        <span class="strip-text">
+          <strong>导师：</strong>{{ guardrails.driftExceeded ? `偏航 ${guardrails.driftMin}m 已超红线` : (nowBlock ? `当前焦点：${nowBlock.title}` : '今日节奏平稳') }}
+        </span>
+        <span class="chevron">›</span>
+      </button>
 
-          <div v-if="todoBlocks.length" class="triage-list">
-            <div v-for="b in todoBlocks" :key="b.id" class="triage-row">
-              <span class="triage-title">{{ b.title }}</span>
-              <div class="triage-btns">
-                <button type="button" class="mini-btn" @click="carryToTomorrow(b)">顺延明天</button>
-                <button type="button" class="mini-btn" @click="reportBlockOff(b)">报备</button>
-                <button type="button" class="mini-btn is-muted" @click="removeBlock(b)">删掉</button>
+      <div v-if="loading && !orbit" class="empty-state">正在同步生理日账本…</div>
+
+      <!-- ==================== MOMENT 1: MORNING START ==================== -->
+      <template v-else-if="currentMoment === 'morning'">
+        <section v-if="orbit?.yesterdayReview" class="app-card section-card">
+          <div class="section-head">
+            <h2>昨晚对账</h2>
+            <span class="muted">{{ orbit.yesterdayReview.model || '导师' }}</span>
+          </div>
+          <div class="review-body">
+            <SafeMarkdown :content="orbit.yesterdayReview.content" />
+          </div>
+        </section>
+
+        <section class="app-card section-card">
+          <div class="section-head">
+            <h2>{{ pendingProposals.length ? (proposalIsForTomorrow ? '明日草案（待确认）' : '今日草案（待确认）') : `今日推进格（${totalCount}）` }}</h2>
+          </div>
+          <p v-if="pendingProposals.length" class="muted" style="margin: 0 0 12px; font-size: 13.5px">
+            {{ pendingProposals[0].summary }}
+          </p>
+          <div v-if="morningPreviewBlocks.length" class="task-list">
+            <div v-for="b in morningPreviewBlocks" :key="b.id" class="task-row">
+              <span class="slot-badge">{{ SLOT_SHORT[b.slot] || b.slot }}</span>
+              <div class="task-main">
+                <div class="task-title">{{ b.title }}</div>
+                <div v-if="b.targetMin > 0" class="task-meta tabular">目标 {{ b.targetMin }}m</div>
               </div>
             </div>
           </div>
-          <p v-else class="muted" style="margin: 0; font-size: 13px">
-            {{ totalCount > 0 ? '今天的推进格已全部清完。' : '今天没有待处理推进格。' }}
+          <p v-else class="muted" style="margin: 0 0 12px; font-size: 13.5px">
+            今天尚未排推进格，可一键从阶段计划生成。
           </p>
-        </section>
-
-        <!-- 2. Truth (Real Screen + Drift + Wake) -->
-        <section class="app-card block-card">
-          <div class="card-label">真相</div>
-          <div class="truth-grid">
-            <div class="truth-item">
-              <span class="muted">全设备屏幕</span>
-              <strong class="tabular">{{ formatDurationShort(orbit?.activeMs ?? 0) }}</strong>
-            </div>
-            <div class="truth-item">
-              <span class="muted">刷屏红线</span>
-              <strong class="tabular" :class="{ 'text-danger': guardrails.driftExceeded }">
-                {{ guardrails.driftMin }}m / {{ guardrails.driftLimitMin }}m
-              </strong>
-            </div>
-            <div class="truth-item">
-              <span class="muted">今日起床</span>
-              <strong class="tabular">
-                {{ orbit?.wakeClock || '--:--' }}
-                <span class="muted" style="font-weight: 400; font-size: 12px; white-space: nowrap">（目标 {{ wakeAnchor?.timeOfDay || '08:00' }}）</span>
-              </strong>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3. Missing Offline Gaps -->
-        <section v-if="offlineGaps.length" class="app-card block-card">
-          <div class="card-label">漏记（{{ offlineGaps.length }} 段离屏）</div>
-          <div v-for="g in offlineGaps.slice(0, 3)" :key="g.id" class="night-gap">
-            <span class="tabular" style="font-size: 12.5px">
-              {{ formatClock(g.startedAt) }}–{{ formatClock(g.endedAt) }} · {{ formatDurationShort(g.durationMs) }}
-            </span>
-            <div class="triage-btns">
-              <button type="button" class="mini-btn" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'study', '纸质自习')">纸质自习</button>
-              <button type="button" class="mini-btn" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'meal', '吃饭')">吃饭</button>
-              <button type="button" class="mini-btn" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'sleep', '午休')">午休</button>
-              <button type="button" class="mini-btn is-muted" @click="drawerOpen = true">更多</button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 4. Mentor Reconcile -->
-        <section class="app-card block-card">
-          <div class="card-head-row">
-            <strong>导师对账</strong>
-            <button type="button" class="text-link" :disabled="reviewBusy" @click="generateTonightReview">
-              {{ reviewBusy ? '生成中…' : orbit?.todayReview ? '重新生成' : '生成今晚对账' }}
+          <div class="action-row">
+            <button type="button" class="btn btn-primary" @click="startToday">
+              {{ pendingProposals.length ? '确认并开始今天' : '开始今天' }}
+            </button>
+            <button type="button" class="btn btn-soft" @click="sayBarRef?.focusWith('调整一下今天的安排：', 'change')">
+              调一下
             </button>
           </div>
-          <div v-if="orbit?.todayReview" class="review-excerpt">
-            <SafeMarkdown :content="orbit.todayReview.content" />
-          </div>
-          <p v-else class="muted" style="margin: 0; font-size: 13px">
-            等待 Muse 在 {{ reconcileAnchor?.timeOfDay || '23:30' }} 写回今晚对账，或点右上角立刻生成一版。
-          </p>
+        </section>
+      </template>
+
+      <!-- ==================== MOMENT 3: NIGHT RECONCILE ==================== -->
+      <template v-else-if="currentMoment === 'night'">
+        <section v-if="closedForNight" class="app-card section-card center-card">
+          <h2>今天已收工</h2>
+          <p class="muted">明天 {{ wakeAnchor?.timeOfDay || '08:00' }} 见。</p>
+          <p v-if="isPastBedtime" class="text-danger" style="font-size: 13px">已过 {{ guardrails.bedtime }}，放下屏幕早点睡。</p>
+          <button type="button" class="btn btn-ghost btn-sm" @click="closedForNight = false">再看一眼</button>
         </section>
 
-        <button type="button" class="btn btn-primary finish-btn" @click="closedForNight = true">
-          收工
+        <template v-else>
+          <section class="app-card section-card">
+            <div class="section-head">
+              <h2>未完成推进格收口</h2>
+              <span class="muted tabular">{{ doneCount }} / {{ totalCount }} 已落袋</span>
+            </div>
+            <div v-if="todoBlocks.length" class="triage-list">
+              <div v-for="b in todoBlocks" :key="b.id" class="triage-row">
+                <span class="triage-name">{{ b.title }}</span>
+                <div class="triage-actions">
+                  <button type="button" class="btn btn-soft btn-sm" @click="carryToTomorrow(b)">顺延明天</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="reportBlockOff(b)">报备</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="removeBlock(b)">移除</button>
+                </div>
+              </div>
+            </div>
+            <p v-else class="muted" style="margin: 0; font-size: 13.5px">今日推进格已全部清空。</p>
+          </section>
+
+          <section v-if="offlineGaps.length" class="app-card section-card">
+            <div class="section-head">
+              <h2>漏记离屏（{{ offlineGaps.length }} 段）</h2>
+            </div>
+            <div v-for="g in offlineGaps.slice(0, 3)" :key="g.id" class="triage-row">
+              <span class="tabular" style="font-size: 13px">
+                {{ formatClock(g.startedAt) }}–{{ formatClock(g.endedAt) }} · {{ formatDurationShort(g.durationMs) }}
+              </span>
+              <div class="triage-actions">
+                <button type="button" class="btn btn-soft btn-sm" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'study', '纸质自习')">自习</button>
+                <button type="button" class="btn btn-soft btn-sm" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'meal', '吃饭')">吃饭</button>
+                <button type="button" class="btn btn-soft btn-sm" @click="quickFillGap(g.id, g.startedAt, g.endedAt, 'sleep', '午休')">午休</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="action-row">
+            <button type="button" class="btn btn-primary" @click="closedForNight = true">确认收工</button>
+            <button type="button" class="btn btn-soft" :disabled="reviewBusy" @click="generateTonightReview">
+              {{ reviewBusy ? '生成中…' : '生成今晚对账' }}
+            </button>
+          </div>
+        </template>
+      </template>
+
+      <!-- ==================== MOMENT 2: DAY FOCUS (DEFAULT) ==================== -->
+      <template v-else>
+        <section class="tasks-block">
+          <div class="section-head">
+            <h2>今日任务</h2>
+            <span class="muted tabular">{{ totalCount > 0 ? `已完成 ${doneCount}/${totalCount}` : '待排格' }}</span>
+          </div>
+
+          <!-- Empty / All-done / Reported-off Calm State -->
+          <div v-if="!nowBlock && !doneBlocks.length" class="app-card section-card">
+            <template v-if="reportedBlocks.length">
+              <strong>今天是报备变动日</strong>
+              <p class="muted" style="margin: 6px 0 0">{{ reportedBlocks[0].title }}</p>
+            </template>
+            <template v-else>
+              <strong>今天还没有排推进格</strong>
+              <p class="muted" style="margin: 6px 0 14px; font-size: 13.5px">从当前阶段计划切出今天的 3–4 个推进格，聚焦当下。</p>
+              <div class="action-row">
+                <button type="button" class="btn btn-primary btn-sm" :disabled="planDayBusy" @click="triggerPlanDay">
+                  {{ planDayBusy ? '生成中…' : '帮我排今天' }}
+                </button>
+                <button type="button" class="btn btn-soft btn-sm" @click="router.push('/goals')">去定目标</button>
+              </div>
+            </template>
+          </div>
+
+          <!-- Things 3 Precision Checklist -->
+          <div v-else class="task-list">
+            <!-- Focused Active Row -->
+            <div v-if="nowBlock" class="task-row is-focus">
+              <button
+                type="button"
+                class="chk-btn is-focus-ring"
+                aria-label="标记完成"
+                @click="toggleBlock(nowBlock)"
+              ></button>
+              <div class="task-main">
+                <div class="task-title">{{ nowBlock.title }}</div>
+                <div class="task-meta tabular">
+                  {{ SLOT_SHORT[nowBlock.slot] || nowBlock.slot }}
+                  <template v-if="nowBlock.note"> · {{ nowBlock.note }}</template>
+                  <template v-if="nowBlock.targetMin > 0">
+                    · {{ nowBlock.actualMin > 0 ? `${nowBlock.actualMin} / ` : '' }}{{ nowBlock.targetMin }}m
+                  </template>
+                </div>
+                <div v-if="nowBlock.targetMin > 0" class="focus-progress">
+                  <div
+                    class="focus-progress-fill"
+                    :style="{ width: Math.min(100, Math.round(((nowBlock.actualMin || 0) / nowBlock.targetMin) * 100)) + '%' }"
+                  ></div>
+                </div>
+              </div>
+              <div class="task-row-actions">
+                <button type="button" class="btn btn-ghost btn-sm" @click="sayBarRef?.focusWith(`挪一下「${nowBlock.title}」：`, 'change')">
+                  变动
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" @click="toggleBlock(nowBlock)">完成</button>
+              </div>
+            </div>
+
+            <!-- Remaining Todo Rows -->
+            <div v-for="b in restTodoBlocks" :key="b.id" class="task-row">
+              <button
+                type="button"
+                class="chk-btn"
+                :class="{ 'is-sq': b.slot === 'habit' }"
+                aria-label="标记完成"
+                @click="toggleBlock(b)"
+              ></button>
+              <div class="task-main">
+                <div class="task-title">
+                  {{ b.title }}
+                  <span v-if="b.slot === 'habit'" class="pill-tag">小格</span>
+                </div>
+                <div class="task-meta tabular">
+                  {{ SLOT_SHORT[b.slot] || b.slot }}
+                  <template v-if="b.targetMin > 0"> · 目标 {{ b.targetMin }}m</template>
+                </div>
+              </div>
+            </div>
+
+            <!-- Completed Rows -->
+            <div v-for="b in doneBlocks" :key="b.id" class="task-row is-done">
+              <button
+                type="button"
+                class="chk-btn is-checked"
+                aria-label="取消完成"
+                @click="toggleBlock(b)"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" aria-hidden="true">
+                  <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div class="task-main">
+                <div class="task-title">{{ b.title }}</div>
+                <div class="task-meta tabular">
+                  {{ SLOT_SHORT[b.slot] || b.slot }}
+                  <template v-if="b.actualMin > 0 || b.targetMin > 0"> · {{ b.actualMin || b.targetMin }}m</template>
+                  · 已落袋
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Unscheduled Todo Pool -->
+        <section v-if="unscheduledTodos.length" class="tasks-block">
+          <div class="section-head">
+            <h2>待办池</h2>
+            <span class="muted">{{ unscheduledTodos.length }} 项等待安排</span>
+          </div>
+          <div class="task-list">
+            <div v-for="t in unscheduledTodos" :key="t.id" class="task-row">
+              <button type="button" class="chk-btn is-sq" aria-label="完成待办" @click="toggleBlock(t)"></button>
+              <div class="task-main">
+                <div class="task-title">{{ t.title }}</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Pending Confirm Banner (proposals / offline gaps) -->
+        <button v-if="confirmCount > 0" type="button" class="app-card confirm-banner" @click="drawerOpen = true">
+          <span class="confirm-left">
+            <span class="warn-dot"></span>
+            <strong>待你确认</strong>
+            <span class="muted">{{ confirmSummaryText }}</span>
+          </span>
+          <span class="chevron">›</span>
         </button>
       </template>
-    </template>
+    </main>
 
-    <!-- ==================== MOMENT 2: DAY FOCUS (DEFAULT) ==================== -->
-    <template v-else>
-      <!-- Elevated "Now" Card (Only the single next unfinished block) -->
-      <section v-if="nowBlock" class="app-card now-card">
-        <div class="now-top">
-          <span class="slot-tag">{{ SLOT_SHORT[nowBlock.slot] || nowBlock.slot }}</span>
-          <span v-if="nowBlock.targetMin > 0" class="muted tabular" style="font-size: 12.5px">
-            <template v-if="nowBlock.actualMin > 0">已投入 {{ nowBlock.actualMin }}m / </template>{{ nowBlock.targetMin }}m
-          </span>
-        </div>
-
-        <h1 class="now-title">{{ nowBlock.title }}</h1>
-        <p v-if="nowBlock.note" class="now-note muted">{{ nowBlock.note }}</p>
-
-        <div v-if="nowBlock.targetMin > 0" class="now-bar">
-          <div
-            class="now-bar-fill"
-            :style="{ width: Math.min(100, Math.round((nowBlock.actualMin / nowBlock.targetMin) * 100)) + '%' }"
-          ></div>
-        </div>
-
-        <div class="now-actions">
-          <button type="button" class="btn btn-primary btn-sm" @click="toggleBlock(nowBlock)">
-            完成
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            @click="sayBarRef?.focusWith(`挪一下「${nowBlock.title}」：`, 'change')"
-          >
-            有变动
-          </button>
-        </div>
-      </section>
-
-      <!-- Reported-off or All-done or Empty Calm Card -->
-      <section v-else class="app-card calm-card">
-        <template v-if="reportedBlocks.length">
-          <strong>今天是报备变动日</strong>
-          <p class="muted">{{ reportedBlocks[0].title }}{{ reportedBlocks[0].note ? ` · ${reportedBlocks[0].note}` : '' }}</p>
-        </template>
-        <template v-else-if="totalCount > 0">
-          <strong>今天 {{ totalCount }} 格已全部完成</strong>
-          <p class="muted">剩下的时间放心休息，23:30 见。</p>
-        </template>
-        <template v-else>
-          <strong>今天还没有排推进格</strong>
-          <p class="muted">从当前阶段计划切出今天的 3–4 个弹性推进格，确认后再开始。</p>
-          <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap">
-            <button type="button" class="btn btn-primary btn-sm" :disabled="planDayBusy" @click="triggerPlanDay">
-              {{ planDayBusy ? '生成中…' : '帮我排今天' }}
+    <!-- ==================== RIGHT INSPECTOR PANE (Desktop & Pad) ==================== -->
+    <aside class="inspector-pane" aria-label="导师即时对账与实时时间流">
+      <section class="ins-section">
+        <div class="ins-head">
+          <h2>导师即时对账</h2>
+          <div class="ins-head-right">
+            <button
+              type="button"
+              class="text-action"
+              :disabled="reviewBusy"
+              @click="generateTonightReview"
+            >
+              {{ reviewBusy ? '生成中…' : '刷新对账' }}
             </button>
-            <button type="button" class="btn btn-soft btn-sm" @click="router.push('/goals')">
-              去定一个目标
-            </button>
-            <button type="button" class="btn btn-soft btn-sm" @click="sayBarRef?.focusWith('', 'change')">
-              自己说一句
-            </button>
+            <span class="status-dot" :class="{ 'is-alert': guardrails.driftExceeded }"></span>
           </div>
-        </template>
-      </section>
-
-      <!-- Compact Remaining / Done Blocks List -->
-      <section v-if="restTodoBlocks.length || doneBlocks.length" class="block-list">
-        <button
-          v-for="b in restTodoBlocks"
-          :key="b.id"
-          type="button"
-          class="list-row"
-          @click="toggleBlock(b)"
-        >
-          <span class="chk-box" aria-hidden="true"></span>
-          <span class="slot-mini">{{ SLOT_SHORT[b.slot] || b.slot }}</span>
-          <span class="row-title">{{ b.title }}</span>
-          <span v-if="b.targetMin > 0" class="muted tabular row-min">{{ b.targetMin }}m</span>
-        </button>
-
-        <button
-          v-for="b in doneBlocks"
-          :key="b.id"
-          type="button"
-          class="list-row is-done"
-          @click="toggleBlock(b)"
-        >
-          <span class="chk-box is-checked" aria-hidden="true">✓</span>
-          <span class="slot-mini">{{ SLOT_SHORT[b.slot] || b.slot }}</span>
-          <span class="row-title">{{ b.title }}</span>
-          <span v-if="b.targetMin > 0" class="muted tabular row-min">
-            {{ b.actualMin > 0 ? `${b.actualMin}/${b.targetMin}m` : `${b.targetMin}m` }}
-          </span>
-        </button>
-      </section>
-
-      <!-- Unscheduled Todo Pool (waiting for Muse to slot into free time, or tap to finish) -->
-      <section v-if="unscheduledTodos.length" class="app-card todo-pool">
-        <div class="card-head-row">
-          <strong style="font-size: 13px">待办池（{{ unscheduledTodos.length }}）</strong>
-          <span class="muted" style="font-size: 11.5px">Muse 会自动安排进空闲时间</span>
         </div>
-        <div class="block-list">
-          <button
-            v-for="t in unscheduledTodos"
-            :key="t.id"
-            type="button"
-            class="todo-row"
-            @click="toggleBlock(t)"
+        <div class="mentor-card">
+          <SafeMarkdown :content="mentorHeadline" />
+        </div>
+      </section>
+
+      <section class="ins-section">
+        <div class="ins-head">
+          <h2>实时时间流</h2>
+          <button type="button" class="text-action" @click="router.push('/review')">全部 ›</button>
+        </div>
+
+        <div v-if="!liveFeedItems.length" class="muted" style="font-size: 13px; padding: 12px 0">
+          今日暂无时间流记录。
+        </div>
+
+        <div v-else class="feed-list">
+          <div
+            v-for="item in liveFeedItems"
+            :key="item.id"
+            class="feed-row"
+            :class="{ 'is-breach': item.isBreach }"
           >
-            <span class="chk-box" aria-hidden="true"></span>
-            <span class="row-title">{{ t.title }}</span>
-          </button>
+            <span class="feed-dot" :style="{ background: item.color }"></span>
+            <div class="feed-body">
+              <div class="feed-time tabular">{{ formatClock(item.startedAt) }}</div>
+              <div class="feed-desc">{{ item.title }} · {{ item.subtitle }}</div>
+            </div>
+            <div class="feed-right">
+              <div class="feed-dur tabular">{{ formatDurationShort(item.durationMs) }}</div>
+              <button
+                v-if="item.kind === 'offline'"
+                type="button"
+                class="confirm-chip"
+                @click="drawerOpen = true"
+              >
+                确认
+              </button>
+            </div>
+          </div>
         </div>
       </section>
+    </aside>
 
-      <!-- Unified "待你确认" Inbox Row (only shown when proposals or offline gaps exist) -->
-      <button
-        v-if="confirmCount > 0"
-        type="button"
-        class="app-card inbox-row"
-        @click="drawerOpen = true"
-      >
-        <span class="inbox-left">
-          <span class="inbox-dot" aria-hidden="true"></span>
-          <strong>待你确认</strong>
-          <span class="muted inbox-hint">{{ confirmSummaryText }}</span>
-        </span>
-        <span class="chevron" aria-hidden="true">›</span>
-      </button>
-
-      <!-- 1-Line Mirror Row -> Navigates to /review -->
-      <button type="button" class="app-card mirror-row" @click="router.push('/review')">
-        <div class="mirror-top">
-          <span class="muted">今日概况</span>
-          <strong class="tabular">{{ formatDurationShort(orbit?.activeMs ?? 0) }}</strong>
-          <span
-            v-if="orbit?.wakeClock"
-            class="tabular"
-            :class="guardrails.wakeExceeded ? 'text-danger' : 'muted'"
-          >
-            起床 {{ orbit.wakeClock }}<template v-if="guardrails.wakeExceeded && guardrails.wakeLateMin">（晚 {{ guardrails.wakeLateMin }}m）</template>
-          </span>
-          <span class="chevron" style="margin-left: auto" aria-hidden="true">›</span>
-        </div>
-        <div class="mini-bar-track" aria-hidden="true">
-          <span
-            v-for="seg in miniBars"
-            :key="seg.id"
-            class="mini-bar-seg"
-            :style="{ left: seg.left + '%', width: seg.width + '%', background: seg.color }"
-          ></span>
-        </div>
-      </button>
-    </template>
-
-    <!-- Confirmation Drawer (Proposals + Offline Gaps) -->
+    <!-- Confirm Drawer (Proposals + Offline Gaps) -->
     <ConfirmDrawer
       :open="drawerOpen"
       :proposals="pendingProposals"
@@ -616,331 +861,481 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
       :anchors="orbit?.anchors ?? []"
       @close="drawerOpen = false"
       @updated="loadAll(selectedDate, true)"
-      @adjust="(seed) => sayBarRef?.focusWith(seed, 'change')"
-    />
-
-    <!-- Single Global Input Bar -->
-    <SayBar
-      ref="sayBarRef"
-      :date="selectedDate"
-      @committed="loadAll(selectedDate, true)"
+      @adjust="(seed) => { drawerOpen = false; sayBarRef?.focusWith(seed, 'change') }"
     />
   </div>
 </template>
 
 <style scoped>
-.today-v7 {
+.today-workspace {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width);
+}
+
+/* Center Primary Pane */
+.primary-pane {
+  padding: 32px clamp(20px, 3.2vw, 44px) 64px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-bottom: 84px;
+  gap: 22px;
+  min-width: 0;
 }
 
-.status-strip {
+.pane-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 2px 2px 4px;
+  gap: 16px;
 }
 
-.status-left {
+.date-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 10px;
 }
 
-.date-label {
+.date-col h1 {
+  margin: 0;
+  font-size: clamp(24px, 2.5vw, 30px);
   font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.date-step {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.step-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.step-btn:hover {
+  background: var(--surface-hover);
   color: var(--ink);
 }
 
-.sep {
-  color: var(--ink-faint);
+.date-sub {
+  margin-top: 5px;
+  font-size: 13.5px;
+  color: var(--ink-muted);
 }
 
-.progress-text {
-  color: var(--ink-secondary);
-  font-weight: 500;
-}
-
-.anchor-action-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent-text);
-}
-
-.status-right {
+.header-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
-.redline-pill {
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 9px;
+.mobile-status-chip {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
   border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
-.redline-pill.is-over {
-  background: var(--danger-soft);
-  color: var(--danger-text);
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.live-dot.paused {
+  background: var(--warn);
 }
 
 .moment-switch {
   display: inline-flex;
-  padding: 2px;
-  border-radius: var(--radius-pill);
+  padding: 3px;
+  border-radius: 10px;
   background: var(--surface-subtle);
+  border: 1px solid var(--border);
 }
 
 .moment-switch button {
+  padding: 5px 11px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 600;
   color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .moment-switch button.active {
-  background: var(--surface);
+  background: var(--surface-elevated);
   color: var(--ink);
+  font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.now-card {
-  padding: 18px 18px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.now-top {
+.muse-wait-banner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-}
-
-.slot-tag {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.now-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-}
-
-.now-note {
-  margin: 0;
-  font-size: 12.5px;
-}
-
-.now-bar {
-  height: 5px;
-  border-radius: 99px;
-  background: var(--surface-subtle);
-  overflow: hidden;
-}
-
-.now-bar-fill {
-  height: 100%;
-  background: var(--accent);
-  border-radius: 99px;
-  transition: width 260ms var(--ease-spring);
-}
-
-.now-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.calm-card {
-  padding: 20px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.calm-card strong {
-  font-size: 15.5px;
-}
-
-.calm-card p {
-  margin: 0;
-  font-size: 13px;
-}
-
-.block-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.list-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
+  gap: 9px;
   padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.muse-wait-banner span:nth-child(2) {
+  flex: 1;
+}
+
+.wait-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.muse-reply-card {
+  padding: 14px 16px;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.focus-progress {
+  margin-top: 8px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track-bg);
+  overflow: hidden;
+  max-width: 240px;
+}
+
+.focus-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* Signature Horological Strip */
+.horo-card {
+  padding: 22px 24px;
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  align-items: center;
+  gap: 26px;
+}
+
+.horo-rings {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-right: 20px;
+  border-right: 1px solid var(--border);
+}
+
+.dial-svg {
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+}
+
+.dial-metrics {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.m-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13.5px;
+}
+
+.m-k {
+  color: var(--ink-muted);
+}
+
+.m-v {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.horo-timeline {
+  border: 0;
+  background: transparent;
+  padding: 22px 0 0;
+  margin: 0;
+  position: relative;
+  text-align: left;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.now-pill {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  line-height: 1.45;
+}
+
+.cron-track {
+  position: relative;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--track-bg);
+}
+
+.cron-seg {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 5px;
+}
+
+.cron-needle {
+  position: absolute;
+  top: -5px;
+  bottom: -7px;
+  width: 2px;
+  background: var(--danger);
+}
+
+.cron-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+/* Mobile Mentor Strip (hidden on desktop/pad) */
+.mobile-mentor-strip {
+  display: none;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--surface);
   text-align: left;
-  transition: background-color 150ms ease, opacity 150ms ease;
+  font-size: 13px;
+  color: var(--ink-secondary);
 }
 
-.list-row:hover {
-  background: var(--surface-subtle);
+.mobile-mentor-strip.is-alert {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
 }
 
-.list-row.is-done {
-  opacity: 0.56;
-}
-
-.list-row.is-done .row-title {
-  text-decoration: line-through;
-}
-
-.chk-box {
-  width: 17px;
-  height: 17px;
-  border-radius: 5px;
-  border: 1.5px solid var(--border-strong);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.chk-box.is-checked {
+.strip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   background: var(--ok);
-  border-color: var(--ok);
-  color: #ffffff;
-}
-
-.slot-mini {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-muted);
   flex-shrink: 0;
 }
 
-.row-title {
+.strip-dot.is-alert {
+  background: var(--danger);
+}
+
+.strip-text {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
-  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.row-min {
-  font-size: 12px;
+/* Tasks Section (Things 3 Style) */
+.tasks-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.section-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.center-card {
+  text-align: center;
+  align-items: center;
+  padding: 32px 20px;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.task-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 10px;
+  transition: background-color 150ms ease;
+}
+
+.task-row:last-child {
+  border-bottom-color: transparent;
+}
+
+.task-row.is-focus {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  margin-bottom: 4px;
+}
+
+.task-row.is-done .task-title {
+  color: var(--ink-muted);
+}
+
+.chk-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  margin-top: 2px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1.8px solid var(--ink-faint);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.chk-btn.is-sq {
+  border-radius: 5px;
+}
+
+.chk-btn.is-focus-ring {
+  border-color: var(--accent);
+}
+
+.chk-btn.is-checked {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #ffffff;
+}
+
+.chk-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.task-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.38;
+}
+
+.task-meta {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+
+.task-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.todo-pool {
-  padding: 13px 15px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.todo-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 6px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  text-align: left;
-}
-
-.todo-row:hover {
+.pill-tag,
+.slot-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
   background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  vertical-align: middle;
 }
 
-.inbox-row {
+.slot-badge {
+  margin-left: 0;
+}
+
+.confirm-banner {
+  padding: 13px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-  background: color-mix(in srgb, var(--accent-soft) 40%, var(--surface));
+  width: 100%;
   text-align: left;
-}
-
-.inbox-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   font-size: 13.5px;
 }
 
-.inbox-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.inbox-hint {
-  font-size: 12px;
-}
-
-.mirror-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px;
-  text-align: left;
-}
-
-.mirror-top {
-  display: flex;
+.confirm-left {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 9px;
 }
 
-.mini-bar-track {
-  position: relative;
-  height: 6px;
-  border-radius: 99px;
-  background: var(--surface-subtle);
-  overflow: hidden;
-}
-
-.mini-bar-seg {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-radius: 99px;
+.warn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
 }
 
 .chevron {
@@ -949,154 +1344,271 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
   line-height: 1;
 }
 
-/* Morning & Night cards */
-.block-card {
-  padding: 16px;
+.action-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.triage-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.card-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-muted);
+.triage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-.card-head-row {
+.triage-row:last-child {
+  border-bottom: 0;
+}
+
+.triage-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.triage-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Right Inspector Pane */
+.inspector-pane {
+  background: var(--inspector-bg);
+  border-left: 1px solid var(--border);
+  padding: 32px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-width: 0;
+}
+
+.ins-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ins-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.review-excerpt {
-  font-size: 13.5px;
-  line-height: 1.6;
-}
-
-.proposal-note {
+.ins-head h2 {
   margin: 0;
-  font-size: 13px;
-  color: var(--ink-secondary);
-}
-
-.compact-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.compact-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
-}
-
-.compact-title {
-  flex: 1;
-  min-width: 0;
-}
-
-.morning-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.triage-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.triage-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-}
-
-.triage-title {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.triage-btns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mini-btn {
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--ink);
 }
 
-.mini-btn.is-muted {
-  color: var(--ink-muted);
-}
-
-.truth-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+.ins-head-right {
+  display: inline-flex;
+  align-items: center;
   gap: 10px;
 }
 
-.truth-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-}
-
-.truth-item strong {
-  font-size: 14.5px;
-}
-
-.night-gap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.text-link {
+.text-action {
   border: 0;
   background: transparent;
   padding: 0;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--accent-text);
+  color: var(--ink-muted);
 }
 
-.finish-btn {
-  width: 100%;
-  min-height: 42px;
+.text-action:hover {
+  color: var(--ink);
 }
 
-.sleep-card {
-  padding: 36px 20px;
-  text-align: center;
-  align-items: center;
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.status-dot.is-alert {
+  background: var(--danger);
+}
+
+.mentor-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.feed-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
-.sleep-card strong {
-  font-size: 17px;
+.feed-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 11px;
+  align-items: start;
+  padding: 13px 10px;
+  margin: 0 -10px;
+  border-radius: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
-.sleep-card p {
-  margin: 0;
+.feed-row:last-child {
+  border-bottom-color: transparent;
+}
+
+.feed-row.is-breach {
+  background: var(--danger-soft);
+  border-bottom-color: transparent;
+}
+
+.feed-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 6px;
+}
+
+.feed-body {
+  min-width: 0;
+}
+
+.feed-time {
   font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.feed-row.is-breach .feed-time,
+.feed-row.is-breach .feed-dur {
+  color: var(--danger-text);
+}
+
+.feed-desc {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.feed-dur {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.confirm-chip {
+  border: 0;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+/* Pad Breakpoint (768px – 1099px): Stack Horological Card cleanly inside 2-pane split */
+@media (max-width: 1180px) and (min-width: 768px) {
+  .today-workspace {
+    grid-template-columns: minmax(0, 1fr) 316px;
+  }
+
+  .horo-card {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .horo-rings {
+    padding-right: 0;
+    padding-bottom: 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dial-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px 20px;
+  }
+}
+
+/* Phone Breakpoint (< 768px): Single Column Thumb-first Layout */
+@media (max-width: 767px) {
+  .today-workspace {
+    grid-template-columns: 1fr;
+    padding-bottom: 84px;
+  }
+
+  .primary-pane {
+    padding: 16px 16px 24px;
+    gap: 14px;
+  }
+
+  .mobile-status-chip {
+    display: inline-flex;
+  }
+
+  .moment-switch {
+    display: none;
+  }
+
+  .horo-card {
+    grid-template-columns: 1fr;
+    padding: 16px;
+    gap: 14px;
+  }
+
+  .horo-rings {
+    padding-right: 0;
+    padding-bottom: 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dial-svg {
+    width: 74px;
+    height: 74px;
+  }
+
+  .dial-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px 14px;
+  }
+
+  .mobile-mentor-strip {
+    display: flex;
+  }
+
+  .inspector-pane {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding: 20px 16px 32px;
+    gap: 20px;
+  }
 }
 </style>
