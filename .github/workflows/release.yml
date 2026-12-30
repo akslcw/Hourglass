@@ -244,23 +244,27 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           PORT="${DEPLOY_PORT:-22}"
           USER_NAME="${DEPLOY_USER:-root}"
-          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15"
-          SCP_OPTS="-O -i ~/.ssh/deploy_key -P ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15"
+          SSH_OPTS=(-i "$HOME/.ssh/deploy_key" -p "${PORT}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15)
+          SCP_OPTS=(-O -i "$HOME/.ssh/deploy_key" -P "${PORT}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15)
 
           # Upload artifacts cleanly to /tmp/hourglass-ci
-          eval ssh $SSH_OPTS "${USER_NAME}@${DEPLOY_HOST}" "mkdir -p /tmp/hourglass-ci"
-          eval scp $SCP_OPTS deploy-assets/hourglass-linux-amd64 deploy-assets/hourglass-android.apk deploy-assets/android.json "${USER_NAME}@${DEPLOY_HOST}:/tmp/hourglass-ci/"
+          ssh "${SSH_OPTS[@]}" "${USER_NAME}@${DEPLOY_HOST}" "mkdir -p /tmp/hourglass-ci"
+          scp "${SCP_OPTS[@]}" \
+            deploy-assets/hourglass-linux-amd64 \
+            deploy-assets/hourglass-android.apk \
+            deploy-assets/android.json \
+            "${USER_NAME}@${DEPLOY_HOST}:/tmp/hourglass-ci/"
 
           # Atomically install, restart hourglass-server, and verify active
-          eval ssh $SSH_OPTS "${USER_NAME}@${DEPLOY_HOST}" '
-            set -euo pipefail
-            install -m 755 /tmp/hourglass-ci/hourglass-linux-amd64 /usr/local/bin/hourglass
-            install -Dm644 /tmp/hourglass-ci/hourglass-android.apk /var/lib/hourglass/releases/hourglass-android.apk
-            install -Dm644 /tmp/hourglass-ci/android.json /var/lib/hourglass/releases/android.json
-            rm -rf /tmp/hourglass-ci
-            systemctl restart hourglass-server
-            sleep 1
-            systemctl is-active hourglass-server
-            /usr/local/bin/hourglass version
-          '
+          ssh "${SSH_OPTS[@]}" "${USER_NAME}@${DEPLOY_HOST}" bash -s <<'REMOTE'
+          set -euo pipefail
+          install -m 755 /tmp/hourglass-ci/hourglass-linux-amd64 /usr/local/bin/hourglass
+          install -Dm644 /tmp/hourglass-ci/hourglass-android.apk /var/lib/hourglass/releases/hourglass-android.apk
+          install -Dm644 /tmp/hourglass-ci/android.json /var/lib/hourglass/releases/android.json
+          rm -rf /tmp/hourglass-ci
+          systemctl restart hourglass-server
+          sleep 1
+          systemctl is-active hourglass-server
+          /usr/local/bin/hourglass version
+          REMOTE
           rm -f ~/.ssh/deploy_key
