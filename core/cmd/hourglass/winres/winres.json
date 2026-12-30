@@ -2,7 +2,7 @@
   "RT_GROUP_ICON": {
     "APPICON": {
       "0000": [
-        "../../../packaging/windows/hourglass.ico"
+        "../../../../packaging/windows/hourglass.ico"
       ]
     }
   },
