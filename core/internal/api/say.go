@@ -402,31 +402,33 @@ func (srv *Server) handleSay(w http.ResponseWriter, r *http.Request) {
 		}
 		srv.fireAgentWebhook("change_note.created", note)
 		_, _, owner := srv.loadGuardrails()
+		hasMuse := srv.effectiveAgentKey() != ""
 		resp := map[string]any{
 			"intent":        "change",
 			"note":          note,
 			"proposalOwner": owner,
 		}
-		switch owner {
-		case "builtin", "muse_first":
+		switch {
+		case !hasMuse || owner == "builtin":
 			if srv.assistant != nil {
 				ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 				defer cancel()
 				if prop, err := srv.assistant.GenerateProposalFromNote(ctx, note, date); err == nil {
 					resp["proposal"] = prop
-					if owner == "muse_first" {
-						resp["message"] = "已生成重排草案，点确认立即生效（同步留给 Muse）"
-					} else {
-						resp["message"] = "已生成重排草案，请确认应用"
-					}
+					resp["message"] = "已生成重排草案，请确认应用"
 				} else {
-					resp["message"] = "已记入变动板，等待 Muse 处理"
+					resp["message"] = "已记入变动板"
 				}
 			} else {
-				resp["message"] = "已记入变动板，等待 Muse 处理"
+				resp["message"] = "已记入变动板"
 			}
-		default:
-			resp["message"] = "已记入变动板，等待 Muse 处理"
+		case owner == "muse_first":
+			// Leave note status='open' so Muse's 30-second hook wakes Muse up immediately;
+			// fall back to built-in AI only if Muse hasn't handled it within 3 minutes.
+			srv.scheduleMuseFallback(note, date, 3*time.Minute)
+			resp["message"] = "已发给 Muse（约 30 秒内唤醒亲自重排，3 分钟未回自动兜底）"
+		default: // "muse_only"
+			resp["message"] = "已发给 Muse（约 30 秒内唤醒亲自处理）"
 		}
 		srv.triggerAsyncSync()
 		writeJSON(w, http.StatusOK, resp)
@@ -528,33 +530,46 @@ func (srv *Server) executeRoutedSay(w http.ResponseWriter, rawText, date string,
 	}
 
 	var createdProp *model.PlanProposal
+	handedToMuse := false
 	if routed.Proposal != nil && len(routed.Proposal.Ops) > 0 {
 		note, err := srv.store.CreateChangeNote(rawText, affectedDates)
 		if err == nil {
 			resp["note"] = note
 			srv.fireAgentWebhook("change_note.created", note)
-			summary := routed.Proposal.Summary
-			if summary == "" {
-				summary = routed.Reply
-			}
-			if summary == "" {
-				summary = "已生成重排草案，请确认应用"
-			}
-			prop, err := srv.store.CreateProposal(model.PlanProposal{
-				NoteID:  note.ID,
-				Author:  "builtin",
-				Summary: summary,
-				Ops:     routed.Proposal.Ops,
-			})
-			if err == nil {
-				createdProp = &prop
-				resp["proposal"] = prop
+			_, _, owner := srv.loadGuardrails()
+			hasMuse := srv.effectiveAgentKey() != ""
+			if hasMuse && (owner == "muse_first" || owner == "muse_only") {
+				// Keep note status='open' in /agent/v1/inbox so Muse's 30s hook wakes Muse to craft the proposal!
+				handedToMuse = true
+				if owner == "muse_first" {
+					srv.scheduleMuseFallback(note, date, 3*time.Minute)
+				}
+			} else {
+				summary := routed.Proposal.Summary
+				if summary == "" {
+					summary = routed.Reply
+				}
+				if summary == "" {
+					summary = "已生成重排草案，请确认应用"
+				}
+				prop, err := srv.store.CreateProposal(model.PlanProposal{
+					NoteID:  note.ID,
+					Author:  "builtin",
+					Summary: summary,
+					Ops:     routed.Proposal.Ops,
+				})
+				if err == nil {
+					createdProp = &prop
+					resp["proposal"] = prop
+				}
 			}
 		}
 	}
 
 	var parts []string
-	if createdProp != nil {
+	if handedToMuse {
+		parts = append(parts, "日程变动已发给 Muse（约 30 秒内唤醒亲自重排）")
+	} else if createdProp != nil {
 		parts = append(parts, "已生成重排草案，请确认")
 	}
 	if len(createdTodos) > 0 {
@@ -571,7 +586,7 @@ func (srv *Server) executeRoutedSay(w http.ResponseWriter, rawText, date string,
 		resp["message"] = "已处理"
 	}
 
-	if createdProp != nil || len(createdTodos) > 0 || len(createdLife) > 0 {
+	if handedToMuse || createdProp != nil || len(createdTodos) > 0 || len(createdLife) > 0 {
 		srv.triggerAsyncSync()
 	}
 	writeJSON(w, http.StatusOK, resp)

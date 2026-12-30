@@ -798,6 +798,7 @@ func TestPlaybookAndUnifiedLLMSayRouter(t *testing.T) {
 	_ = st.SetSetting(assistant.SettingBaseURL, mockLLM.URL)
 	_ = st.SetSetting(assistant.SettingModel, "mock-deepseek")
 	_ = st.SetSetting(assistant.SettingAPIKey, "sk-test-key")
+	_ = st.SetSetting(SettingProposalOwner, "builtin")
 
 	// 4. Send a compound natural-language utterance with intent="auto"
 	reqSay := httptest.NewRequest(http.MethodPost, "/api/say", bytes.NewBufferString(`{"text":"今晚太累了把申论移到明天，顺便记个待办买支钢笔","intent":"auto","date":"2026-12-29"}`))
@@ -1024,5 +1025,20 @@ func TestAgentInboxHookZeroContentAndMuseFlow(t *testing.T) {
 	srv.ServeHTTP(recIn3, reqIn3)
 	if !bytes.Contains(recIn3.Body.Bytes(), []byte(`"count":0`)) {
 		t.Fatalf("expected inbox count=0 after ack, got %s", recIn3.Body.String())
+	}
+
+	// 6. Plain schedule change WITHOUT @Muse prefix in muse_first mode MUST ALSO stay open in inbox (not stolen by builtin!)
+	reqSayPlain := httptest.NewRequest(http.MethodPost, "/sync/v1/say", bytes.NewBufferString(`{"text":"后推这几天的任务吧，不太想学，到2号开始","intent":"change","date":"2026-12-30"}`))
+	reqSayPlain.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recSayPlain := httptest.NewRecorder()
+	srv.ServeHTTP(recSayPlain, reqSayPlain)
+	if recSayPlain.Code != http.StatusOK {
+		t.Fatalf("plain change say failed: %d %s", recSayPlain.Code, recSayPlain.Body.String())
+	}
+	reqIn4 := httptest.NewRequest(http.MethodGet, "/agent/v1/inbox", nil)
+	recIn4 := httptest.NewRecorder()
+	srv.ServeHTTP(recIn4, reqIn4)
+	if !bytes.Contains(recIn4.Body.Bytes(), []byte(`"count":1`)) {
+		t.Fatalf("expected plain schedule change to remain open (count=1) for Muse's 30s hook, got %s", recIn4.Body.String())
 	}
 }
