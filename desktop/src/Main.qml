@@ -21,11 +21,17 @@ ApplicationWindow {
     onActiveChanged: backend.setWindowActive(active)
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 = 今天 (Today), 1 = 回看 (Review), 2 = 目标 (Goals)
+    // 0 = 今天 (Today), 1 = 账本 (Ledger/Review), 2 = 蓝图 (Blueprint/Goals)
     property int currentTab: 0
     property var selectedApp: null
-    readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#F3EFE9" : "#1D1B19")
-    readonly property color borderColor: theme.colors.selection || (theme.light ? "#E2DCD3" : "#2E2A26")
+    property bool sayMuseMode: false
+    property bool goalComposerOpen: false
+    readonly property color horoBlue: theme.light ? "#2563EB" : "#3B82F6"
+    readonly property color horoGreen: theme.light ? "#10B981" : "#34D399"
+    readonly property color horoAmber: theme.light ? "#D97706" : "#F59E0B"
+    readonly property color horoRed: "#E5484D"
+    readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#FCFCFD" : "#14171C")
+    readonly property color borderColor: theme.colors.selection || (theme.light ? "#E6E8EC" : "#252A34")
     readonly property color mutedColor: theme.colors.muted || Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.58)
     readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || aiPopup.opened || clearGoalsDialog.opened || (activeFocusItem instanceof TextInput) || (activeFocusItem instanceof TextEdit)
 
@@ -88,14 +94,14 @@ ApplicationWindow {
                     anchors.rightMargin: 20
                     spacing: 12
 
-                    // View switcher: 今天 / 回看 / 目标
+                    // View switcher: 今天 / 账本 / 蓝图
                     RowLayout {
                         spacing: 6
                         Repeater {
                             model: [
                                 { idx: 0, label: qsTr("今天") },
-                                { idx: 1, label: qsTr("回看") },
-                                { idx: 2, label: qsTr("目标") }
+                                { idx: 1, label: qsTr("账本") },
+                                { idx: 2, label: qsTr("蓝图") }
                             ]
                             delegate: Rectangle {
                                 required property var modelData
@@ -292,63 +298,290 @@ ApplicationWindow {
 
                             Item { Layout.preferredHeight: 12 }
 
-                            // 1. Single-line Status Strip (Progress / Anchor + Live Drift Redline + Wake Badge)
-                            RowLayout {
+                            // 1. Horological Minimalism Card (3-Ring Dial + Metrics + 04:00-04:00 Strip)
+                            Rectangle {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                implicitHeight: horoRow.implicitHeight + 32
+                                radius: 14
+                                color: win.surfaceColor
+                                border.color: win.borderColor
+                                border.width: 1
 
-                                Label {
-                                    text: win.actionableBlocks.length > 0
-                                        ? qsTr("已挪 %1 / %2 格").arg(win.doneBlocks.length).arg(win.actionableBlocks.length)
-                                        : (backend.nextAnchorText.length > 0 ? backend.nextAnchorText : qsTr("待排格"))
-                                    font.pixelSize: 13
-                                    font.bold: true
-                                    color: backend.nextAnchorText.indexOf("记成绩") >= 0 && win.actionableBlocks.length === 0 ? theme.accent : theme.foreground
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: if (backend.nextAnchorText.indexOf("记成绩") >= 0) win.currentTab = 2
+                                RowLayout {
+                                    id: horoRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 16
+                                    spacing: 20
+
+                                    // Apple Watch 3-Ring Canvas
+                                    Canvas {
+                                        id: dialCanvas
+                                        Layout.preferredWidth: 82
+                                        Layout.preferredHeight: 82
+                                        property real driftRatio: backend.driftLimitMin > 0 ? Math.min(1, backend.driftMin / backend.driftLimitMin) : 0
+                                        property real taskRatio: win.actionableBlocks.length > 0 ? Math.min(1, win.doneBlocks.length / win.actionableBlocks.length) : 0
+                                        property real focusRatio: Math.min(1, backend.activeMs / (6 * 3600 * 1000))
+                                        onDriftRatioChanged: requestPaint()
+                                        onTaskRatioChanged: requestPaint()
+                                        onFocusRatioChanged: requestPaint()
+                                        onPaint: {
+                                            var ctx = getContext("2d")
+                                            ctx.clearRect(0, 0, width, height)
+                                            var cx = width / 2, cy = height / 2
+                                            var rings = [
+                                                { r: 35, ratio: driftRatio, col: win.horoRed },
+                                                { r: 25.5, ratio: taskRatio, col: win.horoGreen },
+                                                { r: 16, ratio: focusRatio, col: win.horoBlue }
+                                            ]
+                                            ctx.lineWidth = 6.5
+                                            ctx.lineCap = "round"
+                                            for (var i = 0; i < rings.length; i++) {
+                                                var rg = rings[i]
+                                                ctx.beginPath()
+                                                ctx.strokeStyle = Qt.alpha(rg.col, 0.16)
+                                                ctx.arc(cx, cy, rg.r, 0, Math.PI * 2)
+                                                ctx.stroke()
+
+                                                ctx.beginPath()
+                                                ctx.strokeStyle = rg.col
+                                                var sweep = Math.max(0.18, rg.ratio * Math.PI * 2)
+                                                ctx.arc(cx, cy, rg.r, -Math.PI / 2, -Math.PI / 2 + sweep)
+                                                ctx.stroke()
+                                            }
+                                        }
                                     }
-                                }
 
-                                Rectangle {
-                                    visible: backend.wakeExceeded && backend.wakeClock.length > 0
-                                    implicitWidth: wakeLbl.implicitWidth + 16
-                                    implicitHeight: 24
-                                    radius: 12
-                                    color: Qt.rgba(0.84, 0.38, 0.32, 0.16)
-                                    border.color: Qt.rgba(0.84, 0.38, 0.32, 0.45)
-                                    Label {
-                                        id: wakeLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("起床 %1（晚 %2m）").arg(backend.wakeClock).arg(backend.wakeLateMin)
-                                        font.pixelSize: 11
-                                        color: "#E06D5E"
+                                    // 2x2 Tabular Metrics
+                                    GridLayout {
+                                        columns: 2
+                                        columnSpacing: 20
+                                        rowSpacing: 6
+                                        Layout.preferredWidth: 180
+
+                                        Label { text: qsTr("专注"); font.pixelSize: 12; color: win.mutedColor }
+                                        Label { text: backend.activeLabel; font.pixelSize: 13; font.bold: true; color: theme.foreground; Layout.alignment: Qt.AlignRight }
+
+                                        Label { text: qsTr("推进"); font.pixelSize: 12; color: win.mutedColor }
+                                        Label { text: qsTr("%1/%2 格").arg(win.doneBlocks.length).arg(win.actionableBlocks.length); font.pixelSize: 13; font.bold: true; color: theme.foreground; Layout.alignment: Qt.AlignRight }
+
+                                        Label { text: qsTr("偏航"); font.pixelSize: 12; color: win.mutedColor }
+                                        Label {
+                                            text: qsTr("%1/%2m").arg(backend.driftMin).arg(backend.driftLimitMin)
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            color: backend.driftExceeded ? win.horoRed : theme.foreground
+                                            Layout.alignment: Qt.AlignRight
+                                        }
+
+                                        Label { text: qsTr("起床"); font.pixelSize: 12; color: win.mutedColor }
+                                        Label {
+                                            text: backend.wakeClock.length > 0 ? backend.wakeClock : "--:--"
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            color: backend.wakeExceeded ? win.horoRed : theme.foreground
+                                            Layout.alignment: Qt.AlignRight
+                                        }
                                     }
-                                }
 
-                                Item { Layout.fillWidth: true }
+                                    // 04:00-04:00 Cron-style Physiological Strip
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
 
-                                Rectangle {
-                                    implicitWidth: driftLbl.implicitWidth + 18
-                                    implicitHeight: 26
-                                    radius: 13
-                                    color: backend.driftExceeded ? Qt.rgba(0.84, 0.38, 0.32, 0.18) : win.surfaceColor
-                                    border.color: backend.driftExceeded ? Qt.rgba(0.84, 0.38, 0.32, 0.5) : win.borderColor
-                                    Label {
-                                        id: driftLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("刷屏 %1m/%2m").arg(backend.driftMin).arg(backend.driftLimitMin)
-                                        font.pixelSize: 11
-                                        font.bold: backend.driftExceeded
-                                        color: backend.driftExceeded ? "#E06D5E" : win.mutedColor
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label { text: qsTr("生理日 04:00–04:00"); font.pixelSize: 11; color: win.mutedColor }
+                                            Item { Layout.fillWidth: true }
+                                            Label {
+                                                visible: backend.nextAnchorText.length > 0
+                                                text: backend.nextAnchorText
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                color: win.horoBlue
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: win.currentTab = 2
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 22
+                                            radius: 6
+                                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+
+                                            property real nowFrac: {
+                                                var d = new Date()
+                                                var mins = ((d.getHours() - 4 + 24) % 24) * 60 + d.getMinutes()
+                                                return Math.max(0.03, Math.min(0.97, mins / 1440))
+                                            }
+
+                                            Rectangle {
+                                                x: parent.width * 0.18
+                                                y: 3
+                                                height: parent.height - 6
+                                                width: Math.max(10, Math.min(parent.width * (parent.nowFrac - 0.18), parent.width * dialCanvas.focusRatio * 0.6))
+                                                radius: 4
+                                                color: win.horoBlue
+                                            }
+
+                                            Rectangle {
+                                                x: parent.width * parent.nowFrac - 1
+                                                y: -3
+                                                width: 2
+                                                height: parent.height + 6
+                                                color: win.horoRed
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Repeater {
+                                                model: ["04", "08", "12", "16", "20", "00", "04"]
+                                                delegate: Label {
+                                                    required property string modelData
+                                                    required property int index
+                                                    text: modelData
+                                                    font.pixelSize: 10
+                                                    color: win.mutedColor
+                                                    Layout.fillWidth: index < 6
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // 2. Pending AI / Muse Proposals (approval-gated)
+                            // 1.3 Muse 60s Waiting Banner
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.waitingMuse
+                                implicitHeight: 38
+                                radius: 10
+                                color: Qt.alpha(win.horoBlue, 0.12)
+                                border.color: Qt.alpha(win.horoBlue, 0.35)
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("已交给 Muse，正在等待响应（约 30 秒，每 5 秒自动刷新）…")
+                                        font.pixelSize: 12
+                                        color: theme.foreground
+                                    }
+                                    Label {
+                                        text: qsTr("停止")
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: win.horoBlue
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.stopMusePoll()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 1.4 Pinned Muse Brief ("Muse 今日主线")
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.museBrief.length > 0
+                                implicitHeight: briefCol.implicitHeight + 24
+                                radius: 12
+                                color: Qt.alpha(win.horoBlue, 0.08)
+                                border.color: Qt.alpha(win.horoBlue, 0.28)
+                                ColumnLayout {
+                                    id: briefCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
+                                    spacing: 4
+                                    Label {
+                                        text: qsTr("%1 今日主线").arg(backend.museBriefAuthor)
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                        color: win.horoBlue
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.museBrief
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        color: theme.foreground
+                                    }
+                                }
+                            }
+
+                            // 1.5 In-Place Today Muse Reply Card
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.todayMuseReply.length > 0
+                                implicitHeight: todayReplyCol.implicitHeight + 24
+                                radius: 12
+                                color: Qt.alpha(win.horoBlue, 0.11)
+                                border.color: Qt.alpha(win.horoBlue, 0.4)
+                                ColumnLayout {
+                                    id: todayReplyCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
+                                    spacing: 6
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: qsTr("%1 回信").arg(backend.todayMuseReplyAuthor)
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.horoBlue
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: qsTr("回复")
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.horoBlue
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    win.sayMuseMode = true
+                                                    v7SayInput.forceActiveFocus()
+                                                }
+                                            }
+                                        }
+                                        Item { Layout.preferredWidth: 10 }
+                                        Label {
+                                            text: qsTr("知道了")
+                                            font.pixelSize: 12
+                                            color: win.mutedColor
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.dismissMuseReply("today")
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.todayMuseReply
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        color: theme.foreground
+                                    }
+                                }
+                            }
+
+                            // 2. Scoped Today Proposals (never mixes blueprint proposals)
                             Repeater {
-                                model: backend.pendingProposals
+                                model: backend.todayProposals
                                 delegate: Rectangle {
                                     id: v7PropCard
                                     required property var modelData
@@ -849,38 +1082,62 @@ ApplicationWindow {
                                 }
                             }
 
-                            // 8. Unified Single "说一句" Input Bar
+                            // 8. Unified Single "说一句" Input Bar with one-click @Muse toggle
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: 50
-                                radius: 25
+                                radius: 14
                                 color: win.surfaceColor
-                                border.color: v7SayInput.activeFocus ? theme.accent : win.borderColor
+                                border.color: v7SayInput.activeFocus ? win.horoBlue : win.borderColor
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 16
+                                    anchors.leftMargin: 10
                                     anchors.rightMargin: 8
                                     spacing: 8
+                                    Rectangle {
+                                        implicitWidth: museToggleLbl.implicitWidth + 18
+                                        implicitHeight: 28
+                                        radius: 14
+                                        color: win.sayMuseMode ? Qt.alpha(win.horoBlue, 0.18) : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
+                                        border.color: win.sayMuseMode ? win.horoBlue : win.borderColor
+                                        Label {
+                                            id: museToggleLbl
+                                            anchors.centerIn: parent
+                                            text: "@Muse"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            color: win.sayMuseMode ? win.horoBlue : win.mutedColor
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                win.sayMuseMode = !win.sayMuseMode
+                                                v7SayInput.forceActiveFocus()
+                                            }
+                                        }
+                                    }
                                     TextField {
                                         id: v7SayInput
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("说一句…（待办 / 变动 / 补记 / 提问）")
+                                        placeholderText: win.sayMuseMode ? qsTr("发给 Muse 重排或追问…") : qsTr("说一句…（待办 / 变动 / 补记 / 提问）")
                                         font.pixelSize: 13
                                         color: theme.foreground
                                         enabled: !backend.orbitBusy
                                         background: Item {}
                                         onAccepted: {
                                             if (text.trim().length > 0) {
-                                                backend.say(text, "auto")
+                                                backend.say(text, win.sayMuseMode ? "muse" : "auto", "today")
                                                 text = ""
+                                                win.sayMuseMode = false
                                             }
                                         }
                                     }
                                     Rectangle {
                                         implicitWidth: saySendLbl.implicitWidth + 24
                                         implicitHeight: 34
-                                        radius: 17
-                                        color: theme.accent
+                                        radius: 10
+                                        color: win.horoBlue
                                         opacity: backend.orbitBusy ? 0.5 : 1.0
                                         Label {
                                             id: saySendLbl
@@ -888,7 +1145,7 @@ ApplicationWindow {
                                             text: backend.orbitBusy ? qsTr("处理中…") : qsTr("发送")
                                             font.pixelSize: 12
                                             font.bold: true
-                                            color: theme.accentForeground
+                                            color: "#FFFFFF"
                                         }
                                         MouseArea {
                                             anchors.fill: parent
@@ -1360,11 +1617,11 @@ ApplicationWindow {
 
                                 Item { Layout.preferredHeight: 8 }
 
-                            // 1. One-Sentence Goal Generator
+                            // 1. Compact Collapsible "定 / 改目标（交给 Muse）"
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: goalGenCol.implicitHeight + 28
-                                radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                                radius: 14
                                 color: win.surfaceColor
                                 border.color: win.borderColor
 
@@ -1374,26 +1631,38 @@ ApplicationWindow {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.margins: 14
-                                    spacing: 8
+                                    spacing: 10
 
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Label {
-                                            text: qsTr("一句话定目标")
+                                            text: qsTr("定 / 改目标（交给 Muse）")
                                             font.pixelSize: 14
                                             font.bold: true
                                             color: theme.foreground
                                         }
-                                        Item { Layout.fillWidth: true }
                                         Label {
-                                            text: qsTr("自动生成阶段蓝图、锚点与推进格草案")
+                                            text: qsTr("就地预览并确认新蓝图 · 红线设置已移入设置")
                                             font.pixelSize: 11
                                             color: win.mutedColor
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: win.goalComposerOpen ? qsTr("收起") : qsTr("展开")
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.horoBlue
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.goalComposerOpen = !win.goalComposerOpen
+                                            }
                                         }
                                     }
 
                                     TextField {
                                         id: goalGenInput
+                                        visible: win.goalComposerOpen
                                         Layout.fillWidth: true
                                         implicitHeight: 38
                                         leftPadding: 12
@@ -1401,18 +1670,19 @@ ApplicationWindow {
                                         topPadding: 6
                                         bottomPadding: 6
                                         verticalAlignment: TextInput.AlignVCenter
-                                        placeholderText: qsTr("如：3个月通过职业资格考试，同时完成毕业设计，每天抽 20 分钟练英语或运动…")
+                                        placeholderText: qsTr("如：3个月冲刺省考 + 后端项目，每周日模考…")
                                         font.pixelSize: 13
                                         color: theme.foreground
                                         enabled: !backend.orbitBusy
                                         background: Rectangle {
                                             radius: 8
                                             color: theme.background
-                                            border.color: goalGenInput.activeFocus ? theme.accent : win.borderColor
+                                            border.color: goalGenInput.activeFocus ? win.horoBlue : win.borderColor
                                         }
                                     }
 
                                     RowLayout {
+                                        visible: win.goalComposerOpen
                                         Layout.fillWidth: true
                                         spacing: 8
                                         Button {
@@ -1434,7 +1704,7 @@ ApplicationWindow {
                                                 text: clearGoalsBtn.text
                                                 font.pixelSize: 12
                                                 font.bold: true
-                                                color: clearGoalsBtn.enabled ? "#e06c75" : win.mutedColor
+                                                color: clearGoalsBtn.enabled ? win.horoRed : win.mutedColor
                                                 horizontalAlignment: Text.AlignHCenter
                                                 verticalAlignment: Text.AlignVCenter
                                             }
@@ -1451,6 +1721,7 @@ ApplicationWindow {
                                             onClicked: {
                                                 backend.generateGoalBlueprint(goalGenInput.text, true)
                                                 goalGenInput.text = ""
+                                                win.goalComposerOpen = false
                                             }
                                             background: Rectangle {
                                                 radius: 8
@@ -1478,16 +1749,17 @@ ApplicationWindow {
                                             onClicked: {
                                                 backend.generateGoalBlueprint(goalGenInput.text, false)
                                                 goalGenInput.text = ""
+                                                win.goalComposerOpen = false
                                             }
                                             background: Rectangle {
                                                 radius: 8
-                                                color: museGoalBtn.enabled ? (museGoalBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                                                color: museGoalBtn.enabled ? (museGoalBtn.down ? Qt.darker(win.horoBlue, 1.1) : win.horoBlue) : win.borderColor
                                             }
                                             contentItem: Label {
                                                 text: museGoalBtn.text
                                                 font.pixelSize: 12
                                                 font.bold: true
-                                                color: museGoalBtn.enabled ? theme.accentForeground : win.mutedColor
+                                                color: museGoalBtn.enabled ? "#FFFFFF" : win.mutedColor
                                                 horizontalAlignment: Text.AlignHCenter
                                                 verticalAlignment: Text.AlignVCenter
                                             }
@@ -1496,98 +1768,202 @@ ApplicationWindow {
                                 }
                             }
 
-                            // 2. Guardrails & Proposal Strategy
+                            // 1.5 Muse Waiting Banner (Blueprint)
                             Rectangle {
                                 Layout.fillWidth: true
-                                implicitHeight: guardCol.implicitHeight + 28
-                                radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                                color: win.surfaceColor
-                                border.color: win.borderColor
+                                visible: backend.waitingMuse
+                                implicitHeight: 38
+                                radius: 10
+                                color: Qt.alpha(win.horoBlue, 0.12)
+                                border.color: Qt.alpha(win.horoBlue, 0.35)
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("已交给 Muse，正在等待蓝图响应（约 30 秒，每 5 秒自动刷新）…")
+                                        font.pixelSize: 12
+                                        color: theme.foreground
+                                    }
+                                    Label {
+                                        text: qsTr("停止")
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: win.horoBlue
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.stopMusePoll()
+                                        }
+                                    }
+                                }
+                            }
 
+                            // 1.6 In-Place Blueprint Muse Reply Card
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: backend.blueprintMuseReply.length > 0
+                                implicitHeight: bpReplyCol.implicitHeight + 24
+                                radius: 12
+                                color: Qt.alpha(win.horoBlue, 0.10)
+                                border.color: Qt.alpha(win.horoBlue, 0.4)
                                 ColumnLayout {
-                                    id: guardCol
+                                    id: bpReplyCol
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.top: parent.top
-                                    anchors.margins: 14
-                                    spacing: 10
-
+                                    anchors.margins: 12
+                                    spacing: 6
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Label {
-                                            text: qsTr("红线与草案策略")
-                                            font.pixelSize: 13
+                                            text: qsTr("%1 蓝图追问 / 回信").arg(backend.blueprintMuseReplyAuthor)
+                                            font.pixelSize: 12
                                             font.bold: true
-                                            color: theme.foreground
+                                            color: win.horoBlue
                                         }
                                         Item { Layout.fillWidth: true }
-                                        Button {
-                                            id: saveGuardBtn
-                                            text: qsTr("保存")
-                                            focusPolicy: Qt.NoFocus
-                                            implicitHeight: 34
-                                            leftPadding: 12
-                                            rightPadding: 12
-                                            onClicked: backend.saveGuardrails(parseInt(driftLimitField.text) || 60, bedtimeField.text, backend.proposalOwner)
-                                            background: Rectangle {
-                                                radius: 8
-                                                color: saveGuardBtn.hovered && saveGuardBtn.enabled ? win.borderColor : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
-                                                border.color: win.borderColor
-                                                border.width: 1
+                                        Label {
+                                            text: qsTr("就地回复")
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: win.horoBlue
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    win.goalComposerOpen = true
+                                                    goalGenInput.forceActiveFocus()
+                                                }
                                             }
-                                            contentItem: Label {
-                                                text: saveGuardBtn.text
-                                                font.pixelSize: 12
-                                                font.bold: true
-                                                color: saveGuardBtn.enabled ? theme.foreground : win.mutedColor
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
+                                        }
+                                        Item { Layout.preferredWidth: 10 }
+                                        Label {
+                                            text: qsTr("知道了")
+                                            font.pixelSize: 12
+                                            color: win.mutedColor
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.dismissMuseReply("blueprint")
                                             }
                                         }
                                     }
-
-                                    RowLayout {
+                                    Label {
                                         Layout.fillWidth: true
+                                        text: backend.blueprintMuseReply
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        color: theme.foreground
+                                    }
+                                }
+                            }
+
+                            // 2. In-Place Blueprint Proposals (Preview T1..Tn + Apply / Reject right here)
+                            Repeater {
+                                model: backend.blueprintProposals
+                                delegate: Rectangle {
+                                    id: bpPropCard
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: bpPropCol.implicitHeight + 28
+                                    radius: 14
+                                    color: win.surfaceColor
+                                    border.color: win.horoBlue
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: bpPropCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 14
                                         spacing: 10
-                                        Label { text: qsTr("刷屏上限(分)"); font.pixelSize: 12; color: win.mutedColor }
-                                        TextField {
-                                            id: driftLimitField
-                                            Layout.preferredWidth: 80
-                                            implicitHeight: 34
-                                            leftPadding: 10
-                                            rightPadding: 10
-                                            topPadding: 4
-                                            bottomPadding: 4
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            text: String(backend.driftLimitMin)
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label {
+                                                text: qsTr("待确认新阶段蓝图（来自 %1）").arg(bpPropCard.modelData.authorLabel)
+                                                font.pixelSize: 13
+                                                font.bold: true
+                                                color: win.horoBlue
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        Label {
+                                            visible: (bpPropCard.modelData.summary || "").length > 0
+                                            Layout.fillWidth: true
+                                            text: bpPropCard.modelData.summary || ""
                                             font.pixelSize: 12
-                                            color: theme.foreground
-                                            background: Rectangle {
-                                                radius: 8
-                                                color: theme.background
-                                                border.color: driftLimitField.activeFocus ? theme.accent : win.borderColor
+                                            wrapMode: Text.WordWrap
+                                            color: win.mutedColor
+                                        }
+
+                                        Rectangle {
+                                            visible: (bpPropCard.modelData.blueprintTitle || "").length > 0
+                                            Layout.fillWidth: true
+                                            implicitHeight: bpPrevCol.implicitHeight + 20
+                                            radius: 10
+                                            color: theme.background
+                                            border.color: win.borderColor
+                                            ColumnLayout {
+                                                id: bpPrevCol
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: parent.top
+                                                anchors.margins: 10
+                                                spacing: 6
+                                                Label {
+                                                    text: bpPropCard.modelData.blueprintTitle || ""
+                                                    font.pixelSize: 14
+                                                    font.bold: true
+                                                    color: theme.foreground
+                                                }
+                                                Label {
+                                                    visible: (bpPropCard.modelData.blueprintGuardrail || "").length > 0
+                                                    Layout.fillWidth: true
+                                                    text: bpPropCard.modelData.blueprintGuardrail || ""
+                                                    font.pixelSize: 12
+                                                    wrapMode: Text.WordWrap
+                                                    color: win.mutedColor
+                                                }
+                                                Repeater {
+                                                    model: bpPropCard.modelData.blueprintTasks || []
+                                                    delegate: RowLayout {
+                                                        required property var modelData
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+                                                        Label { text: modelData.code; font.pixelSize: 11; font.bold: true; color: win.horoBlue }
+                                                        Label { Layout.fillWidth: true; text: modelData.title; font.pixelSize: 12; color: theme.foreground; elide: Text.ElideRight }
+                                                        Label { visible: (modelData.targetDailyMin || 0) > 0; text: modelData.targetDailyMin + "m/天"; font.pixelSize: 11; color: win.mutedColor }
+                                                    }
+                                                }
                                             }
                                         }
-                                        Label { text: qsTr("放手机时间"); font.pixelSize: 12; color: win.mutedColor }
-                                        TextField {
-                                            id: bedtimeField
-                                            Layout.preferredWidth: 90
-                                            implicitHeight: 34
-                                            leftPadding: 10
-                                            rightPadding: 10
-                                            topPadding: 4
-                                            bottomPadding: 4
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            text: backend.bedtime
-                                            font.pixelSize: 12
-                                            color: theme.foreground
-                                            background: Rectangle {
-                                                radius: 8
-                                                color: theme.background
-                                                border.color: bedtimeField.activeFocus ? theme.accent : win.borderColor
+
+                                        RowLayout {
+                                            spacing: 8
+                                            Rectangle {
+                                                implicitWidth: bpAppLbl.implicitWidth + 24
+                                                implicitHeight: 32
+                                                radius: 10
+                                                color: win.horoBlue
+                                                Label { id: bpAppLbl; anchors.centerIn: parent; text: qsTr("确认应用新蓝图"); font.pixelSize: 12; font.bold: true; color: "#FFFFFF" }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.applyProposal(bpPropCard.modelData.id) }
                                             }
+                                            Rectangle {
+                                                implicitWidth: bpRejLbl.implicitWidth + 20
+                                                implicitHeight: 32
+                                                radius: 10
+                                                color: theme.background
+                                                border.color: win.borderColor
+                                                Label { id: bpRejLbl; anchors.centerIn: parent; text: qsTr("暂不"); font.pixelSize: 12; color: win.mutedColor }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.rejectProposal(bpPropCard.modelData.id) }
+                                            }
+                                            Item { Layout.fillWidth: true }
                                         }
-                                        Item { Layout.fillWidth: true }
                                     }
                                 }
                             }
@@ -2240,10 +2616,12 @@ ApplicationWindow {
         id: settingsDialog
         anchors.centerIn: Overlay.overlay
         modal: true
-        title: qsTr("同账号云同步")
+        title: qsTr("设置与云同步")
         onOpened: {
             cloudUrlField.text = backend.remoteSyncUrl
             cloudPassField.text = ""
+            settingsDriftField.text = String(backend.driftLimitMin)
+            settingsBedtimeField.text = backend.bedtime
             cloudUrlField.forceActiveFocus()
         }
         background: Rectangle {
@@ -2255,7 +2633,37 @@ ApplicationWindow {
             implicitWidth: 440
             spacing: 12
             Label {
-                text: backend.remoteSyncStatus
+                text: qsTr("红线与草案策略")
+                font.pixelSize: 13
+                font.bold: true
+                color: theme.foreground
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: qsTr("刷屏上限(分)"); font.pixelSize: 12; color: win.mutedColor }
+                TextField {
+                    id: settingsDriftField
+                    Layout.preferredWidth: 74
+                    text: String(backend.driftLimitMin)
+                    font.pixelSize: 12
+                }
+                Label { text: qsTr("放手机时间"); font.pixelSize: 12; color: win.mutedColor }
+                TextField {
+                    id: settingsBedtimeField
+                    Layout.preferredWidth: 82
+                    text: backend.bedtime
+                    font.pixelSize: 12
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("保存红线")
+                    onClicked: backend.saveGuardrails(parseInt(settingsDriftField.text) || 60, settingsBedtimeField.text, backend.proposalOwner)
+                }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: win.borderColor }
+            Label {
+                text: qsTr("同账号云同步 · ") + backend.remoteSyncStatus
                 font.pixelSize: 12
                 color: win.mutedColor
             }

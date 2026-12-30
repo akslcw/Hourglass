@@ -24,7 +24,7 @@ var embeddedAppExe []byte
 var embeddedIcon []byte
 
 const (
-	appVersion = "0.7.0"
+	appVersion = "0.9.1"
 
 	// MessageBox flags
 	mbOK              = 0x00000000
@@ -204,6 +204,7 @@ var (
 	hIconApp       uintptr
 	hBrushBg       uintptr
 	hBrushHeader   uintptr
+	hBrushAccent   uintptr
 	hFontTitle     uintptr
 	hFontSub       uintptr
 	hFontBody      uintptr
@@ -393,27 +394,30 @@ func wizardWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-		// Paint warm light background
+		// Paint Horological Minimalism cool mist-white background (#F5F6F8)
 		full := rect{0, 0, 480, 380}
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), hBrushBg)
-		// Paint obsidian header banner
-		hdr := rect{0, 0, 480, 96}
+		// Paint deep obsidian header banner (#0D0F12)
+		hdr := rect{0, 0, 480, 94}
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&hdr)), hBrushHeader)
-		// Draw crisp Hourglass icon
+		// Crisp 2px sapphire accent divider (#3B82F6)
+		rule := rect{0, 94, 480, 96}
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rule)), hBrushAccent)
+		// Draw crisp Horological Hourglass icon
 		if hIconApp != 0 {
-			procDrawIconEx.Call(hdc, 24, 24, hIconApp, 48, 48, 0, 0, diNormal)
+			procDrawIconEx.Call(hdc, 24, 23, hIconApp, 48, 48, 0, 0, diNormal)
 		}
 		procSetBkMode.Call(hdc, transparentBk)
 		// Title
 		procSelectObject.Call(hdc, hFontTitle)
-		procSetTextColor.Call(hdc, rgb(0xF4, 0xEF, 0xE6))
+		procSetTextColor.Call(hdc, rgb(0xF3, 0xF5, 0xF8))
 		rcTitle := rect{86, 22, 456, 52}
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16("沙漏 Hourglass"))), ^uintptr(0), uintptr(unsafe.Pointer(&rcTitle)), dtLeft|dtVCenter|dtSingleLine)
 		// Subtitle
 		procSelectObject.Call(hdc, hFontSub)
-		procSetTextColor.Call(hdc, rgb(0xB5, 0xAC, 0xA2))
+		procSetTextColor.Call(hdc, rgb(0x84, 0x8C, 0x9B))
 		rcSub := rect{86, 52, 456, 76}
-		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16("v"+appVersion+" · 轻量级右下角托盘时间小工具"))), ^uintptr(0), uintptr(unsafe.Pointer(&rcSub)), dtLeft|dtVCenter|dtSingleLine)
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16("v"+appVersion+" · 表盘极简跨端个人时间账本"))), ^uintptr(0), uintptr(unsafe.Pointer(&rcSub)), dtLeft|dtVCenter|dtSingleLine)
 
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
@@ -421,7 +425,7 @@ func wizardWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	case wmCtlColorStatic, wmCtlColorBtn:
 		hdc := wParam
 		procSetBkMode.Call(hdc, transparentBk)
-		procSetTextColor.Call(hdc, rgb(0x23, 0x1F, 0x1D))
+		procSetTextColor.Call(hdc, rgb(0x14, 0x16, 0x19))
 		return hBrushBg
 
 	case wmCommand:
@@ -515,8 +519,9 @@ func runWizardGUI() {
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hIconApp = loadEmbeddedIcon()
-	hBrushBg, _, _ = procCreateSolidBrush.Call(rgb(0xF7, 0xF4, 0xEE))
-	hBrushHeader, _, _ = procCreateSolidBrush.Call(rgb(0x18, 0x16, 0x15))
+	hBrushBg, _, _ = procCreateSolidBrush.Call(rgb(0xF5, 0xF6, 0xF8))
+	hBrushHeader, _, _ = procCreateSolidBrush.Call(rgb(0x0D, 0x0F, 0x12))
+	hBrushAccent, _, _ = procCreateSolidBrush.Call(rgb(0x3B, 0x82, 0xF6))
 
 	fontFace := u16("Microsoft YaHei UI")
 	hFontTitle, _, _ = procCreateFontW.Call(^uintptr(21), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(fontFace)))
@@ -559,8 +564,11 @@ func runWizardGUI() {
 		procSendMessageW.Call(hwnd, wmSetIcon, 1, hIconApp)
 	}
 	// Enable Windows 11 native rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
+	// and dark title bar caption (DWMWA_USE_IMMERSIVE_DARK_MODE = 20) to match obsidian header
 	cornerPref := uint32(2)
 	procDwmSetWindowAttr.Call(hwnd, 33, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
+	darkCaption := uint32(1)
+	procDwmSetWindowAttr.Call(hwnd, 20, uintptr(unsafe.Pointer(&darkCaption)), unsafe.Sizeof(darkCaption))
 
 	// Description text
 	lblDesc, _, _ = procCreateWindowExW.Call(

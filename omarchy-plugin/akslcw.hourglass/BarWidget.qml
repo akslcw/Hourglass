@@ -46,6 +46,8 @@ BarWidget {
   property int pendingProposalCount: 0
   property string pendingProposalId: ""
   property string pendingProposalSummary: ""
+  property string museBrief: ""
+  property string museBriefAuthor: "Muse"
 
   // Popout host contract
   readonly property bool opened: popupOpen
@@ -343,7 +345,7 @@ BarWidget {
         root.nextAnchorDays = -1
       }
 
-      var props = Array.isArray(data.pendingProposals) ? data.pendingProposals : []
+      var props = Array.isArray(data.todayProposals) ? data.todayProposals : (Array.isArray(data.pendingProposals) ? data.pendingProposals : [])
       root.pendingProposalCount = props.length
       if (props.length > 0) {
         root.pendingProposalId = String(props[0].id || "")
@@ -351,6 +353,13 @@ BarWidget {
       } else {
         root.pendingProposalId = ""
         root.pendingProposalSummary = ""
+      }
+
+      if (data.museBrief && data.museBrief.content) {
+        root.museBrief = sanitizePlain(data.museBrief.content, 110)
+        root.museBriefAuthor = sanitizePlain(data.museBrief.author || "Muse", 16)
+      } else {
+        root.museBrief = ""
       }
 
       if (data.guardrails) {
@@ -625,6 +634,44 @@ BarWidget {
         wrapMode: Text.WordWrap
         elide: Text.ElideNone
         Layout.fillWidth: true
+      }
+
+      // 1.5 MUSE BRIEF (concise 1-2 line commander focus)
+      Rectangle {
+        visible: root.online && root.museBrief.length > 0
+        Layout.fillWidth: true
+        implicitHeight: briefPopupCol.implicitHeight + Style.space(16)
+        radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(10)) : Style.space(10)
+        color: Qt.alpha(Commons.Color.accent, 0.09)
+        border.color: Qt.alpha(Commons.Color.accent, 0.28)
+        border.width: 1
+
+        ColumnLayout {
+          id: briefPopupCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          spacing: Style.space(3)
+
+          PlainText {
+            text: root.museBriefAuthor + " 今日主线"
+            font.family: Style.font.family
+            font.pixelSize: Style.fontPx(0.76)
+            font.weight: Font.DemiBold
+            color: Commons.Color.accent
+          }
+
+          PlainText {
+            text: root.museBrief
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            color: Commons.Color.popups.text
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            Layout.fillWidth: true
+          }
+        }
       }
 
       // 2. TELEMETRY STRIP: 2 balanced metric cards (Active Time + Drift Redline)

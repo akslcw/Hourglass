@@ -1,6 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="28" fill="#171614"/>
-  <path d="M36 28H92L64 62L36 28Z" fill="#E8DCCB"/>
-  <path d="M36 100H92L64 66L36 100Z" fill="#C86B3C"/>
-  <circle cx="64" cy="64" r="3.5" fill="#F6F1E9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512" fill="none">
+  <defs>
+    <radialGradient id="caseBg" cx="35%" cy="22%" r="85%">
+      <stop offset="0%" stop-color="#1D222C" />
+      <stop offset="100%" stop-color="#0D0F12" />
+    </radialGradient>
+    <linearGradient id="dialBlue" x1="18" y1="16" x2="90" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="topBowl" x1="54" y1="27" x2="54" y2="49.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+    <linearGradient id="botBowl" x1="54" y1="58.5" x2="54" y2="81" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+
+  <rect x="4" y="4" width="100" height="100" rx="24" fill="url(#caseBg)" stroke="#2A313E" stroke-width="1.5" />
+  <circle cx="54" cy="54" r="39" stroke="#232935" stroke-width="4.2" />
+  <circle cx="54" cy="54" r="39" stroke="url(#dialBlue)" stroke-width="4.2" stroke-linecap="round"
+          stroke-dasharray="178 245" transform="rotate(-90 54 54)" />
+  <line x1="54" y1="11.5" x2="54" y2="15" stroke="#64748B" stroke-width="1.6" stroke-linecap="round" />
+  <line x1="96.5" y1="54" x2="93" y2="54" stroke="#64748B" stroke-width="1.6" stroke-linecap="round" />
+  <line x1="54" y1="96.5" x2="54" y2="93" stroke="#64748B" stroke-width="1.6" stroke-linecap="round" />
+  <line x1="11.5" y1="54" x2="15" y2="54" stroke="#64748B" stroke-width="1.6" stroke-linecap="round" />
+  <path d="M36.5 31.2 Q36.5 29 38.7 29 L69.3 29 Q71.5 29 71.5 31.2 C71.5 41.3 63.6 49.4 54 49.4 C44.4 49.4 36.5 41.3 36.5 31.2 Z" fill="url(#topBowl)" />
+  <circle cx="54" cy="54" r="3.1" fill="#E5484D" />
+  <path d="M36.5 76.8 Q36.5 79 38.7 79 L69.3 79 Q71.5 79 71.5 76.8 C71.5 66.7 63.6 58.6 54 58.6 C44.4 58.6 36.5 66.7 36.5 76.8 Z" fill="url(#botBowl)" />
 </svg>

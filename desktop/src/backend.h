@@ -52,6 +52,15 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList unscheduledTodos READ unscheduledTodos NOTIFY changed)
     Q_PROPERTY(QVariantList weekRhythm READ weekRhythm NOTIFY changed)
     Q_PROPERTY(QVariantList pendingProposals READ pendingProposals NOTIFY changed)
+    Q_PROPERTY(QVariantList todayProposals READ todayProposals NOTIFY changed)
+    Q_PROPERTY(QVariantList blueprintProposals READ blueprintProposals NOTIFY changed)
+    Q_PROPERTY(QString museBrief READ museBrief NOTIFY changed)
+    Q_PROPERTY(QString museBriefAuthor READ museBriefAuthor NOTIFY changed)
+    Q_PROPERTY(QString todayMuseReply READ todayMuseReply NOTIFY changed)
+    Q_PROPERTY(QString todayMuseReplyAuthor READ todayMuseReplyAuthor NOTIFY changed)
+    Q_PROPERTY(QString blueprintMuseReply READ blueprintMuseReply NOTIFY changed)
+    Q_PROPERTY(QString blueprintMuseReplyAuthor READ blueprintMuseReplyAuthor NOTIFY changed)
+    Q_PROPERTY(bool waitingMuse READ waitingMuse NOTIFY changed)
     Q_PROPERTY(bool orbitBusy READ orbitBusy NOTIFY changed)
     Q_PROPERTY(int driftMin READ driftMin NOTIFY changed)
     Q_PROPERTY(int driftLimitMin READ driftLimitMin NOTIFY changed)
@@ -112,6 +121,15 @@ public:
     QVariantList unscheduledTodos() const { return m_unscheduledTodos; }
     QVariantList weekRhythm() const { return m_weekRhythm; }
     QVariantList pendingProposals() const { return m_pendingProposals; }
+    QVariantList todayProposals() const { return m_todayProposals; }
+    QVariantList blueprintProposals() const { return m_blueprintProposals; }
+    QString museBrief() const { return m_museBrief; }
+    QString museBriefAuthor() const { return m_museBriefAuthor; }
+    QString todayMuseReply() const { return m_todayMuseReply; }
+    QString todayMuseReplyAuthor() const { return m_todayMuseReplyAuthor; }
+    QString blueprintMuseReply() const { return m_blueprintMuseReply; }
+    QString blueprintMuseReplyAuthor() const { return m_blueprintMuseReplyAuthor; }
+    bool waitingMuse() const { return m_waitingMuse; }
     bool orbitBusy() const { return m_orbitBusy; }
     int driftMin() const { return m_driftMin; }
     int driftLimitMin() const { return m_driftLimitMin; }
@@ -154,7 +172,9 @@ public:
     Q_INVOKABLE void submitChangeNote(const QString &text, bool autoPropose);
     Q_INVOKABLE void applyProposal(const QString &proposalId);
     Q_INVOKABLE void rejectProposal(const QString &proposalId);
-    Q_INVOKABLE void say(const QString &text, const QString &intent = QStringLiteral("auto"));
+    Q_INVOKABLE void say(const QString &text, const QString &intent = QStringLiteral("auto"), const QString &scope = QStringLiteral("today"));
+    Q_INVOKABLE void dismissMuseReply(const QString &scope = QStringLiteral("today"));
+    Q_INVOKABLE void stopMusePoll();
     Q_INVOKABLE void clearSayReply();
     Q_INVOKABLE void planDay();
     Q_INVOKABLE void generateGoalBlueprint(const QString &text, bool immediate);
@@ -187,12 +207,20 @@ private:
     void fetchOrbit();
     void fetchStatus();
     void fetchSettings();
+    void startMusePoll(const QString &scope);
     void sendJson(const QByteArray &method, const QString &path, const QJsonObject &body, std::function<void(bool, const QJsonObject &, const QString &)> cb);
 
     QString m_baseUrl;
     QNetworkAccessManager m_nam;
     QTimer m_pollTimer;
     QTimer m_toastTimer;
+    QTimer m_musePollTimer;
+    int m_musePollTicks = 0;
+    QString m_musePollScope;
+    QString m_museBaselinePropId;
+    QString m_museBaselineReply;
+    QString m_museBaselineBrief;
+    bool m_waitingMuse = false;
     bool m_windowActive = true;
 
     QString m_date;
@@ -234,6 +262,14 @@ private:
     QVariantList m_unscheduledTodos;
     QVariantList m_weekRhythm;
     QVariantList m_pendingProposals;
+    QVariantList m_todayProposals;
+    QVariantList m_blueprintProposals;
+    QString m_museBrief;
+    QString m_museBriefAuthor = QStringLiteral("Muse");
+    QString m_todayMuseReply;
+    QString m_todayMuseReplyAuthor = QStringLiteral("Muse");
+    QString m_blueprintMuseReply;
+    QString m_blueprintMuseReplyAuthor = QStringLiteral("Muse");
     bool m_orbitBusy = false;
     int m_driftMin = 0;
     int m_driftLimitMin = 60;

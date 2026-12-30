@@ -172,8 +172,8 @@ func showTrayContextMenu(hwnd uintptr) {
 		p, _ := syscall.UTF16PtrFromString(label)
 		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(p)))
 	}
-	addItem(trayCmdOpenWidget, "打开沙漏小窗")
-	addItem(trayCmdSyncNow, "立即同步云端")
+	addItem(trayCmdOpenWidget, "打开今日轨道")
+	addItem(trayCmdSyncNow, "立即同步三端")
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(trayCmdPause30, "暂停采集 30 分钟")
 	addItem(trayCmdResume, "恢复采集")
@@ -267,7 +267,7 @@ func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc
 		nid.uFlags = nifMessage | nifIcon | nifTip
 		nid.uCallbackMessage = wmTrayIcon
 		nid.hIcon = loadTrayIcon()
-		tip, _ := syscall.UTF16FromString("沙漏 Hourglass · 点击打开小工具")
+		tip, _ := syscall.UTF16FromString("沙漏 Hourglass · 单击打开今日轨道")
 		copy(nid.szTip[:], tip)
 		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 

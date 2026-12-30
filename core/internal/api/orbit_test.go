@@ -924,14 +924,24 @@ func TestETag304MuseBriefMemoryAndAutoComplete(t *testing.T) {
 		t.Fatalf("expected carried block to auto-track >=30m and auto-complete to done, got %+v", snap3.DailyBlocks)
 	}
 
-	// 5. GenerateDailyDraft must NOT duplicate a subject already on today ("顺延不翻倍")
+	// 5. GenerateDailyDraft must NOT duplicate a subject already on the target day ("顺延不翻倍")
+	// Use an explicit future date so the >=21:00 "plan tomorrow" rule never shifts targetDate away.
+	futureDay := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
+	_, _ = st.UpsertDailyBlock(model.DailyBlock{
+		Date:      futureDay,
+		Slot:      model.SlotMorning,
+		Title:     "资料分析（冲28min/80%+）",
+		TargetMin: 30,
+		Status:    model.BlockCarried,
+		Source:    "muse",
+	})
 	_, _ = st.CreatePlanTask(model.PlanTask{
 		PlanID:         plan.ID,
 		Code:           "T2",
 		Title:          "言语与判断（稳75%+）",
 		TargetDailyMin: 45,
 	})
-	prop, err := srv.assistant.GenerateDailyDraft(t.Context(), today, "builtin")
+	prop, err := srv.assistant.GenerateDailyDraft(t.Context(), futureDay, "builtin")
 	if err != nil {
 		t.Fatalf("GenerateDailyDraft: %v", err)
 	}

@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the engine version reported by /api/status.
-const Version = "0.9.0"
+const Version = "0.9.1"
 
 // DayRolloverHour is the local clock hour (04:00) at which a physiological day begins.
 const DayRolloverHour = 4

@@ -31,6 +31,15 @@ Backend::Backend(QObject *parent)
         }
     });
 
+    m_musePollTimer.setInterval(5000);
+    connect(&m_musePollTimer, &QTimer::timeout, this, [this] {
+        m_musePollTicks++;
+        fetchOrbit();
+        if (m_musePollTicks >= 12) {
+            stopMusePoll();
+        }
+    });
+
     if (!qEnvironmentVariableIsSet("HOURGLASS_NO_AUTO_FETCH")) {
         QTimer::singleShot(0, this, &Backend::refresh);
         m_pollTimer.start();
@@ -99,12 +108,15 @@ QString Backend::categoryLabel(const QString &cat) {
 }
 
 QString Backend::categoryColor(const QString &cat) {
-    if (cat == "work") return QStringLiteral("#C86B3C");
-    if (cat == "study") return QStringLiteral("#3B7A57");
-    if (cat == "leisure") return QStringLiteral("#A8556B");
-    if (cat == "social") return QStringLiteral("#4C78A8");
-    if (cat == "tools") return QStringLiteral("#8C7B6B");
-    return QStringLiteral("#7A756E");
+    if (cat == "work") return QStringLiteral("#3B82F6");
+    if (cat == "study") return QStringLiteral("#10B981");
+    if (cat == "leisure") return QStringLiteral("#E5484D");
+    if (cat == "social") return QStringLiteral("#8B5CF6");
+    if (cat == "tools") return QStringLiteral("#64748B");
+    if (cat == "meal") return QStringLiteral("#F59E0B");
+    if (cat == "sleep") return QStringLiteral("#6366F1");
+    if (cat == "exercise") return QStringLiteral("#22C55E");
+    return QStringLiteral("#71717A");
 }
 
 QString Backend::daysLeftText(const QString &deadline) {
@@ -930,29 +942,100 @@ void Backend::fetchOrbit() {
                      m_weekRhythm.append(v.toObject().toVariantMap());
                  }
 
-                 m_pendingProposals.clear();
-                 for (const QJsonValue &v : obj.value("pendingProposals").toArray()) {
-                     const QJsonObject p = v.toObject();
-                     QVariantMap m;
-                     m["id"] = p.value("id").toString();
-                     const QString author = p.value("author").toString();
-                     m["authorLabel"] = (author == "builtin" || author.isEmpty()) ? QStringLiteral("沙漏助手") : author;
-                     m["summary"] = p.value("summary").toString();
-                     m["opCount"] = p.value("ops").toArray().size();
-                     QVariantList previewOps;
-                     for (const QJsonValue &ov : p.value("ops").toArray()) {
-                         const QJsonObject op = ov.toObject();
-                         if (op.value("op").toString() == "upsert_block") {
-                             QVariantMap pm;
-                             pm["date"] = op.value("date").toString();
-                             pm["slotLabel"] = slotLabelCN(op.value("slot").toString());
-                             pm["title"] = op.value("title").toString();
-                             pm["targetMin"] = op.value("targetMin").toInt();
-                             previewOps.append(pm);
+                 auto parseProposalList = [](const QJsonArray &arr) -> QVariantList {
+                     QVariantList out;
+                     for (const QJsonValue &v : arr) {
+                         const QJsonObject p = v.toObject();
+                         QVariantMap m;
+                         m["id"] = p.value("id").toString();
+                         m["scope"] = p.value("scope").toString(QStringLiteral("today"));
+                         const QString author = p.value("author").toString();
+                         m["authorLabel"] = (author == "builtin" || author.isEmpty()) ? QStringLiteral("沙漏助手") : author;
+                         m["summary"] = p.value("summary").toString();
+                         m["opCount"] = p.value("ops").toArray().size();
+                         QVariantList previewOps;
+                         QString bpTitle;
+                         QString bpGuardrail;
+                         QVariantList bpTasks;
+                         for (const QJsonValue &ov : p.value("ops").toArray()) {
+                             const QJsonObject op = ov.toObject();
+                             if (op.value("op").toString() == "upsert_block") {
+                                 QVariantMap pm;
+                                 pm["date"] = op.value("date").toString();
+                                 pm["slotLabel"] = slotLabelCN(op.value("slot").toString());
+                                 pm["title"] = op.value("title").toString();
+                                 pm["targetMin"] = op.value("targetMin").toInt();
+                                 previewOps.append(pm);
+                             }
+                             if (op.contains("blueprint") && op.value("blueprint").isObject()) {
+                                 const QJsonObject bp = op.value("blueprint").toObject();
+                                 bpTitle = bp.value("title").toString();
+                                 bpGuardrail = bp.value("guardrail").toString();
+                                 int idx = 1;
+                                 for (const QJsonValue &tv : bp.value("tasks").toArray()) {
+                                     const QJsonObject t = tv.toObject();
+                                     QVariantMap tm;
+                                     const QString code = t.value("code").toString();
+                                     tm["code"] = code.isEmpty() ? QStringLiteral("T%1").arg(idx) : code;
+                                     tm["title"] = t.value("title").toString();
+                                     tm["groupName"] = t.value("groupName").toString();
+                                     tm["targetDailyMin"] = t.value("targetDailyMin").toInt();
+                                     bpTasks.append(tm);
+                                     idx++;
+                                 }
+                             }
                          }
+                         m["previewOps"] = previewOps;
+                         m["blueprintTitle"] = bpTitle;
+                         m["blueprintGuardrail"] = bpGuardrail;
+                         m["blueprintTasks"] = bpTasks;
+                         out.append(m);
                      }
-                     m["previewOps"] = previewOps;
-                     m_pendingProposals.append(m);
+                     return out;
+                 };
+
+                 m_pendingProposals = parseProposalList(obj.value("pendingProposals").toArray());
+                 if (obj.contains("todayProposals")) {
+                     m_todayProposals = parseProposalList(obj.value("todayProposals").toArray());
+                 } else {
+                     m_todayProposals.clear();
+                     for (const QVariant &v : m_pendingProposals) {
+                         if (v.toMap().value("scope").toString() != "blueprint")
+                             m_todayProposals.append(v);
+                     }
+                 }
+                 if (obj.contains("blueprintProposals")) {
+                     m_blueprintProposals = parseProposalList(obj.value("blueprintProposals").toArray());
+                 } else {
+                     m_blueprintProposals.clear();
+                     for (const QVariant &v : m_pendingProposals) {
+                         if (v.toMap().value("scope").toString() == "blueprint")
+                             m_blueprintProposals.append(v);
+                     }
+                 }
+
+                 const QJsonObject mb = obj.value("museBrief").toObject();
+                 m_museBrief = mb.value("content").toString();
+                 m_museBriefAuthor = mb.value("author").toString(QStringLiteral("Muse"));
+
+                 const QJsonObject tmr = obj.value("todayMuseReply").toObject();
+                 m_todayMuseReply = tmr.value("content").toString();
+                 m_todayMuseReplyAuthor = tmr.value("author").toString(QStringLiteral("Muse"));
+
+                 const QJsonObject bmr = obj.value("blueprintMuseReply").toObject();
+                 m_blueprintMuseReply = bmr.value("content").toString();
+                 m_blueprintMuseReplyAuthor = bmr.value("author").toString(QStringLiteral("Muse"));
+
+                 if (m_waitingMuse) {
+                     const QVariantList &scopedProps = (m_musePollScope == "blueprint") ? m_blueprintProposals : m_todayProposals;
+                     const QString topPropId = scopedProps.isEmpty() ? QString() : scopedProps.first().toMap().value("id").toString();
+                     const QString curReply = (m_musePollScope == "blueprint") ? m_blueprintMuseReply : m_todayMuseReply;
+                     const bool gotProp = !topPropId.isEmpty() && topPropId != m_museBaselinePropId;
+                     const bool gotReply = !curReply.isEmpty() && curReply != m_museBaselineReply;
+                     const bool gotBrief = (m_musePollScope == "today") && !m_museBrief.isEmpty() && m_museBrief != m_museBaselineBrief;
+                     if (gotProp || gotReply || gotBrief) {
+                         stopMusePoll();
+                     }
                  }
 
                  const QJsonObject g = obj.value("guardrails").toObject();
@@ -1049,6 +1132,7 @@ void Backend::applyProposal(const QString &proposalId) {
                  if (ok) {
                      setStatusMessage(QStringLiteral("草案已应用到轨道并同步云端"));
                      fetchOrbit();
+                     fetchPlan();
                  } else {
                      setStatusMessage(QStringLiteral("应用草案失败：") + err);
                  }
@@ -1068,19 +1152,59 @@ void Backend::rejectProposal(const QString &proposalId) {
              });
 }
 
-void Backend::say(const QString &text, const QString &intent) {
+void Backend::startMusePoll(const QString &scope) {
+    m_musePollScope = scope;
+    m_musePollTicks = 0;
+    const QVariantList &scopedProps = (scope == "blueprint") ? m_blueprintProposals : m_todayProposals;
+    m_museBaselinePropId = scopedProps.isEmpty() ? QString() : scopedProps.first().toMap().value("id").toString();
+    m_museBaselineReply = (scope == "blueprint") ? m_blueprintMuseReply : m_todayMuseReply;
+    m_museBaselineBrief = m_museBrief;
+    m_waitingMuse = true;
+    m_musePollTimer.start();
+    emit changed();
+}
+
+void Backend::stopMusePoll() {
+    m_musePollTimer.stop();
+    m_musePollTicks = 0;
+    if (m_waitingMuse) {
+        m_waitingMuse = false;
+        emit changed();
+    }
+}
+
+void Backend::dismissMuseReply(const QString &scope) {
+    const QString cleanScope = (scope == "blueprint") ? QStringLiteral("blueprint") : QStringLiteral("today");
+    sendJson("POST", QStringLiteral("/api/orbit/muse-reply/dismiss"), QJsonObject{{"scope", cleanScope}},
+             [this, cleanScope](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     if (cleanScope == "blueprint")
+                         m_blueprintMuseReply.clear();
+                     else
+                         m_todayMuseReply.clear();
+                     emit changed();
+                 } else {
+                     setStatusMessage(QStringLiteral("关闭回信失败：") + err);
+                 }
+             });
+}
+
+void Backend::say(const QString &text, const QString &intent, const QString &scope) {
     const QString clean = text.trimmed();
     if (clean.isEmpty() || m_orbitBusy)
         return;
+    const QString cleanIntent = intent.isEmpty() ? QStringLiteral("auto") : intent;
+    const QString cleanScope = (scope == "blueprint") ? QStringLiteral("blueprint") : QStringLiteral("today");
     m_orbitBusy = true;
     emit changed();
     QJsonObject body{
         {"text", clean},
-        {"intent", intent.isEmpty() ? QStringLiteral("auto") : intent},
+        {"intent", cleanIntent},
+        {"scope", cleanScope},
         {"date", m_date},
     };
     sendJson("POST", QStringLiteral("/api/say"), body,
-             [this](bool ok, const QJsonObject &obj, const QString &err) {
+             [this, cleanIntent, cleanScope](bool ok, const QJsonObject &obj, const QString &err) {
                  m_orbitBusy = false;
                  if (ok) {
                      const QString gotIntent = obj.value("intent").toString();
@@ -1092,6 +1216,9 @@ void Backend::say(const QString &text, const QString &intent) {
                          setStatusMessage(msg.isEmpty() ? QStringLiteral("已处理") : msg);
                          fetchOrbit();
                          fetchTimeline();
+                         if (cleanIntent == "muse" || gotIntent == "muse" || (gotIntent == "change" && !obj.contains("proposal"))) {
+                             startMusePoll(cleanScope);
+                         }
                      }
                  } else {
                      setStatusMessage(QStringLiteral("发送失败：") + err);
@@ -1136,11 +1263,17 @@ void Backend::generateGoalBlueprint(const QString &text, bool immediate) {
         {"date", m_date},
     };
     sendJson("POST", QStringLiteral("/api/goals/generate"), body,
-             [this](bool ok, const QJsonObject &obj, const QString &err) {
+             [this, immediate](bool ok, const QJsonObject &obj, const QString &err) {
                  m_orbitBusy = false;
                  if (ok) {
                      const QString msg = obj.value("message").toString();
-                     setStatusMessage(msg.isEmpty() ? QStringLiteral("已生成蓝图草案，请回「今天」确认") : msg);
+                     if (obj.contains("proposal")) {
+                         setStatusMessage(msg.isEmpty() ? QStringLiteral("新蓝图草案已就地生成，请在下方确认应用") : msg);
+                     } else {
+                         setStatusMessage(msg.isEmpty() ? QStringLiteral("已交给 Muse 规划，正在等待响应…") : msg);
+                         if (!immediate)
+                             startMusePoll(QStringLiteral("blueprint"));
+                     }
                      fetchOrbit();
                  } else {
                      setStatusMessage(QStringLiteral("生成失败：") + err);
