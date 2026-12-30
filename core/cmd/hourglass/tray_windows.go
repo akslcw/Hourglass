@@ -4,21 +4,29 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/akslcw/hourglass/internal/model"
 )
 
 const (
 	wmDestroy     = 0x0002
 	wmCommand     = 0x0111
+	wmHotKey      = 0x0312
 	wmUser        = 0x0400
 	wmTrayIcon    = wmUser + 1
-	wmLButtonUp   = 0x0202
+	wmShowPopover = wmUser + 2
+	wmUpdateTip   = wmUser + 3
 	wmRButtonUp   = 0x0205
 	wmLButtonDbl  = 0x0203
 
@@ -35,16 +43,30 @@ const (
 	lrDefaultSize  = 0x00000040
 
 	mfString    = 0x00000000
+	mfChecked   = 0x00000008
 	mfSeparator = 0x00000800
 
 	tpmRightButton = 0x0002
 	tpmBottomAlign = 0x0020
 
-	trayCmdOpenWidget = 1001
-	trayCmdSyncNow    = 1002
-	trayCmdPause30    = 1003
-	trayCmdResume     = 1004
-	trayCmdQuit       = 1005
+	modAlt   = 0x0001
+	modShift = 0x0004
+	vkKeyH   = 0x48
+	hotkeyID = 1
+
+	mbOK              = 0x00000000
+	mbYesNo           = 0x00000004
+	mbIconInformation = 0x00000040
+	idYes             = 6
+
+	trayCmdTogglePopover = 1001
+	trayCmdExpandWindow  = 1002
+	trayCmdSyncNow       = 1003
+	trayCmdPause30       = 1004
+	trayCmdResume        = 1005
+	trayCmdAutostart     = 1006
+	trayCmdCheckUpdate   = 1007
+	trayCmdQuit          = 1008
 )
 
 var (
@@ -68,6 +90,9 @@ var (
 	procDestroyMenu         = modUser32.NewProc("DestroyMenu")
 	procGetCursorPos        = modUser32.NewProc("GetCursorPos")
 	procSetForegroundWindow = modUser32.NewProc("SetForegroundWindow")
+	procRegisterHotKey      = modUser32.NewProc("RegisterHotKey")
+	procUnregisterHotKey    = modUser32.NewProc("UnregisterHotKey")
+	procMessageBoxW         = modUser32.NewProc("MessageBoxW")
 	procShellNotifyIconW    = modShell32.NewProc("Shell_NotifyIconW")
 	procGetModuleHandleW    = modKernel32.NewProc("GetModuleHandleW")
 )
@@ -114,18 +139,22 @@ var (
 	trayURL    string
 	trayCancel context.CancelFunc
 	trayHwnd   uintptr
+	tipMu      sync.Mutex
+	latestTip  = "沙漏 Hourglass · 单击弹出浮窗 (Alt+Shift+H)"
 )
 
 func loadTrayIcon() uintptr {
-	exePath, _ := os.Executable()
-	candidates := []string{}
-	if exePath != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exePath), "hourglass.ico"))
+	// 1. Prefer icon embedded directly inside hourglass.exe PE resources (ID 1).
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	if hInst != 0 {
+		h, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, 0, 0, lrDefaultSize)
+		if h != 0 {
+			return h
+		}
 	}
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		candidates = append(candidates, filepath.Join(localAppData, "Hourglass", "hourglass.ico"))
-	}
-	for _, p := range candidates {
+	// 2. Fallback to external hourglass.ico beside binary (dev builds).
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		p := filepath.Join(filepath.Dir(exePath), "hourglass.ico")
 		if _, err := os.Stat(p); err == nil {
 			ptr, _ := syscall.UTF16PtrFromString(p)
 			h, _, _ := procLoadImageW.Call(0, uintptr(unsafe.Pointer(ptr)), imageIcon, 0, 0, lrLoadFromFile|lrDefaultSize)
@@ -134,7 +163,6 @@ func loadTrayIcon() uintptr {
 			}
 		}
 	}
-	// Fallback to standard Windows application icon (IDI_APPLICATION = 32512)
 	h, _, _ := procLoadIconW.Call(0, 32512)
 	return h
 }
@@ -161,6 +189,52 @@ func postLocalAPI(path string, body string) {
 	}()
 }
 
+func checkWindowsUpdateAsync() {
+	go func() {
+		client := &http.Client{Timeout: 8 * time.Second}
+		req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/akslcw/Hourglass/releases/latest", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "Hourglass-Windows/"+model.Version)
+		resp, err := client.Do(req)
+		if err != nil {
+			showMsgBox("检查更新", "无法连接 GitHub，请稍后重试。", mbOK|mbIconInformation)
+			return
+		}
+		defer resp.Body.Close()
+		var rel struct {
+			TagName string `json:"tag_name"`
+			HTMLURL string `json:"html_url"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil || rel.TagName == "" {
+			showMsgBox("检查更新", "未能解析最新版本信息。", mbOK|mbIconInformation)
+			return
+		}
+		latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+		if latest == model.Version {
+			showMsgBox("检查更新", fmt.Sprintf("当前已是最新版本 v%s。", model.Version), mbOK|mbIconInformation)
+			return
+		}
+		ans := showMsgBox("发现新版本", fmt.Sprintf("发现新版本 v%s（当前 v%s），是否前往下载页面？", latest, model.Version), mbYesNo|mbIconInformation)
+		if ans == idYes {
+			target := rel.HTMLURL
+			if target == "" {
+				target = "https://github.com/akslcw/Hourglass/releases/latest"
+			}
+			openURLInBrowser(target)
+		}
+	}()
+}
+
+func showMsgBox(title, text string, flags uintptr) int {
+	t, _ := syscall.UTF16PtrFromString(title)
+	m, _ := syscall.UTF16PtrFromString(text)
+	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), flags)
+	return int(r)
+}
+
 func showTrayContextMenu(hwnd uintptr) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
@@ -168,17 +242,26 @@ func showTrayContextMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(menu)
 
-	addItem := func(id uintptr, label string) {
+	addItem := func(id uintptr, label string, flags uintptr) {
 		p, _ := syscall.UTF16PtrFromString(label)
-		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(p)))
+		procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(p)))
 	}
-	addItem(trayCmdOpenWidget, "打开今日轨道")
-	addItem(trayCmdSyncNow, "立即同步三端")
+	addItem(trayCmdTogglePopover, "打开 / 收起浮窗 (Alt+Shift+H)", mfString)
+	addItem(trayCmdExpandWindow, "展开为独立窗口", mfString)
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	addItem(trayCmdPause30, "暂停采集 30 分钟")
-	addItem(trayCmdResume, "恢复采集")
+	addItem(trayCmdSyncNow, "立即同步三端", mfString)
+	addItem(trayCmdPause30, "暂停采集 30 分钟", mfString)
+	addItem(trayCmdResume, "恢复采集", mfString)
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	addItem(trayCmdQuit, "退出沙漏")
+
+	autoFlags := uintptr(mfString)
+	if isAutostartEnabled() {
+		autoFlags |= mfChecked
+	}
+	addItem(trayCmdAutostart, "开机静默自启", autoFlags)
+	addItem(trayCmdCheckUpdate, fmt.Sprintf("检查更新 (v%s)", model.Version), mfString)
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	addItem(trayCmdQuit, "退出沙漏", mfString)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -186,26 +269,70 @@ func showTrayContextMenu(hwnd uintptr) {
 	procTrackPopupMenu.Call(menu, tpmRightButton|tpmBottomAlign, uintptr(pt.x), uintptr(pt.y), 0, hwnd, 0)
 }
 
+func updateTrayTooltip(hwnd uintptr) {
+	tipMu.Lock()
+	text := latestTip
+	tipMu.Unlock()
+
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hwnd = hwnd
+	nid.uID = 1
+	nid.uFlags = nifTip
+	u16, _ := syscall.UTF16FromString(text)
+	copy(nid.szTip[:], u16)
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
 func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	switch uMsg {
 	case wmTrayIcon:
 		switch uint32(lParam) {
 		case wmLButtonUp, wmLButtonDbl:
-			go openWindowsAppWindow(trayURL)
+			if appPopover != nil {
+				appPopover.toggle()
+			}
 		case wmRButtonUp:
 			showTrayContextMenu(hwnd)
 		}
 		return 0
+
+	case wmShowPopover:
+		if appPopover != nil {
+			appPopover.show(false)
+		}
+		return 0
+
+	case wmUpdateTip:
+		updateTrayTooltip(hwnd)
+		return 0
+
+	case wmHotKey:
+		if int(wParam) == hotkeyID && appPopover != nil {
+			appPopover.toggle()
+		}
+		return 0
+
 	case wmCommand:
 		switch uint16(wParam & 0xffff) {
-		case trayCmdOpenWidget:
-			go openWindowsAppWindow(trayURL)
+		case trayCmdTogglePopover:
+			if appPopover != nil {
+				appPopover.toggle()
+			}
+		case trayCmdExpandWindow:
+			if appPopover != nil {
+				appPopover.show(true)
+			}
 		case trayCmdSyncNow:
 			postLocalAPI("/api/sync/now", "")
 		case trayCmdPause30:
 			postLocalAPI("/api/pause", `{"minutes":30}`)
 		case trayCmdResume:
 			postLocalAPI("/api/resume", "")
+		case trayCmdAutostart:
+			_ = setAutostartEnabled(!isAutostartEnabled())
+		case trayCmdCheckUpdate:
+			checkWindowsUpdateAsync()
 		case trayCmdQuit:
 			if trayCancel != nil {
 				trayCancel()
@@ -213,7 +340,12 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 			procDestroyWindow.Call(hwnd)
 		}
 		return 0
+
 	case wmDestroy:
+		procUnregisterHotKey.Call(hwnd, hotkeyID)
+		if appPopover != nil {
+			appPopover.destroy()
+		}
 		var nid notifyIconDataW
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hwnd = hwnd
@@ -226,8 +358,60 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	return r
 }
 
-// startSystemTray starts a silent Windows 11 notification-area icon so Hourglass
-// behaves like a lightweight taskbar widget rather than a heavy desktop app.
+func pollTrayTooltip(ctx context.Context) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	fetch := func() {
+		resp, err := client.Get(trayURL + "/api/bar")
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		var bar struct {
+			DoneBlocks   int  `json:"doneBlocks"`
+			TotalBlocks  int  `json:"totalBlocks"`
+			FocusMin     int  `json:"focusMin"`
+			Paused       bool `json:"paused"`
+			PendingCount int  `json:"pendingCount"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&bar); err != nil {
+			return
+		}
+		var tip string
+		switch {
+		case bar.Paused:
+			tip = "沙漏 Hourglass · 采集已暂停"
+		case bar.PendingCount > 0:
+			tip = fmt.Sprintf("沙漏 · %d 条待确认草案 · 今日 %d/%d 格", bar.PendingCount, bar.DoneBlocks, bar.TotalBlocks)
+		case bar.TotalBlocks > 0:
+			tip = fmt.Sprintf("沙漏 · 今日 %d/%d 格 · 专注 %dm", bar.DoneBlocks, bar.TotalBlocks, bar.FocusMin)
+		default:
+			tip = fmt.Sprintf("沙漏 · 今日专注 %dm · 单击弹出浮窗", bar.FocusMin)
+		}
+		tipMu.Lock()
+		changed := tip != latestTip
+		latestTip = tip
+		tipMu.Unlock()
+		if changed && trayHwnd != 0 {
+			procPostMessageW.Call(trayHwnd, wmUpdateTip, 0, 0)
+		}
+	}
+
+	time.Sleep(2 * time.Second)
+	fetch()
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fetch()
+		}
+	}
+}
+
+// startSystemTray starts a silent Windows 11 notification-area icon + native WebView2
+// bottom-right popover (like Omarchy's top-bar widget), staying off the taskbar until expanded.
 func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc) {
 	trayURL = clientURLFromAddr(addr)
 	trayCancel = cancel
@@ -235,6 +419,17 @@ func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+
+		// Enable Per-Monitor DPIv2 awareness (-4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+		if procSetProcessDpiCtx.Find() == nil {
+			procSetProcessDpiCtx.Call(^uintptr(3))
+		}
+		// Initialize STA COM for WebView2 on this UI thread (COINIT_APARTMENTTHREADED = 2)
+		if procCoInitializeEx.Find() == nil {
+			procCoInitializeEx.Call(0, 2)
+		}
+
+		appPopover = &popoverHost{url: trayURL}
 
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		className, _ := syscall.UTF16PtrFromString("HourglassTrayWindowClass")
@@ -260,6 +455,9 @@ func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc
 		}
 		trayHwnd = hwnd
 
+		// Register global hotkey Alt+Shift+H to toggle popover from anywhere.
+		procRegisterHotKey.Call(hwnd, hotkeyID, modAlt|modShift, vkKeyH)
+
 		var nid notifyIconDataW
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hwnd = hwnd
@@ -267,9 +465,20 @@ func startSystemTray(ctx context.Context, addr string, cancel context.CancelFunc
 		nid.uFlags = nifMessage | nifIcon | nifTip
 		nid.uCallbackMessage = wmTrayIcon
 		nid.hIcon = loadTrayIcon()
-		tip, _ := syscall.UTF16FromString("沙漏 Hourglass · 单击打开今日轨道")
+		tip, _ := syscall.UTF16FromString(latestTip)
 		copy(nid.szTip[:], tip)
 		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+
+		go pollTrayTooltip(ctx)
+
+		if startWithWindowOpen {
+			go func() {
+				time.Sleep(550 * time.Millisecond)
+				if trayHwnd != 0 {
+					procPostMessageW.Call(trayHwnd, wmShowPopover, 0, 0)
+				}
+			}()
+		}
 
 		go func() {
 			<-ctx.Done()

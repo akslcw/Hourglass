@@ -286,6 +286,14 @@ func DefaultDataDir() string {
 		return filepath.Join(d, "hourglass")
 	}
 	if runtime.GOOS == "windows" {
+		// Portable mode: if a "portable" marker file sits beside hourglass.exe,
+		// store data alongside the binary in ./data.
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			dir := filepath.Dir(exe)
+			if _, err := os.Stat(filepath.Join(dir, "portable")); err == nil {
+				return filepath.Join(dir, "data")
+			}
+		}
 		if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
 			return filepath.Join(cfg, "Hourglass")
 		}

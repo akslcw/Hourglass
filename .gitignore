@@ -9,7 +9,7 @@ Thumbs.db
 
 # Go
 /core/bin/
-/core/cmd/hourglass-setup/assets/hourglass.exe
+/core/cmd/hourglass/rsrc_*.syso
 /bin/
 *.exe
 *.test
