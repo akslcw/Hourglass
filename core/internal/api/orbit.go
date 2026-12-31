@@ -412,6 +412,9 @@ func (srv *Server) orbitETag(date string, loc *time.Location) string {
 }
 
 func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
+	if srv.assistant != nil {
+		srv.assistant.MaybeAutoClassifyAsync()
+	}
 	date := r.URL.Query().Get("date")
 	loc := time.Local
 	if tzStr := strings.TrimSpace(r.URL.Query().Get("tzOffsetMin")); tzStr != "" {
@@ -449,12 +452,7 @@ func (srv *Server) handleGetBar(w http.ResponseWriter, r *http.Request) {
 
 	cfg := assistant.LoadConfig(srv.store)
 	dayView, _ := timeline.LoadDay(srv.store, date, now, srv.tracker.OpenSpan(), cfg.OfflineGapMinutes)
-	var driftMs int64
-	for _, ct := range dayView.Totals {
-		if ct.Category == model.CatLeisure || ct.Category == model.CatSocial {
-			driftMs += ct.DurationMs
-		}
-	}
+	driftMs := timeline.UnboundDriftMs(dayView)
 	driftLimitMin, _, _ := srv.loadGuardrails()
 	driftMin := int(driftMs / 60000)
 

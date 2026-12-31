@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akslcw/hourglass/internal/model"
@@ -273,9 +274,24 @@ type TestResult struct {
 
 // Service orchestrates assistant endpoints.
 type Service struct {
-	store      *store.Store
-	httpClient *http.Client
-	openSpanFn func() *model.Span
+	store          *store.Store
+	httpClient     *http.Client
+	openSpanFn     func() *model.Span
+	onRulesChanged func()
+
+	autoMu        sync.Mutex
+	autoRunning   bool
+	lastAutoCheck time.Time
+	lastAutoRun   time.Time
+	autoSeen      map[string]time.Time
+}
+
+// SetOnRulesChanged registers an optional hook invoked whenever AI classification
+// updates category rules or reclassifies spans (e.g., to reload live tracker rules).
+func (svc *Service) SetOnRulesChanged(fn func()) {
+	svc.autoMu.Lock()
+	svc.onRulesChanged = fn
+	svc.autoMu.Unlock()
 }
 
 // New creates an assistant Service.

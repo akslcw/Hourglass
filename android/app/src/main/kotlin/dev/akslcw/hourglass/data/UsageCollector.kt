@@ -283,9 +283,9 @@ object UsageCollector {
   private fun classifyPackage(pkg: String, label: String): String {
     val hay = "$pkg $label".lowercase()
     return when {
-      hay.containsAny("bili", "douyin", "tiktok", "youtube", "netflix", "iqiyi", "youku", "kuaishou", "spotify", "netease.cloudmusic", "qqmusic", "game", "genshin", "mihoyo", "steam", "twitch", "xiaohongshu", "xhs", "zhihu", "reddit") -> "leisure"
-      hay.containsAny("tencent.mm", "wechat", "微信", "tencent.mobileqq", "qq", "telegram", "discord", "whatsapp", "slack", "feishu", "lark", "dingtalk", "weibo", "twitter", "x.com", "instagram") -> "social"
-      hay.containsAny("anki", "duolingo", "kindle", "weread", "微信读书", "obsidian", "notion", "coursera", "udemy", "shanbay", "eudic", "read", "book", "pdf", "academic") -> "study"
+      hay.containsAny("aweme", "douyin", "抖音", "tiktok", "bili", "danmaku", "红果", "短剧", "tsukimi", "youtube", "netflix", "iqiyi", "youku", "kuaishou", "spotify", "netease.cloudmusic", "qqmusic", "tslgame", "narakabladepoint", "game", "genshin", "mihoyo", "steam", "twitch") -> "leisure"
+      hay.containsAny("tencent.mm", "wechat", "微信", "tencent.mobileqq", "qq", "telegram", "discord", "whatsapp", "slack", "feishu", "lark", "dingtalk", "weibo", "微博", "xiaohongshu", "xhs", "小红书", "xiaoheihe", "小黑盒", "reddit", "twitter", "x.com", "instagram") -> "social"
+      hay.containsAny("fenbi", "粉笔", "zhihu", "知乎", "aipaper", "folio", "anki", "duolingo", "kindle", "weread", "微信读书", "obsidian", "notion", "coursera", "udemy", "shanbay", "eudic", "read", "book", "pdf", "academic") -> "study"
       hay.containsAny("termux", "github", "vscode", "mail", "gmail", "outlook", "docs", "sheets", "wps", "office", "calendar", "linear", "jira") -> "work"
       hay.containsAny("settings", "calculator", "clock", "files", "camera", "gallery", "maps", "amap", "baidu.map", "chrome", "firefox", "browser") -> "tools"
       else -> "other"

@@ -1,6 +1,6 @@
 GO := mise exec -- go
 BIN_DIR := bin
-VERSION ?= 0.9.2
+VERSION ?= 0.9.3
 
 .PHONY: web build build-core build-windows build-android test run install-service install-plugin
 

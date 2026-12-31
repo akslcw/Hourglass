@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/akslcw/hourglass/internal/model"
+	"github.com/akslcw/hourglass/internal/timeline"
 )
 
 // ClassifiedAppItem summarizes one app/site reclassified by the task-aware AI classifier.
@@ -278,11 +279,7 @@ SELECT app, site, lbl, category, dur FROM (
 			if t.Status != model.TaskStatusActive || strings.TrimSpace(t.MatchPattern) == "" {
 				continue
 			}
-			for _, rawKw := range strings.Split(t.MatchPattern, ",") {
-				kw := strings.ToLower(strings.TrimSpace(rawKw))
-				if len(kw) < 2 {
-					continue
-				}
+			for _, kw := range model.SplitMatchKeywords(t.MatchPattern) {
 				if strings.Contains(haystack, kw) {
 					cat := model.CatStudy
 					if isWorkTask(t) {
@@ -339,6 +336,7 @@ SELECT app, site, lbl, category, dur FROM (
 		Classified: []ClassifiedAppItem{},
 		UsedAI:     usedAI,
 	}
+	rulesChanged := false
 	for _, c := range cands {
 		dec, ok := decisions[c.key]
 		if !ok || dec.category == "" || dec.category == model.CatOther {
@@ -368,6 +366,7 @@ SELECT app, site, lbl, category, dur FROM (
 				Label:      ruleLabel,
 			}); err == nil {
 				existingRuleByKey[ruleKey] = created
+				rulesChanged = true
 			}
 		} else if existing.Category != dec.category {
 			// Replace stale misclassified rule with the new task-aware decision
@@ -380,6 +379,7 @@ SELECT app, site, lbl, category, dur FROM (
 				Label:      ruleLabel,
 			}); err == nil {
 				existingRuleByKey[ruleKey] = created
+				rulesChanged = true
 			}
 		}
 
@@ -401,5 +401,122 @@ SELECT app, site, lbl, category, dur FROM (
 		})
 		res.TotalSpans += updated
 	}
+	if rulesChanged || res.TotalSpans > 0 {
+		svc.autoMu.Lock()
+		cb := svc.onRulesChanged
+		svc.autoMu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	}
 	return res, nil
+}
+
+const (
+	autoClassifyMinDurMs  int64 = 180_000 // 3 minutes of unseen 'other' activity today
+	autoClassifyCheckGap        = 2 * time.Minute
+	autoClassifyRunGap          = 10 * time.Minute
+	autoClassifySeenTTL         = 12 * time.Hour
+)
+
+// MaybeAutoClassifyAsync checks (with debouncing and deduplication) whether today
+// has any unseen category='other' app/site accumulating >= 3 minutes, and if so runs
+// ClassifyOtherAppsWithAI asynchronously so new apps are routed into rules automatically
+// without blocking HTTP requests or wasting repeated LLM calls.
+func (svc *Service) MaybeAutoClassifyAsync() {
+	if svc == nil || svc.store == nil {
+		return
+	}
+	now := time.Now()
+	svc.autoMu.Lock()
+	if svc.autoRunning ||
+		(!svc.lastAutoCheck.IsZero() && now.Sub(svc.lastAutoCheck) < autoClassifyCheckGap) ||
+		(!svc.lastAutoRun.IsZero() && now.Sub(svc.lastAutoRun) < autoClassifyRunGap) {
+		svc.autoMu.Unlock()
+		return
+	}
+	svc.autoRunning = true
+	svc.lastAutoCheck = now
+	svc.autoMu.Unlock()
+
+	go func() {
+		defer func() {
+			svc.autoMu.Lock()
+			svc.autoRunning = false
+			svc.autoMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		_, _, _ = svc.AutoClassifyIfNeeded(ctx)
+	}()
+}
+
+// AutoClassifyIfNeeded inspects today's 'other' spans >= 3 minutes for unseen apps/sites.
+// Returns (result, triggered, err). Safe for direct synchronous testing.
+func (svc *Service) AutoClassifyIfNeeded(ctx context.Context) (ClassifyAIResult, bool, error) {
+	if svc == nil || svc.store == nil {
+		return ClassifyAIResult{}, false, nil
+	}
+	now := time.Now()
+	todayStr := model.PhysiologicalDate(now)
+	dayStart, _, err := timeline.DayBounds(todayStr, time.Local)
+	if err != nil {
+		return ClassifyAIResult{}, false, err
+	}
+
+	rows, err := svc.store.DB().Query(`
+SELECT app, COALESCE(site, '') AS site, SUM(ended_at - started_at) AS dur
+FROM activity_spans
+WHERE deleted=0 AND category='other' AND started_at >= ? AND app != ''
+GROUP BY app, COALESCE(site, '')
+HAVING dur >= ?
+ORDER BY dur DESC
+LIMIT 20`, dayStart.UnixMilli(), autoClassifyMinDurMs)
+	if err != nil {
+		return ClassifyAIResult{}, false, err
+	}
+	var unseenKeys []string
+	svc.autoMu.Lock()
+	if svc.autoSeen == nil {
+		svc.autoSeen = make(map[string]time.Time)
+	}
+	for k, ts := range svc.autoSeen {
+		if now.Sub(ts) > 24*time.Hour {
+			delete(svc.autoSeen, k)
+		}
+	}
+	for rows.Next() {
+		var app, site string
+		var durMs int64
+		if err := rows.Scan(&app, &site, &durMs); err != nil {
+			continue
+		}
+		appL := strings.ToLower(strings.TrimSpace(app))
+		siteT := strings.TrimSpace(site)
+		if isGenericBrowser(appL) && siteT == "" {
+			continue
+		}
+		if isGenericBrowser(appL) && (strings.EqualFold(siteT, "Firefox") || (strings.Contains(strings.ToLower(siteT), "microsoft") && strings.Contains(strings.ToLower(siteT), "edge"))) {
+			continue
+		}
+		key := appL + "|" + strings.ToLower(siteT)
+		if ts, seen := svc.autoSeen[key]; seen && now.Sub(ts) < autoClassifySeenTTL {
+			continue
+		}
+		unseenKeys = append(unseenKeys, key)
+	}
+	rows.Close()
+
+	if len(unseenKeys) == 0 {
+		svc.autoMu.Unlock()
+		return ClassifyAIResult{}, false, nil
+	}
+	for _, k := range unseenKeys {
+		svc.autoSeen[k] = now
+	}
+	svc.lastAutoRun = now
+	svc.autoMu.Unlock()
+
+	res, err := svc.ClassifyOtherAppsWithAI(ctx)
+	return res, true, err
 }

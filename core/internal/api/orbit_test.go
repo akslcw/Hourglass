@@ -1121,3 +1121,94 @@ func TestAgentInboxHookZeroContentAndMuseFlow(t *testing.T) {
 		t.Fatalf("expected blueprintMuseReply cleared when blueprintProposal arrives, got %+v", orbScoped2.BlueprintMuseReply)
 	}
 }
+
+func TestBarOrbitDriftParityAndAutoClassifyDedup(t *testing.T) {
+	srv, st := newTestOrbitServer(t)
+	srv.cloudMode = false
+	srv.headless = false
+	today := model.PhysiologicalDate(time.Now())
+	nowMs := time.Now().UnixMilli()
+
+	// 1. Multi-keyword PlanTask binds a social segment ("小黑盒" not bound, "粉笔" bound)
+	plan, _ := st.UpsertActiveStagePlan("测试蓝图", "控刷屏")
+	_, _ = st.CreatePlanTask(model.PlanTask{
+		PlanID:         plan.ID,
+		Code:           "T1",
+		Title:          "行测刷题",
+		TargetDailyMin: 60,
+		MatchPattern:   "夸克，粉笔,行测",
+	})
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-bound-social",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 50*60_000,
+		EndedAt:   nowMs - 30*60_000, // 20m bound via "粉笔" -> NOT drift
+		App:       "com.fenbi.chat",
+		Title:     "粉笔模考讨论",
+		Label:     "粉笔",
+		Category:  model.CatSocial,
+		Platform:  "android",
+	})
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-unbound-leisure",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 25*60_000,
+		EndedAt:   nowMs - 10*60_000, // 15m unbound leisure -> drift = 15m
+		App:       "com.ss.android.ugc.aweme",
+		Title:     "抖音",
+		Label:     "抖音",
+		Category:  model.CatLeisure,
+		Platform:  "android",
+	})
+
+	reqOrb := httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today, nil)
+	recOrb := httptest.NewRecorder()
+	srv.ServeHTTP(recOrb, reqOrb)
+	var orbResp struct {
+		Guardrails struct {
+			DriftMin int `json:"driftMin"`
+		} `json:"guardrails"`
+	}
+	_ = json.Unmarshal(recOrb.Body.Bytes(), &orbResp)
+
+	reqBar := httptest.NewRequest(http.MethodGet, "/api/bar", nil)
+	recBar := httptest.NewRecorder()
+	srv.ServeHTTP(recBar, reqBar)
+	var barResp struct {
+		DriftMin int `json:"driftMin"`
+	}
+	_ = json.Unmarshal(recBar.Body.Bytes(), &barResp)
+
+	if orbResp.Guardrails.DriftMin != 15 || barResp.DriftMin != 15 {
+		t.Fatalf("expected /api/orbit (%d) and /api/bar (%d) driftMin to both equal 15\norbit(%d)=%s\nbar(%d)=%s",
+			orbResp.Guardrails.DriftMin, barResp.DriftMin, recOrb.Code, recOrb.Body.String(), recBar.Code, recBar.Body.String())
+	}
+
+	// 2. Unseen 'other' app >= 3m triggers AutoClassifyIfNeeded once, learns rule, and deduplicates repeat calls
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-other-drama",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 9*60_000,
+		EndedAt:   nowMs - 4*60_000, // 5m 'other' -> triggers auto-classify
+		App:       "com.phoenix.read",
+		Title:     "红果免费短剧",
+		Label:     "红果免费短剧",
+		Category:  model.CatOther,
+		Platform:  "android",
+	})
+	res1, triggered1, err := srv.assistant.AutoClassifyIfNeeded(t.Context())
+	if err != nil {
+		t.Fatalf("AutoClassifyIfNeeded #1: %v", err)
+	}
+	if !triggered1 || res1.TotalSpans == 0 {
+		t.Fatalf("expected auto-classify to trigger and reclassify 红果免费短剧, got triggered=%v res=%+v", triggered1, res1)
+	}
+	// Second immediate call must NOT trigger again (seen dedup + reclassified out of 'other')
+	_, triggered2, err := srv.assistant.AutoClassifyIfNeeded(t.Context())
+	if err != nil {
+		t.Fatalf("AutoClassifyIfNeeded #2: %v", err)
+	}
+	if triggered2 {
+		t.Fatalf("expected second AutoClassifyIfNeeded call to be deduplicated (triggered=false)")
+	}
+}

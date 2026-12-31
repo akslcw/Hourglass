@@ -164,6 +164,21 @@ func LoadDay(s *store.Store, dateStr string, now time.Time, openSpan *model.Span
 	return loadDayWithContext(s, dateStr, now, openSpan, offlineGapMinutes, tasks, platforms)
 }
 
+// UnboundDriftMs returns the total duration (ms) of non-offline leisure/social
+// segments in dv that are not bound to any active PlanTask.
+func UnboundDriftMs(dv DayView) int64 {
+	var total int64
+	for _, seg := range dv.Segments {
+		if seg.Kind == "offline" || seg.TaskID != "" {
+			continue
+		}
+		if seg.Category == model.CatLeisure || seg.Category == model.CatSocial {
+			total += seg.DurationMs
+		}
+	}
+	return total
+}
+
 func loadDayWithContext(
 	s *store.Store,
 	dateStr string,
@@ -460,13 +475,7 @@ func BuildDayWithTasks(
 			}
 		}
 		for _, t := range autoTasks {
-			pat := strings.ToLower(strings.TrimSpace(t.MatchPattern))
-			if pat == "" {
-				continue
-			}
-			if containsFold(app, pat) || containsFold(title, pat) ||
-				containsFold(project, pat) || containsFold(site, pat) ||
-				containsFold(label, pat) {
+			if model.MatchesKeywordPattern(t.MatchPattern, app, title, project, site, label) {
 				return t.ID, t.Code, t.Title
 			}
 		}

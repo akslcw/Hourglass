@@ -11,7 +11,48 @@ import (
 )
 
 // Version is the engine version reported by /api/status.
-const Version = "0.9.2"
+const Version = "0.9.3"
+
+// SplitMatchKeywords splits a PlanTask.MatchPattern by ASCII/Chinese delimiters
+// (",", "，", ";", "；", "|") into normalized lowercase tokens of length >= 2 bytes.
+func SplitMatchKeywords(pattern string) []string {
+	if strings.TrimSpace(pattern) == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(pattern, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == '|'
+	})
+	out := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		kw := strings.ToLower(strings.TrimSpace(raw))
+		if len(kw) < 2 {
+			continue
+		}
+		out = append(out, kw)
+	}
+	return out
+}
+
+// MatchesKeywordPattern reports whether any non-empty field contains any keyword
+// from pattern (case-insensitive substring match).
+func MatchesKeywordPattern(pattern string, fields ...string) bool {
+	kws := SplitMatchKeywords(pattern)
+	if len(kws) == 0 {
+		return false
+	}
+	for _, f := range fields {
+		if f == "" {
+			continue
+		}
+		fl := strings.ToLower(f)
+		for _, kw := range kws {
+			if strings.Contains(fl, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // DayRolloverHour is the local clock hour (04:00) at which a physiological day begins.
 const DayRolloverHour = 4

@@ -34,13 +34,20 @@ func GenerateToken() (raw, hash string, err error) {
 
 // Register attaches /sync/v1/* handlers to mux.
 func Register(mux *http.ServeMux, s *store.Store) {
-	h := &handler{store: s}
+	RegisterWithHook(mux, s, nil)
+}
+
+// RegisterWithHook attaches /sync/v1/* handlers to mux and invokes onSpansPushed
+// asynchronously whenever a push accepts one or more activity_spans.
+func RegisterWithHook(mux *http.ServeMux, s *store.Store, onSpansPushed func()) {
+	h := &handler{store: s, onSpansPushed: onSpansPushed}
 	mux.HandleFunc("POST /sync/v1/push", h.handlePush)
 	mux.HandleFunc("GET /sync/v1/pull", h.handlePull)
 }
 
 type handler struct {
-	store *store.Store
+	store         *store.Store
+	onSpansPushed func()
 }
 
 func (h *handler) authenticate(r *http.Request) (model.Device, bool) {
@@ -84,6 +91,7 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 	userRules, _ := h.store.ListRules()
 
 	accepted := 0
+	acceptedSpans := 0
 	for _, ch := range req.Changes {
 		if ch.Table == "activity_spans" && ch.Row != nil {
 			if rowString(ch.Row, "device_id") == "" {
@@ -104,7 +112,13 @@ func (h *handler) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 		if applied {
 			accepted++
+			if ch.Table == "activity_spans" {
+				acceptedSpans++
+			}
 		}
+	}
+	if acceptedSpans > 0 && h.onSpansPushed != nil {
+		h.onSpansPushed()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
 }

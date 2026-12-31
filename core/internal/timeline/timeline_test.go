@@ -276,3 +276,47 @@ func TestBuildDayTopItemsMax8(t *testing.T) {
 		t.Fatalf("expected topItems capped at 8, got %d", len(dv.TopItems))
 	}
 }
+
+func TestMultiKeywordMatchPatternAndUnboundDrift(t *testing.T) {
+	loc := time.Local
+	dayStart, dayEnd, _ := DayBounds("2026-12-17", loc)
+	t10 := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	tasks := []model.PlanTask{
+		{ID: "t1", PlanID: "p1", Code: "T1", Title: "资料分析", MatchPattern: "粉笔, 行测，夸克", Status: model.TaskStatusActive, SortOrder: 1},
+	}
+	spans := []model.Span{
+		// Matches second keyword "行测" (Chinese/ASCII comma split) even though category is social -> bound, NOT drift!
+		{
+			ID:        "s-bound",
+			StartedAt: t10.UnixMilli(),
+			EndedAt:   t10.Add(30 * time.Minute).UnixMilli(),
+			App:       "com.fenbi.social",
+			Title:     "行测交流群",
+			Category:  model.CatSocial,
+			Label:     "行测",
+		},
+		// Unbound leisure -> counts toward UnboundDriftMs!
+		{
+			ID:        "s-drift",
+			StartedAt: t10.Add(40 * time.Minute).UnixMilli(),
+			EndedAt:   t10.Add(65 * time.Minute).UnixMilli(),
+			App:       "com.ss.android.ugc.aweme",
+			Title:     "抖音",
+			Category:  model.CatLeisure,
+			Label:     "抖音",
+		},
+	}
+	dv := BuildDayWithTasks("2026-12-17", dayStart, dayEnd, dayEnd.UnixMilli(), spans, nil, tasks, nil, 25)
+	if got := UnboundDriftMs(dv); got != 25*60_000 {
+		t.Fatalf("UnboundDriftMs = %d, want %d (bound social segment must not count as drift)", got, 25*60_000)
+	}
+	var boundFound bool
+	for _, seg := range dv.Segments {
+		if seg.ID == "s-bound" && seg.TaskID == "t1" {
+			boundFound = true
+		}
+	}
+	if !boundFound {
+		t.Fatalf("expected s-bound to match multi-keyword MatchPattern and bind to t1, got %+v", dv.Segments)
+	}
+}

@@ -42,6 +42,14 @@ func New(s *store.Store, tr *tracker.Tracker, asst *assistant.Service) *Server {
 		assistant: asst,
 		mux:       http.NewServeMux(),
 	}
+	if asst != nil {
+		asst.SetOnRulesChanged(func() {
+			if srv.tracker != nil {
+				_ = srv.tracker.ReloadRules()
+			}
+			srv.triggerAsyncSync()
+		})
+	}
 	srv.routes()
 	return srv
 }
@@ -163,7 +171,11 @@ func (srv *Server) routes() {
 	m.HandleFunc("GET /api/export/sqlite", srv.handleExportSQLite)
 
 	// Sync protocol
-	hgsync.Register(m, srv.store)
+	hgsync.RegisterWithHook(m, srv.store, func() {
+		if srv.assistant != nil {
+			srv.assistant.MaybeAutoClassifyAsync()
+		}
+	})
 	m.HandleFunc("POST /sync/v1/login", srv.handleSyncLogin)
 	m.HandleFunc("GET /sync/v1/summary", srv.handleSyncSummary)
 	m.HandleFunc("POST /sync/v1/plan/tasks", srv.withSyncBearer(srv.handleCreatePlanTask))

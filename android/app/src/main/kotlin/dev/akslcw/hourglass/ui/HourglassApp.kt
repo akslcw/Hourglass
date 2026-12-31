@@ -4,6 +4,16 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -29,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -234,8 +245,11 @@ private fun HourglassAppContent() {
   var bannerIsError by remember { mutableStateOf(false) }
 
   var showManualDialog by remember { mutableStateOf(false) }
-  var showSettingsSheet by remember { mutableStateOf(false) }
   var showAddTaskDialog by remember { mutableStateOf(false) }
+  val todayListState = rememberLazyListState()
+  val reviewListState = rememberLazyListState()
+  val goalsListState = rememberLazyListState()
+  val settingsListState = rememberLazyListState()
   var showImportPlanDialog by remember { mutableStateOf(false) }
   var orbitRefreshTick by remember { mutableIntStateOf(0) }
   var showAllApps by remember { mutableStateOf(false) }
@@ -494,7 +508,6 @@ private fun HourglassAppContent() {
         PadNavigationRail(
           selectedTab = selectedTab,
           onSelect = { selectedTab = it },
-          onOpenSettings = { showSettingsSheet = true },
           onQuickAdd = { selectedTab = 0 },
         )
       }
@@ -508,124 +521,24 @@ private fun HourglassAppContent() {
         .widthIn(max = if (isTablet) 960.dp else 680.dp)
         .align(Alignment.TopCenter)
 
-      if (selectedTab == 2) {
-        val goalsSurface = SurfaceIvory
-        val goalsSurfaceWarm = SurfacePill
-        val goalsHairline = HairlineWarm
-        val goalsInkPrimary = InkEspresso
-        val goalsInkSecondary = InkStone
-        val goalsInkMuted = InkSand
-        val goalsAccent = SandAccent
-        val goalsDanger = RustDanger
-        val goalsCanvas = CanvasSand
-        val goalsSage = SageOk
-        val goalsWarn = OchreWarn
-        LazyColumn(
-          modifier = contentBoxModifier,
-          contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 128.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          item(key = "goals-topbar") {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "目标",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.6).sp,
-                color = goalsInkPrimary,
-              )
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Surface(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                      if (pairing == null) showSettingsSheet = true else triggerSync()
-                    },
-                  shape = RoundedCornerShape(999.dp),
-                  color = goalsSurface,
-                  border = BorderStroke(1.dp, goalsHairline),
-                ) {
-                  val dotColor = when {
-                    syncing -> goalsAccent
-                    pairing == null -> goalsInkMuted
-                    lastSyncedAt > 0L -> goalsSage
-                    else -> goalsWarn
-                  }
-                  Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                    Text(
-                      text = if (syncing) "同步中" else if (pairing == null) "登录" else "刷新",
-                      fontSize = 11.5.sp,
-                      fontWeight = FontWeight.Medium,
-                      color = goalsInkSecondary,
-                    )
-                  }
-                }
-                Surface(
-                  modifier = Modifier.size(34.dp).clip(CircleShape).clickable { showSettingsSheet = true },
-                  shape = CircleShape,
-                  color = goalsSurface,
-                  border = BorderStroke(1.dp, goalsHairline),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Text(text = "⚙", fontSize = 15.sp, color = goalsInkSecondary)
-                  }
-                }
-              }
-            }
-          }
-
-          item(key = "goals-orbit-header") {
-            GoalsOrbitHeader(
-              refreshKey = orbitRefreshTick,
-              canvasColor = goalsCanvas,
-              surfaceColor = goalsSurface,
-              hairlineColor = goalsHairline,
-              inkPrimary = goalsInkPrimary,
-              inkMuted = goalsInkMuted,
-              accentColor = goalsAccent,
-              dangerColor = goalsDanger,
-              onChanged = {
-                orbitRefreshTick++
-                triggerSync(quiet = true)
-              },
+      AnimatedContent(
+        targetState = selectedTab,
+        modifier = Modifier.fillMaxSize(),
+        label = "peer-tab-switch",
+        transitionSpec = {
+          val dir = if (targetState >= initialState) 1 else -1
+          (fadeIn(animationSpec = tween(170, easing = FastOutSlowInEasing)) +
+            slideInHorizontally(animationSpec = tween(170, easing = FastOutSlowInEasing)) { fullWidth -> dir * (fullWidth / 28) })
+            .togetherWith(
+              fadeOut(animationSpec = tween(110, easing = FastOutLinearInEasing)) +
+                slideOutHorizontally(animationSpec = tween(140, easing = FastOutLinearInEasing)) { fullWidth -> -dir * (fullWidth / 36) },
             )
-          }
-
-          planTabItems(
-            pairing = pairing,
-            plan = mergedSummary?.plan,
-            onOpenSettings = { showSettingsSheet = true },
-            onOpenAddDialog = { showAddTaskDialog = true },
-            onOpenImportDialog = { showImportPlanDialog = true },
-            onToggleTask = { task -> toggleTaskOptimistic(task) },
-            onUpdateChecklist = { task, items -> updateChecklistOptimistic(task, items) },
-            onDeleteTask = { task ->
-              runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
-            },
-            surfaceColor = goalsSurface,
-            surfaceWarmColor = goalsSurfaceWarm,
-            hairlineColor = goalsHairline,
-            inkPrimary = goalsInkPrimary,
-            inkSecondary = goalsInkSecondary,
-            inkMuted = goalsInkMuted,
-            accentColor = goalsAccent,
-          )
-        }
-      } else {
+            .using(SizeTransform(clip = false))
+        },
+      ) { tab ->
         val tabCanvas = CanvasSand
         val tabSurface = SurfaceIvory
+        val tabSurfaceWarm = SurfacePill
         val tabHairline = HairlineWarm
         val tabInkPrimary = InkEspresso
         val tabInkSecondary = InkStone
@@ -635,84 +548,33 @@ private fun HourglassAppContent() {
         val tabWarn = OchreWarn
         val tabDanger = RustDanger
 
-        LazyColumn(
-          modifier = contentBoxModifier,
-          contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 128.dp),
-          verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-          availableUpdate?.let { upd ->
-            item(key = "ota-update-banner") {
-              Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = tabAccent.copy(alpha = 0.13f),
-                border = BorderStroke(1.dp, tabAccent.copy(alpha = 0.45f)),
+        Box(modifier = Modifier.fillMaxSize()) {
+          when (tab) {
+            2 -> {
+              LazyColumn(
+                state = goalsListState,
+                modifier = contentBoxModifier,
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                      text = "发现新版本 v${upd.versionName}",
-                      fontSize = 14.sp,
-                      fontWeight = FontWeight.SemiBold,
-                      color = tabInkPrimary,
-                    )
-                    if (upd.notes.isNotBlank()) {
-                      Text(
-                        text = upd.notes,
-                        fontSize = 12.sp,
-                        color = tabInkSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
-                  }
-                  Button(
-                    onClick = { startUpdateInstall(upd) },
-                    enabled = !downloadingUpdate,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = tabAccent, contentColor = Color.White),
-                  ) {
-                    Text(
-                      text = if (downloadingUpdate) "${(updateProgress * 100).toInt()}%" else "立即更新",
-                      fontSize = 12.sp,
-                      fontWeight = FontWeight.Medium,
-                    )
-                  }
-                }
-              }
-            }
-          }
-
-          when (selectedTab) {
-            0 -> {
-              item(key = "today-header") {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = "今天",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp,
-                    color = tabInkPrimary,
-                  )
+                item(key = "goals-topbar") {
                   Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
+                    Text(
+                      text = "目标",
+                      fontSize = 26.sp,
+                      fontWeight = FontWeight.Bold,
+                      letterSpacing = (-0.6).sp,
+                      color = tabInkPrimary,
+                    )
                     Surface(
                       modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable {
-                          if (pairing == null) showSettingsSheet = true else triggerSync()
+                          if (pairing == null) selectedTab = 3 else triggerSync()
                         },
                       shape = RoundedCornerShape(999.dp),
                       color = tabSurface,
@@ -731,103 +593,383 @@ private fun HourglassAppContent() {
                       ) {
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                         Text(
-                          text = if (syncing) "同步中" else if (pairing == null) "登录" else formatClock(lastSyncedAt).ifEmpty { "同步" },
+                          text = if (syncing) "同步中" else if (pairing == null) "登录" else "刷新",
                           fontSize = 11.5.sp,
                           fontWeight = FontWeight.Medium,
                           color = tabInkSecondary,
                         )
                       }
                     }
+                  }
+                }
+
+                item(key = "goals-orbit-header") {
+                  GoalsOrbitHeader(
+                    refreshKey = orbitRefreshTick,
+                    canvasColor = tabCanvas,
+                    surfaceColor = tabSurface,
+                    hairlineColor = tabHairline,
+                    inkPrimary = tabInkPrimary,
+                    inkMuted = tabInkMuted,
+                    accentColor = tabAccent,
+                    dangerColor = tabDanger,
+                    onChanged = {
+                      orbitRefreshTick++
+                      triggerSync(quiet = true)
+                    },
+                  )
+                }
+
+                planTabItems(
+                  pairing = pairing,
+                  plan = mergedSummary?.plan,
+                  onOpenSettings = { selectedTab = 3 },
+                  onOpenAddDialog = { showAddTaskDialog = true },
+                  onOpenImportDialog = { showImportPlanDialog = true },
+                  onToggleTask = { task -> toggleTaskOptimistic(task) },
+                  onUpdateChecklist = { task, items -> updateChecklistOptimistic(task, items) },
+                  onDeleteTask = { task ->
+                    runPlanAction("已删除任务") { SyncClient.deletePlanTask(context, task.id) }
+                  },
+                  surfaceColor = tabSurface,
+                  surfaceWarmColor = tabSurfaceWarm,
+                  hairlineColor = tabHairline,
+                  inkPrimary = tabInkPrimary,
+                  inkSecondary = tabInkSecondary,
+                  inkMuted = tabInkMuted,
+                  accentColor = tabAccent,
+                )
+              }
+            }
+
+            3 -> {
+              LazyColumn(
+                state = settingsListState,
+                modifier = contentBoxModifier,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+              ) {
+                item(key = "settings-header") {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "设置",
+                      fontSize = 26.sp,
+                      fontWeight = FontWeight.Bold,
+                      letterSpacing = (-0.6).sp,
+                      color = tabInkPrimary,
+                    )
                     Surface(
-                      modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showSettingsSheet = true },
-                      shape = CircleShape,
+                      shape = RoundedCornerShape(999.dp),
                       color = tabSurface,
                       border = BorderStroke(1.dp, tabHairline),
                     ) {
-                      Box(contentAlignment = Alignment.Center) {
-                        Text(text = "⚙", fontSize = 14.sp, color = tabInkSecondary)
+                      Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tabInkMuted,
+                      )
+                    }
+                  }
+                }
+
+                availableUpdate?.let { upd ->
+                  item(key = "settings-ota-banner") {
+                    Surface(
+                      modifier = Modifier.fillMaxWidth(),
+                      shape = RoundedCornerShape(18.dp),
+                      color = tabAccent.copy(alpha = 0.13f),
+                      border = BorderStroke(1.dp, tabAccent.copy(alpha = 0.45f)),
+                    ) {
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                      ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                          Text(
+                            text = "发现新版本 v${upd.versionName}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tabInkPrimary,
+                          )
+                          if (upd.notes.isNotBlank()) {
+                            Text(
+                              text = upd.notes,
+                              fontSize = 12.sp,
+                              color = tabInkSecondary,
+                              maxLines = 2,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                        Button(
+                          onClick = { startUpdateInstall(upd) },
+                          enabled = !downloadingUpdate,
+                          shape = RoundedCornerShape(999.dp),
+                          colors = ButtonDefaults.buttonColors(containerColor = tabAccent, contentColor = Color.White),
+                        ) {
+                          Text(
+                            text = if (downloadingUpdate) "${(updateProgress * 100).toInt()}%" else "立即更新",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                          )
+                        }
                       }
                     }
                   }
                 }
-              }
-              item(key = "today-orbit-section") {
-                OrbitSection(
-                  refreshKey = orbitRefreshTick to lastSyncedAt,
-                  canvasColor = tabCanvas,
-                  surfaceColor = tabSurface,
-                  hairlineColor = tabHairline,
-                  inkPrimary = tabInkPrimary,
-                  inkMuted = tabInkMuted,
-                  accentColor = tabAccent,
-                  dangerColor = tabDanger,
-                  fallbackActiveMs = todayTotalMs,
-                  onOpenReview = { selectedTab = 1 },
-                  onOpenGoals = { selectedTab = 2 },
-                  onSyncNeeded = { triggerSync(quiet = true) },
-                )
-              }
-            }
-            1 -> {
-              item(key = "review-tab") {
-                TodayTab(
-                  hasUsageAccess = hasUsageAccess,
-                  pairing = pairing,
-                  lastSyncedAt = lastSyncedAt,
-                  syncing = syncing,
-                  bannerMsg = bannerMsg,
-                  bannerIsError = bannerIsError,
-                  todayTotalMs = todayTotalMs,
-                  localModules = localModules,
-                  mergedSummary = mergedSummary,
-                  scopeAllDevices = scopeAllDevices && mergedSummary != null,
-                  todayLife = todayLife,
-                  showAllApps = showAllApps,
-                  appIcon = ::appIcon,
-                  onToggleScope = { scopeAllDevices = it },
-                  onToggleShowAll = { showAllApps = !showAllApps },
-                  onTapSyncPill = {
-                    if (pairing == null) showSettingsSheet = true else triggerSync()
-                  },
-                  onOpenSettings = { showSettingsSheet = true },
-                  onOpenAi = { selectedTab = 0 },
-                  onOpenPlanTab = { selectedTab = 2 },
-                  onTogglePlanTask = { task ->
-                    val next = if (task.status == "done") "active" else "done"
-                    runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
-                  },
-                  onRequestUsageAccess = {
-                    context.startActivity(
-                      Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+
+                item(key = "settings-guardrails") {
+                  GuardrailsSettingsCard(
+                    onSaved = {
+                      orbitRefreshTick++
+                      bannerIsError = false
+                      bannerMsg = "红线与草案策略已保存"
+                    },
+                  )
+                }
+
+                item(key = "settings-sync") {
+                  Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SyncTab(
+                      pairing = pairing,
+                      hasUsageAccess = hasUsageAccess,
+                      lastSyncedAt = lastSyncedAt,
+                      lastStatus = lastStatus,
+                      syncing = syncing,
+                      bannerMsg = bannerMsg,
+                      bannerIsError = bannerIsError,
+                      excludedPackages = excludedPkgs,
+                      todayApps = todayApps,
+                      onSyncNow = { triggerSync() },
+                      onCheckUpdate = { checkUpdateNow(showLatestToast = true) },
+                      onAccountLogin = { serverUrl, password, devName, isTabletDev ->
+                        scope.launch {
+                          syncing = true
+                          val plat = if (isTabletDev) "android_tablet" else "android"
+                          val res = SyncClient.loginWithAccount(context, serverUrl, password, devName, plat)
+                          syncing = false
+                          res.onSuccess {
+                            bannerIsError = false
+                            bannerMsg = "已登录同账号云同步"
+                            refreshLocal()
+                            triggerSync()
+                          }.onFailure { err ->
+                            bannerIsError = true
+                            bannerMsg = err.message ?: "登录失败"
+                          }
+                        }
+                      },
+                      onScanQr = { launchQrScan() },
+                      onPasteCode = { showManualDialog = true },
+                      onRestoreExcluded = { pkg ->
+                        prefs.toggleExcludedPackage(pkg)
+                        refreshLocal()
+                      },
+                      onUnpair = {
+                        SyncWorker.cancel(context)
+                        prefs.clearPairing()
+                        bannerIsError = false
+                        bannerMsg = "已解除配对"
+                        refreshLocal()
+                      },
                     )
-                  },
-                  onPickLifePreset = { selectedLifePreset = it },
-                  onPickOfflineGap = { selectedOfflineGap = it },
-                  onTapModule = { selectedModuleForSheet = it },
-                  onDeleteLife = { entry ->
-                    prefs.removeLifeEntry(entry.id)
-                    refreshLocal()
-                  },
-                  onClassifyAI = {
-                    scope.launch {
-                      syncing = true
-                      SyncClient.classifyAI(context)
-                        .onSuccess { (cnt, spans) ->
-                          bannerIsError = false
-                          bannerMsg = if (cnt > 0) "AI 已归类 $cnt 个应用（刷新 $spans 条记录）" else "未发现需要重新归类的应用"
-                          triggerSync(quiet = true)
-                        }
-                        .onFailure { err ->
-                          bannerIsError = true
-                          bannerMsg = err.message ?: "AI 归类失败"
-                        }
-                      syncing = false
-                    }
-                  },
-                )
+                  }
+                }
               }
             }
-            else -> Unit
+
+            else -> {
+              val activeListState = if (tab == 1) reviewListState else todayListState
+              LazyColumn(
+                state = activeListState,
+                modifier = contentBoxModifier,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+              ) {
+                availableUpdate?.let { upd ->
+                  item(key = "ota-update-banner") {
+                    Surface(
+                      modifier = Modifier.fillMaxWidth(),
+                      shape = RoundedCornerShape(18.dp),
+                      color = tabAccent.copy(alpha = 0.13f),
+                      border = BorderStroke(1.dp, tabAccent.copy(alpha = 0.45f)),
+                    ) {
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                      ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                          Text(
+                            text = "发现新版本 v${upd.versionName}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tabInkPrimary,
+                          )
+                          if (upd.notes.isNotBlank()) {
+                            Text(
+                              text = upd.notes,
+                              fontSize = 12.sp,
+                              color = tabInkSecondary,
+                              maxLines = 2,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                        Button(
+                          onClick = { startUpdateInstall(upd) },
+                          enabled = !downloadingUpdate,
+                          shape = RoundedCornerShape(999.dp),
+                          colors = ButtonDefaults.buttonColors(containerColor = tabAccent, contentColor = Color.White),
+                        ) {
+                          Text(
+                            text = if (downloadingUpdate) "${(updateProgress * 100).toInt()}%" else "立即更新",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+
+                when (tab) {
+                  0 -> {
+                    item(key = "today-header") {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Text(
+                          text = "今天",
+                          fontSize = 26.sp,
+                          fontWeight = FontWeight.Bold,
+                          letterSpacing = (-0.6).sp,
+                          color = tabInkPrimary,
+                        )
+                        Surface(
+                          modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                              if (pairing == null) selectedTab = 3 else triggerSync()
+                            },
+                          shape = RoundedCornerShape(999.dp),
+                          color = tabSurface,
+                          border = BorderStroke(1.dp, tabHairline),
+                        ) {
+                          val dotColor = when {
+                            syncing -> tabAccent
+                            pairing == null -> tabInkMuted
+                            lastSyncedAt > 0L -> tabSage
+                            else -> tabWarn
+                          }
+                          Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                          ) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(
+                              text = if (syncing) "同步中" else if (pairing == null) "登录" else formatClock(lastSyncedAt).ifEmpty { "同步" },
+                              fontSize = 11.5.sp,
+                              fontWeight = FontWeight.Medium,
+                              color = tabInkSecondary,
+                            )
+                          }
+                        }
+                      }
+                    }
+                    item(key = "today-orbit-section") {
+                      OrbitSection(
+                        refreshKey = orbitRefreshTick to lastSyncedAt,
+                        canvasColor = tabCanvas,
+                        surfaceColor = tabSurface,
+                        hairlineColor = tabHairline,
+                        inkPrimary = tabInkPrimary,
+                        inkMuted = tabInkMuted,
+                        accentColor = tabAccent,
+                        dangerColor = tabDanger,
+                        fallbackActiveMs = todayTotalMs,
+                        onOpenReview = { selectedTab = 1 },
+                        onOpenGoals = { selectedTab = 2 },
+                        onSyncNeeded = { triggerSync(quiet = true) },
+                      )
+                    }
+                  }
+                  1 -> {
+                    item(key = "review-tab") {
+                      TodayTab(
+                        hasUsageAccess = hasUsageAccess,
+                        pairing = pairing,
+                        lastSyncedAt = lastSyncedAt,
+                        syncing = syncing,
+                        bannerMsg = bannerMsg,
+                        bannerIsError = bannerIsError,
+                        todayTotalMs = todayTotalMs,
+                        localModules = localModules,
+                        mergedSummary = mergedSummary,
+                        scopeAllDevices = scopeAllDevices && mergedSummary != null,
+                        todayLife = todayLife,
+                        showAllApps = showAllApps,
+                        appIcon = ::appIcon,
+                        onToggleScope = { scopeAllDevices = it },
+                        onToggleShowAll = { showAllApps = !showAllApps },
+                        onTapSyncPill = {
+                          if (pairing == null) selectedTab = 3 else triggerSync()
+                        },
+                        onOpenAi = { selectedTab = 0 },
+                        onOpenPlanTab = { selectedTab = 2 },
+                        onTogglePlanTask = { task ->
+                          val next = if (task.status == "done") "active" else "done"
+                          runPlanAction { SyncClient.togglePlanTaskStatus(context, task.id, next) }
+                        },
+                        onRequestUsageAccess = {
+                          context.startActivity(
+                            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                          )
+                        },
+                        onPickLifePreset = { selectedLifePreset = it },
+                        onPickOfflineGap = { selectedOfflineGap = it },
+                        onTapModule = { selectedModuleForSheet = it },
+                        onDeleteLife = { entry ->
+                          prefs.removeLifeEntry(entry.id)
+                          refreshLocal()
+                        },
+                        onClassifyAI = {
+                          scope.launch {
+                            syncing = true
+                            SyncClient.classifyAI(context)
+                              .onSuccess { (cnt, spans) ->
+                                bannerIsError = false
+                                bannerMsg = if (cnt > 0) "AI 已归类 $cnt 个应用（刷新 $spans 条记录）" else "未发现需要重新归类的应用"
+                                triggerSync(quiet = true)
+                              }
+                              .onFailure { err ->
+                                bannerIsError = true
+                                bannerMsg = err.message ?: "AI 归类失败"
+                              }
+                            syncing = false
+                          }
+                        },
+                      )
+                    }
+                  }
+                  else -> Unit
+                }
+              }
+            }
           }
         }
       }
@@ -880,9 +1022,8 @@ private fun HourglassAppContent() {
       if (!isTablet) {
         FloatingCapsuleDock(
           selectedTab = selectedTab,
-          needsSyncSetup = false,
+          needsSyncSetup = pairing == null,
           onSelect = { selectedTab = it },
-          onOpenSettings = { showSettingsSheet = true },
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
@@ -993,84 +1134,6 @@ private fun HourglassAppContent() {
         ) {
           Text("确认补全并同步三端", fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
         }
-      }
-    }
-  }
-
-  // Settings, Guardrails & Cloud Sync Sheet (tucked cleanly behind gear icon)
-  if (showSettingsSheet) {
-    val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-      onDismissRequest = { showSettingsSheet = false },
-      sheetState = settingsSheetState,
-      containerColor = CanvasSand,
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .navigationBarsPadding()
-          .imePadding()
-          .verticalScroll(rememberScrollState())
-          .padding(horizontal = 20.dp)
-          .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        GuardrailsSettingsCard(
-          onSaved = {
-            orbitRefreshTick++
-            bannerIsError = false
-            bannerMsg = "红线与草案策略已保存"
-          },
-        )
-        SyncTab(
-          pairing = pairing,
-          hasUsageAccess = hasUsageAccess,
-          lastSyncedAt = lastSyncedAt,
-          lastStatus = lastStatus,
-          syncing = syncing,
-          bannerMsg = bannerMsg,
-          bannerIsError = bannerIsError,
-          excludedPackages = excludedPkgs,
-          todayApps = todayApps,
-          onSyncNow = { triggerSync() },
-          onCheckUpdate = { checkUpdateNow(showLatestToast = true) },
-          onAccountLogin = { serverUrl, password, devName, isTablet ->
-            scope.launch {
-              syncing = true
-              val plat = if (isTablet) "android_tablet" else "android"
-              val res = SyncClient.loginWithAccount(context, serverUrl, password, devName, plat)
-              syncing = false
-              res.onSuccess {
-                bannerIsError = false
-                bannerMsg = "已登录同账号云同步"
-                refreshLocal()
-                triggerSync()
-              }.onFailure { err ->
-                bannerIsError = true
-                bannerMsg = err.message ?: "登录失败"
-              }
-            }
-          },
-          onScanQr = {
-            showSettingsSheet = false
-            launchQrScan()
-          },
-          onPasteCode = {
-            showSettingsSheet = false
-            showManualDialog = true
-          },
-          onRestoreExcluded = { pkg ->
-            prefs.toggleExcludedPackage(pkg)
-            refreshLocal()
-          },
-          onUnpair = {
-            SyncWorker.cancel(context)
-            prefs.clearPairing()
-            bannerIsError = false
-            bannerMsg = "已解除配对"
-            refreshLocal()
-          },
-        )
       }
     }
   }
@@ -1434,7 +1497,6 @@ private fun TodayTab(
   onToggleScope: (Boolean) -> Unit,
   onToggleShowAll: () -> Unit,
   onTapSyncPill: () -> Unit,
-  onOpenSettings: () -> Unit,
   onOpenAi: () -> Unit = {},
   onOpenPlanTab: () -> Unit,
   onTogglePlanTask: (MergedPlanTask) -> Unit,
@@ -1523,20 +1585,6 @@ private fun TodayTab(
       ) {
         Box(contentAlignment = Alignment.Center) {
           Text(text = "✦", fontSize = 14.sp, color = SandAccent, fontWeight = FontWeight.Bold)
-        }
-      }
-
-      Surface(
-        modifier = Modifier
-          .size(32.dp)
-          .clip(CircleShape)
-          .clickable { onOpenSettings() },
-        shape = CircleShape,
-        color = SurfaceIvory,
-        border = BorderStroke(1.dp, HairlineWarm),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Text(text = "⚙", fontSize = 14.sp, color = InkStone)
         }
       }
     }
@@ -2562,7 +2610,6 @@ private fun GuardrailsSettingsCard(
 private fun PadNavigationRail(
   selectedTab: Int,
   onSelect: (Int) -> Unit,
-  onOpenSettings: () -> Unit,
   onQuickAdd: () -> Unit,
 ) {
   val colors = LocalHgColors.current
@@ -2595,7 +2642,7 @@ private fun PadNavigationRail(
           }
         }
         Spacer(Modifier.height(4.dp))
-        listOf(0 to "今天", 1 to "账本", 2 to "蓝图").forEach { (idx, label) ->
+        listOf(0 to "今天", 1 to "账本", 2 to "蓝图", 3 to "设置").forEach { (idx, label) ->
           val active = selectedTab == idx
           Column(
             modifier = Modifier
@@ -2617,7 +2664,8 @@ private fun PadNavigationRail(
                 text = when (idx) {
                   0 -> "◷"
                   1 -> "↺"
-                  else -> "◎"
+                  2 -> "◎"
+                  else -> "⚙"
                 },
                 fontSize = 16.sp,
                 color = if (active) colors.dockActiveInk else colors.dockInactiveInk,
@@ -2630,25 +2678,6 @@ private fun PadNavigationRail(
               color = if (active) colors.inkPrimary else colors.inkMuted,
             )
           }
-        }
-        Column(
-          modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onOpenSettings() }
-            .padding(vertical = 6.dp, horizontal = 6.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Box(
-            modifier = Modifier
-              .width(52.dp)
-              .height(30.dp)
-              .clip(RoundedCornerShape(15.dp)),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text("⚙", fontSize = 15.sp, color = colors.dockInactiveInk)
-          }
-          Text("设置", fontSize = 11.5.sp, color = colors.inkMuted)
         }
       }
 
@@ -2673,7 +2702,6 @@ private fun FloatingCapsuleDock(
   selectedTab: Int,
   needsSyncSetup: Boolean,
   onSelect: (Int) -> Unit,
-  onOpenSettings: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalHgColors.current
@@ -2704,17 +2732,15 @@ private fun FloatingCapsuleDock(
       DockItem(
         label = "蓝图",
         active = selectedTab == 2,
-        showDot = needsSyncSetup,
+        showDot = false,
         onClick = { onSelect(2) },
       )
-      if (onOpenSettings != null) {
-        DockItem(
-          label = "设置",
-          active = false,
-          showDot = false,
-          onClick = onOpenSettings,
-        )
-      }
+      DockItem(
+        label = "设置",
+        active = selectedTab == 3,
+        showDot = needsSyncSetup,
+        onClick = { onSelect(3) },
+      )
     }
   }
 }
@@ -2735,7 +2761,7 @@ private fun DockItem(
     color = if (active) colors.dockActiveBg else Color.Transparent,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+      modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.Center,
     ) {
@@ -2937,7 +2963,6 @@ private fun TodayTabPreviewBody() {
           onToggleScope = {},
           onToggleShowAll = {},
           onTapSyncPill = {},
-          onOpenSettings = {},
           onOpenPlanTab = {},
           onTogglePlanTask = {},
           onRequestUsageAccess = {},
