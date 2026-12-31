@@ -78,7 +78,7 @@ async function applyQuickRule(ruleType: RuleType, category = '') {
     open.value = false
     const desc =
       ruleType === 'privacy_skip'
-        ? `以后不再记录「${pattern}」`
+        ? `已隐私屏蔽「${pattern}」（已隐藏今日及后续记录，可在设置恢复）`
         : ruleType === 'privacy_app_only'
           ? `「${pattern}」已设为隐藏标题`
           : `已归类为「${categoryName(category)}」`
@@ -169,7 +169,7 @@ async function applyQuickRule(ruleType: RuleType, category = '') {
             隐藏标题
           </button>
           <button type="button" class="btn btn-ghost btn-sm text-danger" :disabled="busy" @click="applyQuickRule('privacy_skip')">
-            不再记录
+            隐私屏蔽
           </button>
         </div>
       </div>

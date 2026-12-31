@@ -21,8 +21,9 @@ ApplicationWindow {
     onActiveChanged: backend.setWindowActive(active)
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 = 今天 (Today), 1 = 账本 (Ledger/Review), 2 = 蓝图 (Blueprint/Goals)
+    // 0 = 今天 (Today), 1 = 账本 (Ledger/Review), 2 = 蓝图 (Blueprint/Goals), 3 = 设置 (Settings)
     property int currentTab: 0
+    onCurrentTabChanged: tabFadeAnim.restart()
     property var selectedApp: null
     property bool sayMuseMode: false
     property bool goalComposerOpen: false
@@ -33,7 +34,7 @@ ApplicationWindow {
     readonly property color surfaceColor: theme.colors.lighter_background || (theme.light ? "#FCFCFD" : "#14171C")
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#E6E8EC" : "#252A34")
     readonly property color mutedColor: theme.colors.muted || Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.58)
-    readonly property bool typing: addTaskDialog.opened || importDialog.opened || settingsDialog.opened || aiPopup.opened || clearGoalsDialog.opened || (activeFocusItem instanceof TextInput) || (activeFocusItem instanceof TextEdit)
+    readonly property bool typing: addTaskDialog.opened || importDialog.opened || aiPopup.opened || clearGoalsDialog.opened || (activeFocusItem instanceof TextInput) || (activeFocusItem instanceof TextEdit)
 
     readonly property var actionableBlocks: {
         var out = []
@@ -63,14 +64,15 @@ ApplicationWindow {
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.currentTab = 0 }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.currentTab = 1 }
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: win.currentTab = 2 }
+    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: win.currentTab = 3 }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { backend.loadReview(); aiPopup.open() } }
     Shortcut { sequence: "["; enabled: !win.typing; onActivated: backend.stepDate(-1) }
     Shortcut { sequence: "]"; enabled: !win.typing && !backend.isToday; onActivated: backend.stepDate(1) }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.syncNow(false) }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePause() }
-    Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
+    Shortcut { sequence: ","; enabled: !win.typing; onActivated: win.currentTab = 3 }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
-    Shortcut { sequence: "Escape"; enabled: detailPopup.opened || helpPopup.opened || settingsDialog.opened || addTaskDialog.opened || importDialog.opened || aiPopup.opened; onActivated: { detailPopup.close(); helpPopup.close(); settingsDialog.close(); addTaskDialog.close(); importDialog.close(); aiPopup.close(); } }
+    Shortcut { sequence: "Escape"; enabled: detailPopup.opened || helpPopup.opened || addTaskDialog.opened || importDialog.opened || aiPopup.opened; onActivated: { detailPopup.close(); helpPopup.close(); addTaskDialog.close(); importDialog.close(); aiPopup.close(); } }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
     Item {
@@ -94,14 +96,15 @@ ApplicationWindow {
                     anchors.rightMargin: 20
                     spacing: 12
 
-                    // View switcher: 今天 / 账本 / 蓝图
+                    // View switcher: 今天 / 账本 / 蓝图 / 设置
                     RowLayout {
                         spacing: 6
                         Repeater {
                             model: [
                                 { idx: 0, label: qsTr("今天") },
                                 { idx: 1, label: qsTr("账本") },
-                                { idx: 2, label: qsTr("蓝图") }
+                                { idx: 2, label: qsTr("蓝图") },
+                                { idx: 3, label: qsTr("设置") }
                             ]
                             delegate: Rectangle {
                                 required property var modelData
@@ -241,14 +244,6 @@ ApplicationWindow {
                                 }
                             }
                         }
-
-                        ToolButton {
-                            text: "⚙"
-                            focusPolicy: Qt.NoFocus
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("设置与云同步 (,)")
-                            onClicked: settingsDialog.open()
-                        }
                     }
                 }
 
@@ -276,8 +271,19 @@ ApplicationWindow {
                 }
             }
 
-            // Main content pages
+            // Main content pages (in-plane 170ms fade transition)
+            NumberAnimation {
+                id: tabFadeAnim
+                target: mainStack
+                property: "opacity"
+                from: 0.35
+                to: 1.0
+                duration: 170
+                easing.type: Easing.OutCubic
+            }
+
             StackLayout {
+                id: mainStack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: win.currentTab
@@ -2099,7 +2105,7 @@ ApplicationWindow {
 
                             Label {
                                 visible: backend.planGroups.length === 0
-                                text: qsTr("还没有阶段计划任务，在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始。")
+                                text: qsTr("还没有阶段计划任务，可在上方「定 / 改目标（交给 Muse）」生成，或点「导入 Markdown」/「+ 新建任务」开始。")
                                 color: win.mutedColor
                                 font.pixelSize: 13
                                 Layout.topMargin: 16
@@ -2306,6 +2312,275 @@ ApplicationWindow {
                         }
                     }
                 }
+
+                // ============================================================
+                // PAGE 3: 设置 (Peer Tab — Guardrails, Cloud Sync & Privacy Rules)
+                // ============================================================
+                Item {
+                    ScrollView {
+                        anchors.fill: parent
+                        contentWidth: availableWidth
+                        clip: true
+
+                        ColumnLayout {
+                            width: Math.min(740, parent.width - 48)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 14
+
+                            Item { Layout.preferredHeight: 12 }
+
+                            // 1. Guardrails & Proposal Strategy
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: guardCol.implicitHeight + 32
+                                radius: 14
+                                color: win.surfaceColor
+                                border.color: win.borderColor
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: guardCol
+                                    anchors.fill: parent
+                                    anchors.margins: 16
+                                    spacing: 12
+
+                                    Label {
+                                        text: qsTr("红线与草案策略")
+                                        font.pixelSize: 15
+                                        font.bold: true
+                                        color: theme.foreground
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+                                        Label { text: qsTr("刷屏上限(分)"); font.pixelSize: 12; color: win.mutedColor }
+                                        TextField {
+                                            id: settingsDriftField
+                                            Layout.preferredWidth: 80
+                                            text: String(backend.driftLimitMin)
+                                            font.pixelSize: 12
+                                        }
+                                        Label { text: qsTr("放手机时间"); font.pixelSize: 12; color: win.mutedColor }
+                                        TextField {
+                                            id: settingsBedtimeField
+                                            Layout.preferredWidth: 88
+                                            text: backend.bedtime
+                                            font.pixelSize: 12
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            text: qsTr("保存红线")
+                                            onClicked: backend.saveGuardrails(parseInt(settingsDriftField.text) || 60, settingsBedtimeField.text, backend.proposalOwner)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Cloud Sync
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: cloudCol.implicitHeight + 32
+                                radius: 14
+                                color: win.surfaceColor
+                                border.color: win.borderColor
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: cloudCol
+                                    anchors.fill: parent
+                                    anchors.margins: 16
+                                    spacing: 10
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: qsTr("同账号云同步")
+                                            font.pixelSize: 15
+                                            font.bold: true
+                                            color: theme.foreground
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: backend.remoteSyncStatus
+                                            font.pixelSize: 12
+                                            color: win.mutedColor
+                                        }
+                                    }
+
+                                    TextField {
+                                        id: cloudUrlField
+                                        Layout.fillWidth: true
+                                        text: backend.remoteSyncUrl
+                                        placeholderText: qsTr("云服务器地址（如 https://hg.example.com 或 http://IP:7468）")
+                                    }
+                                    TextField {
+                                        id: cloudPassField
+                                        Layout.fillWidth: true
+                                        echoMode: TextInput.Password
+                                        placeholderText: backend.remoteHasToken ? qsTr("已登录账号（重输口令可刷新凭证）") : qsTr("输入你的同步口令")
+                                    }
+                                    Label {
+                                        visible: backend.remoteLastError.length > 0
+                                        text: qsTr("上次同步出错：") + backend.remoteLastError
+                                        color: "#D9534F"
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Button {
+                                            text: qsTr("全量重同步")
+                                            onClicked: backend.syncNow(true)
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            id: saveCloudBtn
+                                            text: qsTr("登录并同步")
+                                            implicitHeight: 34
+                                            leftPadding: 14
+                                            rightPadding: 14
+                                            onClicked: {
+                                                if (cloudPassField.text.trim().length > 0) {
+                                                    backend.loginRemoteSync(cloudUrlField.text, cloudPassField.text)
+                                                    cloudPassField.text = ""
+                                                } else {
+                                                    backend.syncNow(false)
+                                                }
+                                            }
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: saveCloudBtn.enabled ? (saveCloudBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
+                                            }
+                                            contentItem: Label {
+                                                text: saveCloudBtn.text
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: saveCloudBtn.enabled ? theme.accentForeground : win.mutedColor
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. Privacy Shielding & Rules
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: privCol.implicitHeight + 32
+                                radius: 14
+                                color: win.surfaceColor
+                                border.color: win.borderColor
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: privCol
+                                    anchors.fill: parent
+                                    anchors.margins: 16
+                                    spacing: 10
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: qsTr("隐私屏蔽与规则")
+                                            font.pixelSize: 15
+                                            font.bold: true
+                                            color: theme.foreground
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            text: qsTr("屏蔽后立即隐藏并同步三端")
+                                            font.pixelSize: 11
+                                            color: win.mutedColor
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        ComboBox {
+                                            id: ruleTypeBox
+                                            Layout.preferredWidth: 140
+                                            model: [qsTr("隐私屏蔽"), qsTr("隐藏标题")]
+                                        }
+                                        TextField {
+                                            id: rulePatternField
+                                            Layout.fillWidth: true
+                                            placeholderText: qsTr("输入应用名、包名或关键词…")
+                                            onAccepted: {
+                                                if (text.trim().length > 0) {
+                                                    backend.addRule(ruleTypeBox.currentIndex === 0 ? "privacy_skip" : "privacy_app_only", text)
+                                                    text = ""
+                                                }
+                                            }
+                                        }
+                                        Button {
+                                            text: qsTr("添加规则")
+                                            enabled: rulePatternField.text.trim().length > 0
+                                            onClicked: {
+                                                backend.addRule(ruleTypeBox.currentIndex === 0 ? "privacy_skip" : "privacy_app_only", rulePatternField.text)
+                                                rulePatternField.text = ""
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        visible: backend.userRules.length === 0
+                                        text: qsTr("暂无屏蔽规则。可在「账本」点击任意应用一键屏蔽，或在此输入关键词添加。")
+                                        font.pixelSize: 12
+                                        color: win.mutedColor
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Repeater {
+                                        model: backend.userRules
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            implicitHeight: 38
+                                            radius: 8
+                                            color: theme.background
+                                            border.color: win.borderColor
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 8
+                                                spacing: 8
+                                                Label {
+                                                    text: modelData.ruleTypeLabel
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                    color: modelData.ruleType === "privacy_skip" ? win.horoRed : theme.accent
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.label && modelData.label !== modelData.pattern
+                                                        ? (modelData.label + " (" + modelData.pattern + ")")
+                                                        : modelData.pattern
+                                                    font.pixelSize: 12
+                                                    color: theme.foreground
+                                                    elide: Text.ElideRight
+                                                }
+                                                Button {
+                                                    text: qsTr("恢复")
+                                                    implicitHeight: 26
+                                                    onClicked: backend.deleteRule(modelData.id)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.preferredHeight: 24 }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2347,6 +2622,17 @@ ApplicationWindow {
                     font.pixelSize: 16
                     font.bold: true
                     color: theme.accent
+                }
+                Button {
+                    text: qsTr("隐私屏蔽")
+                    implicitHeight: 28
+                    onClicked: {
+                        if (win.selectedApp) {
+                            var pat = win.selectedApp.primaryApp || win.selectedApp.key || win.selectedApp.label
+                            backend.addRule("privacy_skip", pat, "", win.selectedApp.label || "")
+                            detailPopup.close()
+                        }
+                    }
                 }
                 ToolButton {
                     text: "×"
@@ -2609,129 +2895,6 @@ ApplicationWindow {
         }
     }
 
-    // ============================================================
-    // SETTINGS & ACCOUNT CLOUD SYNC DIALOG
-    // ============================================================
-    Dialog {
-        id: settingsDialog
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        title: qsTr("设置与云同步")
-        onOpened: {
-            cloudUrlField.text = backend.remoteSyncUrl
-            cloudPassField.text = ""
-            settingsDriftField.text = String(backend.driftLimitMin)
-            settingsBedtimeField.text = backend.bedtime
-            cloudUrlField.forceActiveFocus()
-        }
-        background: Rectangle {
-            color: theme.background
-            border.color: win.borderColor
-            radius: Math.min(12, theme.radius > 0 ? theme.radius : 12)
-        }
-        contentItem: ColumnLayout {
-            implicitWidth: 440
-            spacing: 12
-            Label {
-                text: qsTr("红线与草案策略")
-                font.pixelSize: 13
-                font.bold: true
-                color: theme.foreground
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Label { text: qsTr("刷屏上限(分)"); font.pixelSize: 12; color: win.mutedColor }
-                TextField {
-                    id: settingsDriftField
-                    Layout.preferredWidth: 74
-                    text: String(backend.driftLimitMin)
-                    font.pixelSize: 12
-                }
-                Label { text: qsTr("放手机时间"); font.pixelSize: 12; color: win.mutedColor }
-                TextField {
-                    id: settingsBedtimeField
-                    Layout.preferredWidth: 82
-                    text: backend.bedtime
-                    font.pixelSize: 12
-                }
-                Item { Layout.fillWidth: true }
-                Button {
-                    text: qsTr("保存红线")
-                    onClicked: backend.saveGuardrails(parseInt(settingsDriftField.text) || 60, settingsBedtimeField.text, backend.proposalOwner)
-                }
-            }
-            Rectangle { Layout.fillWidth: true; height: 1; color: win.borderColor }
-            Label {
-                text: qsTr("同账号云同步 · ") + backend.remoteSyncStatus
-                font.pixelSize: 12
-                color: win.mutedColor
-            }
-            TextField {
-                id: cloudUrlField
-                Layout.fillWidth: true
-                placeholderText: qsTr("云服务器地址（如 https://hg.example.com 或 http://IP:7468）")
-            }
-            TextField {
-                id: cloudPassField
-                Layout.fillWidth: true
-                echoMode: TextInput.Password
-                placeholderText: backend.remoteHasToken ? qsTr("已登录账号（重输口令可刷新凭证）") : qsTr("输入你的同步口令")
-            }
-            Label {
-                visible: backend.remoteLastError.length > 0
-                text: qsTr("上次同步出错：") + backend.remoteLastError
-                color: "#D9534F"
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Button {
-                    text: qsTr("全量重同步")
-                    onClicked: {
-                        backend.syncNow(true)
-                        settingsDialog.close()
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                Button {
-                    text: qsTr("关闭")
-                    onClicked: settingsDialog.close()
-                }
-                Button {
-                    id: saveCloudBtn
-                    text: qsTr("登录并同步")
-                    implicitHeight: 34
-                    leftPadding: 14
-                    rightPadding: 14
-                    onClicked: {
-                        if (cloudPassField.text.trim().length > 0) {
-                            backend.loginRemoteSync(cloudUrlField.text, cloudPassField.text)
-                        } else {
-                            backend.syncNow(false)
-                        }
-                        settingsDialog.close()
-                    }
-                    background: Rectangle {
-                        radius: 8
-                        color: saveCloudBtn.enabled ? (saveCloudBtn.down ? Qt.darker(theme.accent, 1.1) : theme.accent) : win.borderColor
-                    }
-                    contentItem: Label {
-                        text: saveCloudBtn.text
-                        font.pixelSize: 12
-                        font.bold: true
-                        color: saveCloudBtn.enabled ? theme.accentForeground : win.mutedColor
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-            }
-        }
-    }
-
     Dialog {
         id: clearGoalsDialog
         modal: true
@@ -2841,7 +3004,7 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: backend.reviewText.length > 0 ? backend.reviewText : qsTr("今天还没有生成复盘。点击右上角「生成今日复盘」，AI 会结合三端时长与目标进度给出总结与明日建议。")
+                                text: backend.reviewText.length > 0 ? backend.reviewText : qsTr("今天还没有生成复盘。点击上方「生成今日复盘」，AI 会结合三端时长与目标进度给出总结与明日建议。")
                                 font.pixelSize: 13
                                 color: backend.reviewText.length > 0 ? theme.foreground : win.mutedColor
                                 wrapMode: Text.Wrap
@@ -2939,12 +3102,12 @@ ApplicationWindow {
 
             Repeater {
                 model: [
-                    { keys: "1 / 2 / 3", action: qsTr("切换 今天 / 回看 / 目标") },
+                    { keys: "1–4", action: qsTr("切换 今天 / 账本 / 蓝图 / 设置") },
                     { keys: "A", action: qsTr("打开 AI 复盘与助手") },
                     { keys: "[ / ]", action: qsTr("切换前一天 / 后一天") },
                     { keys: "R", action: qsTr("立即双向同步") },
                     { keys: "Space", action: qsTr("暂停 / 恢复记录") },
-                    { keys: ",", action: qsTr("打开设置与云同步") },
+                    { keys: ",", action: qsTr("切换到设置") },
                     { keys: "?", action: qsTr("显示或隐藏快捷键") },
                     { keys: "Q", action: qsTr("退出") }
                 ]

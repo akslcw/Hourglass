@@ -195,6 +195,22 @@ class PrefsStore(context: Context) {
     prefs.edit().putStringSet(KEY_EXCLUDED_PKGS, cur).apply()
   }
 
+  fun setExcludedPackage(pkg: String, excluded: Boolean) {
+    val clean = pkg.trim()
+    if (clean.isEmpty()) return
+    val cur = excludedPackages().toMutableSet()
+    if (excluded) cur.add(clean) else cur.remove(clean)
+    prefs.edit().putStringSet(KEY_EXCLUDED_PKGS, cur).apply()
+  }
+
+  fun mergeCloudExcludedPackages(pkgs: Set<String>) {
+    if (pkgs.isEmpty()) return
+    val cur = excludedPackages().toMutableSet()
+    if (cur.addAll(pkgs)) {
+      prefs.edit().putStringSet(KEY_EXCLUDED_PKGS, cur).apply()
+    }
+  }
+
   fun lifeEntries(): List<LocalLifeEntry> {
     val raw = prefs.getString(KEY_LIFE_ENTRIES, "[]") ?: "[]"
     val out = mutableListOf<LocalLifeEntry>()

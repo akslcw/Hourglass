@@ -68,9 +68,15 @@ const newCategory = ref('work')
 const newLabel = ref('')
 
 const RULE_TYPE_LABELS: Record<RuleType, string> = {
-  privacy_skip: '不记录',
+  privacy_skip: '隐私屏蔽',
   privacy_app_only: '隐藏标题',
   category: '指定分类',
+}
+
+const MATCH_FIELD_LABELS: Record<MatchField, string> = {
+  any: '任意',
+  app: '应用',
+  title: '标题',
 }
 
 function currentSnapshot(): string {
@@ -392,18 +398,23 @@ async function removeRule(rule: Rule) {
 
       <section class="app-card sec-card">
         <div class="sec-top">
-          <h2>隐私与分类规则</h2>
-          <span class="muted" style="font-size: 12.5px">也可在时间轴点击任意记录直接设置</span>
+          <h2>隐私屏蔽与分类规则</h2>
+          <span class="muted" style="font-size: 12.5px">也可在「账本」点击任意应用或记录直接屏蔽；屏蔽后立即隐藏并同步三端</span>
         </div>
 
         <form class="rule-form" @submit.prevent="addRule">
           <div class="rule-grid">
             <select v-model="newRuleType" class="select" aria-label="规则动作">
-              <option value="privacy_skip">不记录</option>
-              <option value="privacy_app_only">隐藏标题</option>
+              <option value="privacy_skip">隐私屏蔽（不记录）</option>
+              <option value="privacy_app_only">隐藏窗口标题</option>
               <option value="category">指定分类</option>
             </select>
-            <input v-model="newPattern" type="text" class="input" placeholder="关键词，如：银行、6.824" aria-label="匹配关键词" />
+            <select v-model="newMatchField" class="select" aria-label="匹配范围">
+              <option value="any">任意匹配</option>
+              <option value="app">应用名</option>
+              <option value="title">窗口标题</option>
+            </select>
+            <input v-model="newPattern" type="text" class="input" placeholder="应用名或关键词，如：银行、Alipay" aria-label="匹配关键词" />
             <select v-if="newRuleType === 'category'" v-model="newCategory" class="select" aria-label="归入分类">
               <option v-for="c in CATEGORIES" :key="c.key" :value="c.key">{{ c.name }}</option>
             </select>
@@ -415,13 +426,14 @@ async function removeRule(rule: Rule) {
           <div v-for="r in userRules" :key="r.id" class="rule-item">
             <div class="rule-info">
               <span class="rule-tag">{{ RULE_TYPE_LABELS[r.ruleType] }}</span>
+              <span class="rule-tag">{{ MATCH_FIELD_LABELS[r.matchField] || '任意' }}</span>
               <strong>{{ r.pattern }}</strong>
               <span v-if="r.category" class="rule-cat">
                 <span class="dot" :style="{ background: categoryColor(r.category) }"></span>
                 {{ categoryName(r.category) }}
               </span>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm text-danger" @click="removeRule(r)">删除</button>
+            <button type="button" class="btn btn-ghost btn-sm text-danger" @click="removeRule(r)">恢复 / 删除</button>
           </div>
         </div>
         <div v-else class="muted" style="font-size: 13px">暂无自定义规则。</div>
@@ -555,7 +567,7 @@ async function removeRule(rule: Rule) {
 
 .rule-grid {
   display: grid;
-  grid-template-columns: 120px 1fr auto auto;
+  grid-template-columns: 150px 104px 1fr auto auto;
   gap: 8px;
 }
 

@@ -39,8 +39,9 @@ const (
 	wmSize          = 0x0005
 	wmPaint         = 0x000F
 	wmClose         = 0x0010
-	wmEraseBkgnd    = 0x0014
-	wmNcHitTest     = 0x0084
+	wmEraseBkgnd     = 0x0014
+	wmCtlColorStatic = 0x0138
+	wmNcHitTest      = 0x0084
 	wmLButtonUp     = 0x0202
 	wmMouseMove     = 0x0200
 	wmMouseLeave    = 0x02A3
@@ -453,6 +454,9 @@ func popoverWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 
 	case wmEraseBkgnd:
 		return 1
+
+	case wmCtlColorStatic:
+		return p.brushHeader
 
 	case wmNcHitTest:
 		x := int32(int16(lParam & 0xffff))

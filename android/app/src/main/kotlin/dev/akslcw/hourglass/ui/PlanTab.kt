@@ -209,7 +209,7 @@ internal fun LazyListScope.planTabItems(
         ) {
           Text("尚未连接私人云服务器", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = inkPrimary)
           Text(
-            "在右上角设置中登录账号后，你的阶段目标、任务及清单会自动与电脑端双向同步。",
+            "在「设置」页登录云同步账号后，你的阶段蓝图、任务及清单会自动在三端双向同步。",
             fontSize = 13.sp,
             color = inkMuted,
           )
@@ -218,7 +218,7 @@ internal fun LazyListScope.planTabItems(
             colors = ButtonDefaults.buttonColors(containerColor = accentColor),
             shape = RoundedCornerShape(12.dp),
           ) {
-            Text("前往配对", color = Color.White)
+            Text("前往设置登录", color = Color.White)
           }
         }
       }
@@ -306,7 +306,7 @@ internal fun LazyListScope.planTabItems(
         border = BorderStroke(1.dp, hairlineColor),
       ) {
         Text(
-          text = "还没有阶段任务。可在上方「一句话定目标」生成，或点「导入 Markdown」/「+ 新建任务」开始规划。",
+          text = "还没有阶段任务。可在上方「定 / 改目标（交给 Muse）」生成，或点「导入 Markdown」/「+ 新建任务」开始规划。",
           fontSize = 13.sp,
           color = inkMuted,
           modifier = Modifier.padding(20.dp),

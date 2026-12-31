@@ -77,6 +77,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString todayReview READ todayReview NOTIFY changed)
     Q_PROPERTY(QString yesterdayReview READ yesterdayReview NOTIFY changed)
     Q_PROPERTY(bool hasOtherApps READ hasOtherApps NOTIFY changed)
+    Q_PROPERTY(QVariantList userRules READ userRules NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -146,6 +147,7 @@ public:
     QString todayReview() const { return m_todayReview; }
     QString yesterdayReview() const { return m_yesterdayReview; }
     bool hasOtherApps() const { return m_hasOtherApps; }
+    QVariantList userRules() const { return m_userRules; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void stepDate(int deltaDays);
@@ -181,6 +183,8 @@ public:
     Q_INVOKABLE void clearGoals(bool includeEventAnchors = true, bool includeTodos = false);
     Q_INVOKABLE void saveGuardrails(int driftLimitMin, const QString &bedtime, const QString &proposalOwner);
     Q_INVOKABLE void classifyOtherApps();
+    Q_INVOKABLE void addRule(const QString &ruleType, const QString &pattern, const QString &category = QString(), const QString &label = QString());
+    Q_INVOKABLE void deleteRule(const QString &ruleId);
     Q_INVOKABLE void triageBlock(const QString &blockId, const QString &action);
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
@@ -207,6 +211,7 @@ private:
     void fetchOrbit();
     void fetchStatus();
     void fetchSettings();
+    void fetchRules();
     void startMusePoll(const QString &scope);
     void sendJson(const QByteArray &method, const QString &path, const QJsonObject &body, std::function<void(bool, const QJsonObject &, const QString &)> cb);
 
@@ -248,6 +253,7 @@ private:
     QString m_planGuardrail;
     QJsonArray m_rawTasks;
     QVariantList m_planGroups;
+    QVariantList m_userRules;
     QVariantList m_todayFocusTasks;
     int m_totalTaskCount = 0;
     int m_doneTaskCount = 0;

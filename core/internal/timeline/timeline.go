@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/akslcw/hourglass/internal/model"
+	"github.com/akslcw/hourglass/internal/privacy"
 	"github.com/akslcw/hourglass/internal/store"
 )
 
@@ -237,6 +238,43 @@ func loadDayWithContext(
 				spans = append(spans, live)
 			}
 		}
+	}
+
+	// Enforce privacy_skip / privacy_app_only and custom category rules dynamically on
+	// stored spans so newly added rules take effect immediately across all devices, and
+	// deleting/undoing a rule restores existing spans cleanly without data loss.
+	if len(spans) > 0 {
+		userRules, _ := s.ListRules()
+		filtered := spans[:0]
+		for _, sp := range spans {
+			matchTitle := strings.TrimSpace(sp.Label + " " + sp.Title)
+			matchApp := sp.App
+			if sp.Label != "" {
+				matchApp = sp.App + " " + sp.Label
+			}
+			switch privacy.Evaluate(matchApp, matchTitle, userRules) {
+			case privacy.ActionSkip:
+				continue
+			case privacy.ActionAppOnly:
+				sp.Title = ""
+			}
+			for _, r := range userRules {
+				if r.RuleType != model.RuleCategory {
+					continue
+				}
+				if privacy.MatchRule(r, matchApp, matchTitle) {
+					if model.ValidCategory(r.Category) {
+						sp.Category = r.Category
+					}
+					if strings.TrimSpace(r.Label) != "" {
+						sp.Label = strings.TrimSpace(r.Label)
+					}
+					break
+				}
+			}
+			filtered = append(filtered, sp)
+		}
+		spans = filtered
 	}
 
 	dv := BuildDayWithTasks(dateStr, dayStart, dayEnd, nowMs, spans, life, tasks, platforms, offlineGapMinutes)

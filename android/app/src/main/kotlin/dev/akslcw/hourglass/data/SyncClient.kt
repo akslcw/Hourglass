@@ -332,6 +332,22 @@ object SyncClient {
         conn.disconnect()
       }
     }
+    // Best-effort sync of cloud privacy_skip rules into local excludedPackages
+    runCatching {
+      val (code, respText) = executePlanHttp(activeUrl, token, "GET", "/sync/v1/rules", null)
+      if (code in 200..299) {
+        val arr = JSONObject(respText).optJSONArray("rules") ?: JSONArray()
+        val cloudPkgs = mutableSetOf<String>()
+        for (i in 0 until arr.length()) {
+          val r = arr.optJSONObject(i) ?: continue
+          if (r.optString("ruleType") == "privacy_skip") {
+            val pat = r.optString("pattern").trim()
+            if (pat.isNotEmpty()) cloudPkgs.add(pat)
+          }
+        }
+        prefs.mergeCloudExcludedPackages(cloudPkgs)
+      }
+    }
   }
 
   private suspend fun planRequest(
@@ -991,6 +1007,62 @@ object SyncClient {
           model = obj?.optString("model").orEmpty(),
         ),
       )
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  data class CloudRule(
+    val id: String,
+    val ruleType: String,
+    val matchField: String,
+    val pattern: String,
+    val label: String,
+  )
+
+  suspend fun setPrivacyShield(
+    context: Context,
+    pattern: String,
+    label: String,
+    shielded: Boolean,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    val cleanPat = pattern.trim()
+    if (cleanPat.isEmpty()) return@withContext Result.success(Unit)
+    val prefs = PrefsStore(context)
+    val cfg = prefs.loadPairing() ?: return@withContext Result.success(Unit)
+    val activeUrl = resolveActiveUrl(cfg.urls)
+      ?: return@withContext Result.failure(IllegalStateException("无法连接到同步主机"))
+    try {
+      if (shielded) {
+        val body = JSONObject()
+          .put("ruleType", "privacy_skip")
+          .put("matchField", "any")
+          .put("pattern", cleanPat)
+          .put("label", label.trim())
+        val (code, respText) = executePlanHttp(activeUrl, cfg.token, "POST", "/sync/v1/rules", body)
+        if (code !in 200..299) {
+          val err = runCatching { JSONObject(respText).optString("error") }.getOrNull()
+          return@withContext Result.failure(IllegalStateException(err?.ifBlank { null } ?: "同步屏蔽规则失败（HTTP $code）"))
+        }
+      } else {
+        val (code, respText) = executePlanHttp(activeUrl, cfg.token, "GET", "/sync/v1/rules", null)
+        if (code in 200..299) {
+          val arr = JSONObject(respText).optJSONArray("rules") ?: JSONArray()
+          val cleanLabel = label.trim()
+          for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            if (r.optString("ruleType") != "privacy_skip") continue
+            val rPat = r.optString("pattern").trim()
+            val id = r.optString("id")
+            if (id.isNotEmpty() && (rPat.equals(cleanPat, ignoreCase = true) || (cleanLabel.isNotEmpty() && rPat.equals(cleanLabel, ignoreCase = true)))) {
+              executePlanHttp(activeUrl, cfg.token, "DELETE", "/sync/v1/rules/$id", null)
+            }
+          }
+        }
+      }
+      invalidateOrbitCache()
+      pullMergedSummary(activeUrl, cfg.token, prefs, System.currentTimeMillis())
+      Result.success(Unit)
     } catch (e: Exception) {
       Result.failure(e)
     }

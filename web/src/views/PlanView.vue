@@ -318,7 +318,7 @@ function taskPct(t: PlanTaskView): number {
 
           <h1 class="goal-title">{{ planData?.plan?.title || '还没有设定阶段目标' }}</h1>
           <p v-if="!planData?.plan && !planData?.tasks.length" class="goal-guardrail">
-            在上方「一句话定目标」输入你的方向，或点击右上角手动/Markdown 导入。
+            在上方「定 / 改目标（交给 Muse）」输入你的方向，或点击上方「从 Markdown 导入」/「设定目标」开始规划。
           </p>
           <p v-else-if="planData?.plan?.guardrail" class="goal-guardrail">{{ planData.plan.guardrail }}</p>
 

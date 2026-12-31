@@ -99,7 +99,11 @@ onUnmounted(() => {
     <div class="shell-main">
       <EngineBanner :visible="unreachable" @retry="refreshStatus" />
       <div class="page-container" :class="{ 'is-today': route.path === '/' }">
-        <RouterView />
+        <RouterView v-slot="{ Component }">
+          <Transition name="hg-plane" mode="out-in">
+            <component :is="Component" />
+          </Transition>
+        </RouterView>
       </div>
     </div>
     <ToastContainer />
@@ -158,6 +162,30 @@ onUnmounted(() => {
   width: 22px;
   height: 22px;
   color: var(--ink);
+}
+
+.hg-plane-enter-active {
+  transition: opacity 165ms cubic-bezier(0.22, 1, 0.36, 1), transform 165ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hg-plane-leave-active {
+  transition: opacity 105ms ease-out;
+}
+
+.hg-plane-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.hg-plane-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hg-plane-enter-active,
+  .hg-plane-leave-active {
+    transition: none;
+  }
 }
 
 .login-card h1 {

@@ -118,7 +118,8 @@ fun OrbitSection(
   inkPrimary: Color,
   inkMuted: Color,
   accentColor: Color,
-  dangerColor: Color = Color(0xFFD46252),
+  okColor: Color = Color(0xFF10B981),
+  dangerColor: Color = Color(0xFFE5484D),
   fallbackActiveMs: Long = 0L,
   onOpenReview: () -> Unit = {},
   onOpenGoals: () -> Unit = {},
@@ -272,7 +273,7 @@ fun OrbitSection(
     val driftRatio = (snap.driftMin.toFloat() / snap.driftLimitMin.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     val taskRatio = if (actionable.isEmpty()) 0f else (doneBlocks.size.toFloat() / actionable.size.toFloat()).coerceIn(0f, 1f)
     val focusRatio = (activeDisplayMs.toFloat() / (6f * 60f * 60f * 1000f)).coerceIn(0f, 1f)
-    val okGreen = Color(0xFF10B981)
+    val okGreen = okColor
     val nowMinutesSince4 = (((nowTime.hour - 4 + 24) % 24) * 60 + nowTime.minute).coerceIn(0, 1440)
     val nowFraction = (nowMinutesSince4 / 1440f).coerceIn(0.02f, 0.98f)
 

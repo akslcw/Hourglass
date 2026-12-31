@@ -9,8 +9,8 @@ const { status, unreachable, statusBusy, pauseCollector, resumeCollector } = use
 
 const NAV_ITEMS = [
   { to: '/', label: '今天', icon: 'today' },
-  { to: '/review', label: '时间账本', icon: 'review' },
-  { to: '/goals', label: '阶段蓝图', icon: 'goals' },
+  { to: '/review', label: '账本', icon: 'review' },
+  { to: '/goals', label: '蓝图', icon: 'goals' },
   { to: '/settings', label: '设置', icon: 'settings' },
 ] as const
 </script>

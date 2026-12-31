@@ -1212,3 +1212,128 @@ func TestBarOrbitDriftParityAndAutoClassifyDedup(t *testing.T) {
 		t.Fatalf("expected second AutoClassifyIfNeeded call to be deduplicated (triggered=false)")
 	}
 }
+
+func TestPrivacyRuleRetroactiveHideRestoreAndSyncEndpoints(t *testing.T) {
+	srv, st := newTestOrbitServer(t)
+	nowMs := time.Now().UnixMilli()
+
+	// Authenticate a mobile sync client
+	reqLogin := httptest.NewRequest(http.MethodPost, "/sync/v1/login", bytes.NewBufferString(`{"password":"test-pass","deviceId":"dev-phone-priv","deviceName":"Phone","platform":"android"}`))
+	recLogin := httptest.NewRecorder()
+	srv.ServeHTTP(recLogin, reqLogin)
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(recLogin.Body.Bytes(), &loginResp)
+	if loginResp.Token == "" {
+		t.Fatalf("expected sync token, got %d %s", recLogin.Code, recLogin.Body.String())
+	}
+
+	// Seed a 20m leisure span for Alipay (to be shielded) + 10m leisure span for Douyin (stays visible)
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-alipay",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 45*60_000,
+		EndedAt:   nowMs - 25*60_000,
+		App:       "com.eg.android.AlipayGphone",
+		Title:     "支付宝账单",
+		Label:     "支付宝",
+		Category:  model.CatLeisure,
+		Platform:  "android",
+	})
+	_ = st.InsertSpan(&model.Span{
+		ID:        "span-douyin",
+		DeviceID:  st.SelfID,
+		StartedAt: nowMs - 20*60_000,
+		EndedAt:   nowMs - 10*60_000,
+		App:       "com.ss.android.ugc.aweme",
+		Title:     "抖音",
+		Label:     "抖音",
+		Category:  model.CatLeisure,
+		Platform:  "android",
+	})
+
+	// Before shielding: /sync/v1/summary contains Alipay and /api/bar reports driftMin = 30
+	srv.cloudMode = false
+	srv.headless = false
+	reqBar0 := httptest.NewRequest(http.MethodGet, "/api/bar", nil)
+	recBar0 := httptest.NewRecorder()
+	srv.ServeHTTP(recBar0, reqBar0)
+	var bar0 struct {
+		State         string `json:"state"`
+		ActiveMs      int64  `json:"activeMs"`
+		BlocksDone    int    `json:"blocksDone"`
+		BlocksTotal   int    `json:"blocksTotal"`
+		DriftMin      int    `json:"driftMin"`
+		DriftLimitMin int    `json:"driftLimitMin"`
+		DriftExceeded bool   `json:"driftExceeded"`
+	}
+	_ = json.Unmarshal(recBar0.Body.Bytes(), &bar0)
+	if bar0.DriftMin != 30 || bar0.ActiveMs < 29*60_000 {
+		t.Fatalf("expected initial /api/bar driftMin=30 & activeMs>=29m, got %+v raw=%s", bar0, recBar0.Body.String())
+	}
+
+	// Create privacy_skip rule via /sync/v1/rules (mobile sync endpoint)
+	ruleBody := `{"ruleType":"privacy_skip","matchField":"any","pattern":"com.eg.android.AlipayGphone","label":"支付宝"}`
+	reqRule := httptest.NewRequest(http.MethodPost, "/sync/v1/rules", bytes.NewBufferString(ruleBody))
+	reqRule.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recRule := httptest.NewRecorder()
+	srv.ServeHTTP(recRule, reqRule)
+	if recRule.Code != http.StatusCreated {
+		t.Fatalf("POST /sync/v1/rules failed: %d %s", recRule.Code, recRule.Body.String())
+	}
+	var createdRule model.Rule
+	_ = json.Unmarshal(recRule.Body.Bytes(), &createdRule)
+	if createdRule.ID == "" {
+		t.Fatalf("expected created rule ID, got %s", recRule.Body.String())
+	}
+
+	// Repeat POST is idempotent (200 OK, same ID)
+	reqRuleDup := httptest.NewRequest(http.MethodPost, "/sync/v1/rules", bytes.NewBufferString(ruleBody))
+	reqRuleDup.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recRuleDup := httptest.NewRecorder()
+	srv.ServeHTTP(recRuleDup, reqRuleDup)
+	if recRuleDup.Code != http.StatusOK {
+		t.Fatalf("expected idempotent 200 on duplicate rule, got %d %s", recRuleDup.Code, recRuleDup.Body.String())
+	}
+
+	// Immediately after shielding: /sync/v1/summary hides Alipay and /api/bar driftMin drops to 10
+	reqSum1 := httptest.NewRequest(http.MethodGet, "/sync/v1/summary", nil)
+	reqSum1.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recSum1 := httptest.NewRecorder()
+	srv.ServeHTTP(recSum1, reqSum1)
+	if bytes.Contains(recSum1.Body.Bytes(), []byte("AlipayGphone")) {
+		t.Fatalf("expected shielded app hidden from /sync/v1/summary immediately, got %s", recSum1.Body.String())
+	}
+
+	reqBar1 := httptest.NewRequest(http.MethodGet, "/api/bar", nil)
+	recBar1 := httptest.NewRecorder()
+	srv.ServeHTTP(recBar1, reqBar1)
+	var bar1 struct {
+		DriftMin int `json:"driftMin"`
+	}
+	_ = json.Unmarshal(recBar1.Body.Bytes(), &bar1)
+	if bar1.DriftMin != 10 {
+		t.Fatalf("expected /api/bar driftMin=10 after shielding Alipay, got %d", bar1.DriftMin)
+	}
+
+	// Delete privacy_skip rule via /sync/v1/rules/{id} -> Alipay restores cleanly!
+	reqDel := httptest.NewRequest(http.MethodDelete, "/sync/v1/rules/"+createdRule.ID, nil)
+	reqDel.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	recDel := httptest.NewRecorder()
+	srv.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE /sync/v1/rules/{id} failed: %d %s", recDel.Code, recDel.Body.String())
+	}
+
+	reqBar2 := httptest.NewRequest(http.MethodGet, "/api/bar", nil)
+	recBar2 := httptest.NewRecorder()
+	srv.ServeHTTP(recBar2, reqBar2)
+	var bar2 struct {
+		DriftMin int `json:"driftMin"`
+	}
+	_ = json.Unmarshal(recBar2.Body.Bytes(), &bar2)
+	if bar2.DriftMin != 30 {
+		t.Fatalf("expected /api/bar driftMin restored to 30 after deleting privacy_skip rule, got %d", bar2.DriftMin)
+	}
+}

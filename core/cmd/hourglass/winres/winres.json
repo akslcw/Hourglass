@@ -9,7 +9,7 @@
       "0409": {
         "identity": {
           "name": "akslcw.Hourglass",
-          "version": "0.9.3.0"
+          "version": "0.9.4.0"
         },
         "description": "Hourglass personal time and rhythm engine",
         "minimum-os": "win10",
@@ -33,19 +33,19 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "0.9.3.0",
-          "product_version": "0.9.3.0"
+          "file_version": "0.9.4.0",
+          "product_version": "0.9.4.0"
         },
         "info": {
           "0409": {
             "CompanyName": "akslcw",
             "FileDescription": "沙漏 Hourglass — 跨端个人时间账本与日程推进引擎",
-            "FileVersion": "0.9.3",
+            "FileVersion": "0.9.4",
             "InternalName": "hourglass",
             "LegalCopyright": "Copyright © akslcw",
             "OriginalFilename": "hourglass.exe",
             "ProductName": "沙漏 Hourglass",
-            "ProductVersion": "0.9.3"
+            "ProductVersion": "0.9.4"
           }
         }
       }

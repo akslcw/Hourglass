@@ -184,6 +184,9 @@ func (srv *Server) routes() {
 	m.HandleFunc("DELETE /sync/v1/plan/tasks/{id}", srv.withSyncBearer(srv.handleDeletePlanTask))
 	m.HandleFunc("POST /sync/v1/plan/import", srv.withSyncBearer(srv.handleImportPlan))
 	m.HandleFunc("POST /sync/v1/life-entries", srv.withSyncBearer(srv.handleCreateLifeEntry))
+	m.HandleFunc("GET /sync/v1/rules", srv.withSyncBearer(srv.handleListRules))
+	m.HandleFunc("POST /sync/v1/rules", srv.withSyncBearer(srv.handleCreateRule))
+	m.HandleFunc("DELETE /sync/v1/rules/{id}", srv.withSyncBearer(srv.handleDeleteRule))
 	m.HandleFunc("GET /sync/v1/android/latest", srv.handleAndroidLatest)
 	m.HandleFunc("GET /sync/v1/android/apk", srv.handleAndroidAPK)
 	m.HandleFunc("GET /sync/v1/assistant/review", srv.withSyncBearer(srv.handleGetReview))
@@ -727,6 +730,20 @@ func (srv *Server) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Idempotency / deduplication: reuse identical existing rule or replace stale category rule.
+	if existingRules, err := srv.store.ListRules(); err == nil {
+		for _, r := range existingRules {
+			if r.RuleType == body.RuleType && r.MatchField == body.MatchField &&
+				strings.EqualFold(strings.TrimSpace(r.Pattern), body.Pattern) {
+				if body.RuleType != model.RuleCategory || r.Category == body.Category {
+					writeJSON(w, http.StatusOK, r)
+					return
+				}
+				_ = srv.store.DeleteRule(r.ID)
+			}
+		}
+	}
+
 	created, err := srv.store.CreateRule(model.Rule{
 		RuleType:   body.RuleType,
 		MatchField: body.MatchField,
@@ -739,6 +756,7 @@ func (srv *Server) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.tracker.ReloadRules()
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -754,6 +772,7 @@ func (srv *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.tracker.ReloadRules()
+	srv.triggerAsyncSync()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

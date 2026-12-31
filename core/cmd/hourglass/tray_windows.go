@@ -367,25 +367,30 @@ func pollTrayTooltip(ctx context.Context) {
 		}
 		defer resp.Body.Close()
 		var bar struct {
-			DoneBlocks   int  `json:"doneBlocks"`
-			TotalBlocks  int  `json:"totalBlocks"`
-			FocusMin     int  `json:"focusMin"`
-			Paused       bool `json:"paused"`
-			PendingCount int  `json:"pendingCount"`
+			State         string `json:"state"`
+			PausedUntil   *int64 `json:"pausedUntil"`
+			ActiveMs      int64  `json:"activeMs"`
+			BlocksDone    int    `json:"blocksDone"`
+			BlocksTotal   int    `json:"blocksTotal"`
+			DriftMin      int    `json:"driftMin"`
+			DriftLimitMin int    `json:"driftLimitMin"`
+			DriftExceeded bool   `json:"driftExceeded"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&bar); err != nil {
 			return
 		}
+		paused := bar.State == "paused" || (bar.PausedUntil != nil && *bar.PausedUntil > time.Now().UnixMilli())
+		focusMin := int(bar.ActiveMs / 60_000)
 		var tip string
 		switch {
-		case bar.Paused:
+		case paused:
 			tip = "沙漏 Hourglass · 采集已暂停"
-		case bar.PendingCount > 0:
-			tip = fmt.Sprintf("沙漏 · %d 条待确认草案 · 今日 %d/%d 格", bar.PendingCount, bar.DoneBlocks, bar.TotalBlocks)
-		case bar.TotalBlocks > 0:
-			tip = fmt.Sprintf("沙漏 · 今日 %d/%d 格 · 专注 %dm", bar.DoneBlocks, bar.TotalBlocks, bar.FocusMin)
+		case bar.DriftExceeded:
+			tip = fmt.Sprintf("沙漏 · 偏航 %d/%dm 已超红线 · 今日 %d/%d 格", bar.DriftMin, bar.DriftLimitMin, bar.BlocksDone, bar.BlocksTotal)
+		case bar.BlocksTotal > 0:
+			tip = fmt.Sprintf("沙漏 · 今日 %d/%d 格 · 专注 %dm · 偏航 %d/%dm", bar.BlocksDone, bar.BlocksTotal, focusMin, bar.DriftMin, bar.DriftLimitMin)
 		default:
-			tip = fmt.Sprintf("沙漏 · 今日专注 %dm · 单击弹出浮窗", bar.FocusMin)
+			tip = fmt.Sprintf("沙漏 · 今日专注 %dm · 偏航 %d/%dm", focusMin, bar.DriftMin, bar.DriftLimitMin)
 		}
 		tipMu.Lock()
 		changed := tip != latestTip

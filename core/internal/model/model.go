@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the engine version reported by /api/status.
-const Version = "0.9.3"
+const Version = "0.9.4"
 
 // SplitMatchKeywords splits a PlanTask.MatchPattern by ASCII/Chinese delimiters
 // (",", "，", ";", "；", "|") into normalized lowercase tokens of length >= 2 bytes.

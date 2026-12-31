@@ -154,6 +154,7 @@ void Backend::refresh() {
     fetchPlan();
     fetchOrbit();
     fetchSettings();
+    fetchRules();
 }
 
 void Backend::stepDate(int deltaDays) {
@@ -1175,7 +1176,7 @@ void Backend::stopMusePoll() {
 
 void Backend::dismissMuseReply(const QString &scope) {
     const QString cleanScope = (scope == "blueprint") ? QStringLiteral("blueprint") : QStringLiteral("today");
-    sendJson("POST", QStringLiteral("/api/orbit/muse-reply/dismiss"), QJsonObject{{"scope", cleanScope}},
+    sendJson("DELETE", QStringLiteral("/api/assistant/reply?scope=") + cleanScope, QJsonObject{},
              [this, cleanScope](bool ok, const QJsonObject &, const QString &err) {
                  if (ok) {
                      if (cleanScope == "blueprint")
@@ -1318,6 +1319,82 @@ void Backend::saveGuardrails(int driftLimitMin, const QString &bedtime, const QS
                      fetchOrbit();
                  } else {
                      setStatusMessage(QStringLiteral("保存失败：") + err);
+                 }
+             });
+}
+
+void Backend::fetchRules() {
+    sendJson("GET", QStringLiteral("/api/rules"), QJsonObject{},
+             [this](bool ok, const QJsonObject &obj, const QString &) {
+                 if (!ok)
+                     return;
+                 QVariantList list;
+                 const QJsonArray arr = obj.value("rules").toArray();
+                 for (const QJsonValue &v : arr) {
+                     const QJsonObject r = v.toObject();
+                     const QString rType = r.value("ruleType").toString();
+                     QString typeLabel = QStringLiteral("指定分类");
+                     if (rType == "privacy_skip")
+                         typeLabel = QStringLiteral("隐私屏蔽");
+                     else if (rType == "privacy_app_only")
+                         typeLabel = QStringLiteral("隐藏标题");
+                     QVariantMap m;
+                     m["id"] = r.value("id").toString();
+                     m["ruleType"] = rType;
+                     m["ruleTypeLabel"] = typeLabel;
+                     m["matchField"] = r.value("matchField").toString(QStringLiteral("any"));
+                     m["pattern"] = r.value("pattern").toString();
+                     m["category"] = r.value("category").toString();
+                     m["categoryLabel"] = categoryLabel(r.value("category").toString());
+                     m["label"] = r.value("label").toString();
+                     list.append(m);
+                 }
+                 m_userRules = list;
+                 emit changed();
+             });
+}
+
+void Backend::addRule(const QString &ruleType, const QString &pattern, const QString &category, const QString &label) {
+    const QString cleanPat = pattern.trimmed();
+    if (cleanPat.isEmpty())
+        return;
+    QJsonObject body{
+        {"ruleType", ruleType.isEmpty() ? QStringLiteral("privacy_skip") : ruleType},
+        {"matchField", QStringLiteral("any")},
+        {"pattern", cleanPat},
+        {"category", category.trimmed()},
+        {"label", label.trimmed()},
+    };
+    sendJson("POST", QStringLiteral("/api/rules"), body,
+             [this, ruleType, cleanPat](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     if (ruleType == "privacy_skip")
+                         setStatusMessage(QStringLiteral("已隐私屏蔽「%1」（已隐藏并同步三端）").arg(cleanPat));
+                     else
+                         setStatusMessage(QStringLiteral("已添加规则「%1」").arg(cleanPat));
+                     fetchRules();
+                     fetchTimeline();
+                     fetchOrbit();
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(QStringLiteral("添加规则失败：") + err);
+                 }
+             });
+}
+
+void Backend::deleteRule(const QString &ruleId) {
+    if (ruleId.isEmpty())
+        return;
+    sendJson("DELETE", QStringLiteral("/api/rules/") + ruleId, QJsonObject{},
+             [this](bool ok, const QJsonObject &, const QString &err) {
+                 if (ok) {
+                     setStatusMessage(QStringLiteral("已移除规则并恢复展示"));
+                     fetchRules();
+                     fetchTimeline();
+                     fetchOrbit();
+                     fetchPlan();
+                 } else {
+                     setStatusMessage(QStringLiteral("删除规则失败：") + err);
                  }
              });
 }

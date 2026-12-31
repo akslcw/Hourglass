@@ -72,7 +72,7 @@ async function createRule(ruleType: 'category' | 'privacy_skip', category = '') 
     showCategoryPicker.value = false
     const msg =
       ruleType === 'privacy_skip'
-        ? `以后不再记录「${props.summary.label}」`
+        ? `已隐私屏蔽「${props.summary.label}」（已隐藏今日及后续记录，可在设置恢复）`
         : `「${props.summary.label}」已归类为${categoryName(category)}`
     showToast(msg, 'ok', 6000, {
       label: '撤销',
@@ -172,7 +172,7 @@ async function createRule(ruleType: 'category' | 'privacy_skip', category = '') 
           更改分类
         </button>
         <button type="button" class="btn btn-ghost btn-sm text-danger" :disabled="busy" @click="createRule('privacy_skip')">
-          以后不记录
+          隐私屏蔽
         </button>
       </div>
 

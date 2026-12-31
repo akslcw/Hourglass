@@ -222,7 +222,7 @@ const WEEKDAY_LABELS = ['每周日', '每周一', '每周二', '每周三', '每
     <!-- Compact Page Header + Collapsible Muse Goal Entry -->
     <header class="goals-header">
       <div>
-        <h1>阶段蓝图</h1>
+        <h1>蓝图</h1>
         <p class="muted" style="margin: 4px 0 0; font-size: 13.5px">聚焦当前阶段模块推进与硬锚点；红线与策略已统一收归「设置」</p>
       </div>
       <div class="header-actions">
