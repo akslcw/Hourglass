@@ -146,8 +146,9 @@ fun OrbitSection(
     val baseBrief = snapshot?.museBrief
     waitingMuse = true
     pollJob = scope.launch {
-      repeat(12) {
-        delay(5000L)
+      // Poll up to 3 minutes: 12×5s (60s) + 12×10s (120s) so slow Muse turns never miss.
+      for (tick in 0 until 24) {
+        delay(if (tick < 12) 5000L else 10000L)
         val res = SyncClient.fetchOrbit(context)
         val latest = res.getOrNull()
         if (latest != null) {
@@ -579,6 +580,108 @@ fun OrbitSection(
       }
     }
 
+    // 1.6 Pending Proposal Preview Card (Always visible across day & night)
+    if (firstProposal != null) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = accentColor.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+      ) {
+        Column(
+          modifier = Modifier.padding(15.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "${firstProposal.author} 草案（待确认）",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = accentColor,
+          )
+          Text(
+            text = firstProposal.summary,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = inkPrimary,
+          )
+          if (firstProposal.previewBlocks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              firstProposal.previewBlocks.forEach { pb ->
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accentColor.copy(alpha = 0.18f),
+                  ) {
+                    Text(
+                      slotLabelCN(pb.slot),
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.SemiBold,
+                      color = accentColor,
+                    )
+                  }
+                  Text(
+                    pb.title,
+                    modifier = Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    color = inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (pb.targetMin > 0) {
+                    Text("${pb.targetMin}m", fontSize = 11.5.sp, color = inkMuted)
+                  }
+                }
+              }
+            }
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = {
+                if (busy) return@Button
+                busy = true
+                scope.launch {
+                  SyncClient.applyProposal(context, firstProposal.id)
+                    .onSuccess {
+                      statusMsg = "草案已应用到轨道"
+                      reload()
+                      onSyncNeeded()
+                    }
+                    .onFailure { statusMsg = it.message }
+                  busy = false
+                }
+              },
+              enabled = !busy,
+              shape = RoundedCornerShape(999.dp),
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+            ) {
+              Text("确认并应用", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+              onClick = {
+                if (busy) return@OutlinedButton
+                busy = true
+                scope.launch {
+                  SyncClient.rejectProposal(context, firstProposal.id).onSuccess { reload() }
+                  busy = false
+                }
+              },
+              enabled = !busy,
+              shape = RoundedCornerShape(999.dp),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+              border = BorderStroke(1.dp, hairlineColor),
+            ) {
+              Text("暂不", fontSize = 12.5.sp, color = inkMuted)
+            }
+          }
+        }
+      }
+    }
+
     // 2. Night Reconcile Mode (auto 22:30 - 04:00)
     if (isNight && closedForNight) {
       Surface(
@@ -719,108 +822,6 @@ fun OrbitSection(
         Text("收工", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
       }
     } else {
-      // 3. Pending Proposal Preview Card (Morning Start / Rebalance)
-      if (firstProposal != null) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(22.dp),
-          color = accentColor.copy(alpha = 0.11f),
-          border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
-        ) {
-          Column(
-            modifier = Modifier.padding(15.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Text(
-              text = "${firstProposal.author} 草案（待确认）",
-              fontSize = 12.5.sp,
-              fontWeight = FontWeight.Bold,
-              color = accentColor,
-            )
-            Text(
-              text = firstProposal.summary,
-              fontSize = 13.5.sp,
-              lineHeight = 20.sp,
-              color = inkPrimary,
-            )
-            if (firstProposal.previewBlocks.isNotEmpty()) {
-              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                firstProposal.previewBlocks.forEach { pb ->
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  ) {
-                    Surface(
-                      shape = RoundedCornerShape(999.dp),
-                      color = accentColor.copy(alpha = 0.18f),
-                    ) {
-                      Text(
-                        slotLabelCN(pb.slot),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
-                      )
-                    }
-                    Text(
-                      pb.title,
-                      modifier = Modifier.weight(1f),
-                      fontSize = 13.sp,
-                      color = inkPrimary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    if (pb.targetMin > 0) {
-                      Text("${pb.targetMin}m", fontSize = 11.5.sp, color = inkMuted)
-                    }
-                  }
-                }
-              }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Button(
-                onClick = {
-                  if (busy) return@Button
-                  busy = true
-                  scope.launch {
-                    SyncClient.applyProposal(context, firstProposal.id)
-                      .onSuccess {
-                        statusMsg = "草案已应用到轨道"
-                        reload()
-                        onSyncNeeded()
-                      }
-                      .onFailure { statusMsg = it.message }
-                    busy = false
-                  }
-                },
-                enabled = !busy,
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
-              ) {
-                Text("确认并应用", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-              }
-              OutlinedButton(
-                onClick = {
-                  if (busy) return@OutlinedButton
-                  busy = true
-                  scope.launch {
-                    SyncClient.rejectProposal(context, firstProposal.id).onSuccess { reload() }
-                    busy = false
-                  }
-                },
-                enabled = !busy,
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                border = BorderStroke(1.dp, hairlineColor),
-              ) {
-                Text("暂不", fontSize = 12.5.sp, color = inkMuted)
-              }
-            }
-          }
-        }
-      }
-
       // 4. Elevated "现在" Focus Card (or Empty-State "帮我排今天")
       if (nowBlock != null) {
         Surface(

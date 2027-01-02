@@ -208,7 +208,7 @@ private:
     void rebuildFilteredModules();
     void fetchTimeline();
     void fetchPlan();
-    void fetchOrbit();
+    void fetchOrbit(bool forceSync = false);
     void fetchStatus();
     void fetchSettings();
     void fetchRules();

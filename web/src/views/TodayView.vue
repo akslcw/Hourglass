@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
-import type { DailyBlockView, OrbitSnapshot, Timeline } from '../api/types'
+import type { DailyBlockView, OrbitSnapshot, PlanProposal, Timeline } from '../api/types'
 import { categoryColor } from '../categories'
 import { useAppState } from '../composables/useAppState'
 import { useVisibilityPoll } from '../composables/useVisibilityPoll'
@@ -27,11 +27,12 @@ const reviewBusy = ref(false)
 const planDayBusy = ref(false)
 const sayBarRef = ref<InstanceType<typeof SayBar> | null>(null)
 const waitingMuse = ref(false)
-let musePollTimer: ReturnType<typeof setInterval> | null = null
+const proposalBusyId = ref<string | null>(null)
+let musePollTimer: ReturnType<typeof setTimeout> | null = null
 
 function stopMusePoll() {
   if (musePollTimer) {
-    clearInterval(musePollTimer)
+    clearTimeout(musePollTimer)
     musePollTimer = null
   }
   waitingMuse.value = false
@@ -44,16 +45,72 @@ function startMusePoll() {
   const baselineReplyAt = orbit.value?.todayMuseReply?.updatedAt ?? 0
   const baselineBriefAt = orbit.value?.museBrief?.updatedAt ?? 0
   let ticks = 0
-  musePollTimer = setInterval(async () => {
-    ticks++
-    await loadAll(selectedDate.value, true)
-    const hasNewProp = todayProposals.value.some((p) => !baselinePropIds.has(p.id))
-    const hasNewReply = (orbit.value?.todayMuseReply?.updatedAt ?? 0) > baselineReplyAt
-    const hasNewBrief = (orbit.value?.museBrief?.updatedAt ?? 0) > baselineBriefAt
-    if (hasNewProp || hasNewReply || hasNewBrief || ticks >= 12) {
-      stopMusePoll()
-    }
-  }, 5000)
+  const scheduleNext = () => {
+    const delayMs = ticks < 12 ? 5000 : 10000
+    musePollTimer = setTimeout(async () => {
+      ticks++
+      await loadAll(selectedDate.value, true, true)
+      const hasNewProp = todayProposals.value.some((p) => !baselinePropIds.has(p.id))
+      const hasNewReply = (orbit.value?.todayMuseReply?.updatedAt ?? 0) > baselineReplyAt
+      const hasNewBrief = (orbit.value?.museBrief?.updatedAt ?? 0) > baselineBriefAt
+      if (hasNewProp || hasNewReply || hasNewBrief || ticks >= 24) {
+        stopMusePoll()
+      } else if (waitingMuse.value) {
+        scheduleNext()
+      }
+    }, delayMs)
+  }
+  scheduleNext()
+}
+
+function proposalAuthorLabel(author?: string): string {
+  if (!author || author === 'builtin') return '沙漏助手'
+  return author
+}
+
+function proposalOpLabel(op: PlanProposal['ops'][number]): string {
+  switch (op.op) {
+    case 'mark_day_reported':
+      return `报备 ${op.date ? op.date.slice(5) : ''} · ${op.title || '变动休整'}`.trim()
+    case 'move_block':
+      return `顺延至 ${op.date ? op.date.slice(5) : '次日'}${op.title ? ` · ${op.title}` : ''}`
+    case 'upsert_block':
+      return `+ ${SLOT_SHORT[op.slot ?? ''] || ''} ${op.title || ''}${op.targetMin ? ` (${op.targetMin}m)` : ''}`.trim()
+    case 'upsert_anchor':
+      return `锚点 · ${op.title || ''} ${op.timeOfDay || ''}`.trim()
+    case 'delete_block':
+      return '移除旧推进格'
+    default:
+      return op.title || op.op
+  }
+}
+
+async function applyProposalInline(p: PlanProposal) {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = p.id
+  try {
+    await api.applyProposal(p.id)
+    showToast('已应用到日程轨道', 'ok')
+    await loadAll(selectedDate.value, true, true)
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    proposalBusyId.value = null
+  }
+}
+
+async function rejectProposalInline(p: PlanProposal) {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = p.id
+  try {
+    await api.rejectProposal(p.id)
+    showToast('已忽略该草案', 'info')
+    await loadAll(selectedDate.value, true, true)
+  } catch (e) {
+    showToast(errorMessage(e), 'error')
+  } finally {
+    proposalBusyId.value = null
+  }
 }
 
 onUnmounted(() => stopMusePoll())
@@ -75,10 +132,10 @@ const SLOT_SHORT: Record<string, string> = {
   habit: '小格',
 }
 
-async function loadAll(date = selectedDate.value, silent = false) {
+async function loadAll(date = selectedDate.value, silent = false, forceSync = false) {
   if (!silent) loading.value = true
   try {
-    const [orb, tl] = await Promise.all([api.orbit(date), api.timeline(date)])
+    const [orb, tl] = await Promise.all([api.orbit(date, forceSync), api.timeline(date)])
     if (date === selectedDate.value) {
       orbit.value = orb
       timeline.value = tl
@@ -91,8 +148,8 @@ async function loadAll(date = selectedDate.value, silent = false) {
   }
 }
 
-watch(selectedDate, (d) => void loadAll(d, false), { immediate: true })
-useVisibilityPoll(() => loadAll(selectedDate.value, true), 30_000, false)
+watch(selectedDate, (d) => void loadAll(d, false, true), { immediate: true })
+useVisibilityPoll(() => loadAll(selectedDate.value, true, false), 30_000, false)
 
 const actionableBlocks = computed(() =>
   (orbit.value?.dailyBlocks ?? []).filter((b) => b.status !== 'reported_off'),
@@ -136,14 +193,6 @@ const todayProposals = computed(() =>
 const pendingProposals = todayProposals
 const todayMuseReply = computed(() => orbit.value?.todayMuseReply ?? null)
 const offlineGaps = computed(() => orbit.value?.offlineGaps ?? [])
-const confirmCount = computed(() => todayProposals.value.length + offlineGaps.value.length)
-
-const confirmSummaryText = computed(() => {
-  const parts: string[] = []
-  if (pendingProposals.value.length) parts.push(`${pendingProposals.value.length} 份草案`)
-  if (offlineGaps.value.length) parts.push(`${offlineGaps.value.length} 段离屏`)
-  return parts.join(' · ')
-})
 
 const proposalIsForTomorrow = computed(() => {
   const firstProp = pendingProposals.value[0]
@@ -438,12 +487,18 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
         @muse-sent="startMusePoll"
       />
 
-      <!-- Muse 60s Zero-Traffic Auto-Poll Banner -->
+      <!-- Muse Auto-Poll Banner (up to 3 min) -->
       <div v-if="waitingMuse" class="muse-wait-banner">
         <span class="wait-dot"></span>
-        <span>已交给 Muse，正在等待响应（约 30 秒，每 5 秒自动刷新）…</span>
+        <span>已交给 Muse，正在等待响应（最长 3 分钟自动同步刷新）…</span>
         <button type="button" class="text-action" @click="stopMusePoll">停止等待</button>
       </div>
+
+      <!-- Pinned Muse Brief Card -->
+      <section v-if="orbit?.museBrief?.content" class="app-card muse-brief-card">
+        <div class="muse-brief-label">✦ {{ (orbit.museBrief.author || 'Muse').toUpperCase() }} 今日主线</div>
+        <p class="muse-brief-text">{{ orbit.museBrief.content }}</p>
+      </section>
 
       <!-- In-Place Today Muse Reply / Follow-up Card -->
       <section v-if="todayMuseReply?.content" class="app-card muse-reply-card">
@@ -458,6 +513,47 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
         </div>
         <div class="review-body" style="font-size: 13.5px; line-height: 1.6">
           <SafeMarkdown :content="todayMuseReply.content" />
+        </div>
+      </section>
+
+      <!-- Inline Pending Proposals (Always visible at top across Morning / Day / Night) -->
+      <section
+        v-for="p in pendingProposals"
+        :key="p.id"
+        class="app-card proposal-inline-card"
+        aria-label="待确认草案"
+      >
+        <div class="section-head">
+          <strong style="font-size: 13.5px; color: var(--accent-text)">
+            {{ proposalAuthorLabel(p.author) }} 草案（待确认）
+          </strong>
+          <span class="muted tabular" style="font-size: 12px">{{ p.ops.length }} 项变更</span>
+        </div>
+        <p class="proposal-inline-summary">{{ p.summary }}</p>
+        <ul v-if="p.ops.length" class="proposal-inline-ops">
+          <li v-for="(op, idx) in p.ops.slice(0, 6)" :key="idx">
+            {{ proposalOpLabel(op) }}
+          </li>
+          <li v-if="p.ops.length > 6" class="muted">…另有 {{ p.ops.length - 6 }} 项变更</li>
+        </ul>
+        <div class="action-row">
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="proposalBusyId === p.id"
+            @click="applyProposalInline(p)"
+          >
+            {{ proposalBusyId === p.id ? '应用中…' : '确认并应用' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-sm"
+            :disabled="proposalBusyId === p.id"
+            @click="rejectProposalInline(p)"
+          >
+            暂不
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="drawerOpen = true">查看明细</button>
         </div>
       </section>
 
@@ -781,12 +877,12 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
           </div>
         </section>
 
-        <!-- Pending Confirm Banner (proposals / offline gaps) -->
-        <button v-if="confirmCount > 0" type="button" class="app-card confirm-banner" @click="drawerOpen = true">
+        <!-- Pending Confirm Banner (offline gaps; proposals are shown inline at top) -->
+        <button v-if="offlineGaps.length > 0" type="button" class="app-card confirm-banner" @click="drawerOpen = true">
           <span class="confirm-left">
             <span class="warn-dot"></span>
             <strong>待你确认</strong>
-            <span class="muted">{{ confirmSummaryText }}</span>
+            <span class="muted">{{ offlineGaps.length }} 段离屏</span>
           </span>
           <span class="chevron">›</span>
         </button>
@@ -1610,5 +1706,52 @@ async function quickFillGap(gapId: string, startedAt: number, endedAt: number, c
     padding: 20px 16px 32px;
     gap: 20px;
   }
+}
+
+.muse-brief-card {
+  padding: 13px 16px;
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.32);
+}
+
+.muse-brief-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+
+.muse-brief-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.proposal-inline-card {
+  padding: 16px 18px;
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.proposal-inline-summary {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.proposal-inline-ops {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--text-soft);
 }
 </style>

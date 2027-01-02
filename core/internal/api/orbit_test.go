@@ -1337,3 +1337,37 @@ func TestPrivacyRuleRetroactiveHideRestoreAndSyncEndpoints(t *testing.T) {
 		t.Fatalf("expected /api/bar driftMin restored to 30 after deleting privacy_skip rule, got %d", bar2.DriftMin)
 	}
 }
+
+func TestOrbitSyncParamTriggersThrottledSync(t *testing.T) {
+	srv, _ := newTestOrbitServer(t)
+	srv.cloudMode = false
+	srv.headless = false
+	today := model.PhysiologicalDate(time.Now())
+
+	calls := 0
+	srv.SetSyncTrigger(func() (int, int, error) {
+		calls++
+		return 0, 1, nil
+	})
+
+	// 1. Plain /api/orbit does not trigger sync
+	rec0 := httptest.NewRecorder()
+	srv.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today, nil))
+	if rec0.Code != http.StatusOK || calls != 0 {
+		t.Fatalf("expected 200 and 0 sync calls, got %d / %d", rec0.Code, calls)
+	}
+
+	// 2. /api/orbit?sync=1 triggers sync synchronously
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today+"&sync=1", nil))
+	if rec1.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("expected 200 and 1 sync call, got %d / %d", rec1.Code, calls)
+	}
+
+	// 3. Immediate second /api/orbit?sync=1 is throttled (4s cooldown)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/orbit?date="+today+"&sync=1", nil))
+	if rec2.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("expected throttled second call to keep calls=1, got %d / %d", rec2.Code, calls)
+	}
+}

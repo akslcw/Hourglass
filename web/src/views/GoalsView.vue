@@ -49,9 +49,9 @@ function stopPoll() {
   waitingMuse.value = false
 }
 
-async function loadOrbitConfig() {
+async function loadOrbitConfig(forceSync = false) {
   try {
-    const orb = await api.orbit(todayKey())
+    const orb = await api.orbit(todayKey(), forceSync)
     anchors.value = orb.anchors ?? []
     blueprintProposals.value =
       orb.blueprintProposals ?? (orb.pendingProposals ?? []).filter((p) => p.scope === 'blueprint')
@@ -67,15 +67,21 @@ function startMusePoll() {
   const basePropIds = new Set(blueprintProposals.value.map((p) => p.id))
   const baseReplyAt = blueprintMuseReply.value?.updatedAt ?? 0
   let ticks = 0
-  pollTimer = setInterval(async () => {
-    ticks++
-    await loadOrbitConfig()
-    const gotProp = blueprintProposals.value.some((p) => !basePropIds.has(p.id))
-    const gotReply = (blueprintMuseReply.value?.updatedAt ?? 0) > baseReplyAt
-    if (gotProp || gotReply || ticks >= 12) {
-      stopPoll()
-    }
-  }, 5000)
+  const scheduleNext = () => {
+    const delayMs = ticks < 12 ? 5000 : 10000
+    pollTimer = setTimeout(async () => {
+      ticks++
+      await loadOrbitConfig(true)
+      const gotProp = blueprintProposals.value.some((p) => !basePropIds.has(p.id))
+      const gotReply = (blueprintMuseReply.value?.updatedAt ?? 0) > baseReplyAt
+      if (gotProp || gotReply || ticks >= 24) {
+        stopPoll()
+      } else if (waitingMuse.value) {
+        scheduleNext()
+      }
+    }, delayMs) as unknown as ReturnType<typeof setInterval>
+  }
+  scheduleNext()
 }
 
 onMounted(() => void loadOrbitConfig())

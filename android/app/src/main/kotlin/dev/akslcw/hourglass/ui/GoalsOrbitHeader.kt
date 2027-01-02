@@ -78,8 +78,8 @@ fun GoalsOrbitHeader(
     val baseReply = snapshot?.blueprintMuseReply
     waitingMuse = true
     pollJob = scope.launch {
-      repeat(12) {
-        delay(5000L)
+      for (tick in 0 until 24) {
+        delay(if (tick < 12) 5000L else 10000L)
         val latest = SyncClient.fetchOrbit(context).getOrNull()
         if (latest != null) {
           snapshot = latest

@@ -412,6 +412,9 @@ func (srv *Server) orbitETag(date string, loc *time.Location) string {
 }
 
 func (srv *Server) handleGetOrbit(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("sync") == "1" && !srv.cloudMode {
+		srv.triggerThrottledSync(4*time.Second, 2500*time.Millisecond)
+	}
 	if srv.assistant != nil {
 		srv.assistant.MaybeAutoClassifyAsync()
 	}

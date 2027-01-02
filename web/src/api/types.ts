@@ -509,7 +509,7 @@ export interface Api {
   note(text: string, at?: number, taskId?: string): Promise<NoteResult>
   testAssistant(input?: AssistantTestInput): Promise<AssistantTestResult>
   trends(days: number): Promise<Trends>
-  orbit(date: string): Promise<OrbitSnapshot>
+  orbit(date: string, sync?: boolean): Promise<OrbitSnapshot>
   planDay(date?: string): Promise<PlanProposal>
   upsertDailyBlock(input: { id?: string; date: string; slot: string; title: string; targetMin?: number; status?: string; note?: string }): Promise<DailyBlockView>
   patchDailyBlock(id: string, patch: { status?: string; title?: string; slot?: string; targetMin?: number; date?: string }): Promise<DailyBlockView>

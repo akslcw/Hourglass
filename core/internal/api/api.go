@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akslcw/hourglass/internal/assistant"
@@ -32,6 +33,8 @@ type Server struct {
 	webPassToken string
 	agentKey     string
 	syncTrigger  func() (int, int, error)
+	syncMu       sync.Mutex
+	lastSyncAt   time.Time
 }
 
 // New constructs an HTTP handler implementing docs/api.md, /sync/v1/*, and the SPA.
@@ -810,6 +813,32 @@ func (srv *Server) triggerAsyncSync() {
 	go func() {
 		_, _, _ = srv.syncTrigger()
 	}()
+}
+
+// triggerThrottledSync runs a bounded cloud sync at most once per minInterval,
+// waiting up to maxWait so interactive refreshes (/api/orbit?sync=1) see fresh
+// cloud proposals without ever stalling on slow/offline networks.
+func (srv *Server) triggerThrottledSync(minInterval, maxWait time.Duration) {
+	if srv.syncTrigger == nil {
+		return
+	}
+	srv.syncMu.Lock()
+	if time.Since(srv.lastSyncAt) < minInterval {
+		srv.syncMu.Unlock()
+		return
+	}
+	srv.lastSyncAt = time.Now()
+	srv.syncMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = srv.syncTrigger()
+	}()
+	select {
+	case <-done:
+	case <-time.After(maxWait):
+	}
 }
 
 func (srv *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {

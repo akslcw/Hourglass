@@ -34,8 +34,11 @@ Backend::Backend(QObject *parent)
     m_musePollTimer.setInterval(5000);
     connect(&m_musePollTimer, &QTimer::timeout, this, [this] {
         m_musePollTicks++;
-        fetchOrbit();
-        if (m_musePollTicks >= 12) {
+        fetchOrbit(true);
+        if (m_musePollTicks == 12) {
+            m_musePollTimer.setInterval(10000);
+        }
+        if (m_musePollTicks >= 24) {
             stopMusePoll();
         }
     });
@@ -152,7 +155,7 @@ void Backend::refresh() {
     fetchStatus();
     fetchTimeline();
     fetchPlan();
-    fetchOrbit();
+    fetchOrbit(true);
     fetchSettings();
     fetchRules();
 }
@@ -861,8 +864,11 @@ static QString slotLabelCN(const QString &slot) {
     return slot;
 }
 
-void Backend::fetchOrbit() {
-    sendJson("GET", QStringLiteral("/api/orbit?date=") + m_date, {},
+void Backend::fetchOrbit(bool forceSync) {
+    QString path = QStringLiteral("/api/orbit?date=") + m_date;
+    if (forceSync)
+        path += QStringLiteral("&sync=1");
+    sendJson("GET", path, {},
              [this](bool ok, const QJsonObject &obj, const QString &) {
                  if (!ok)
                      return;
@@ -960,12 +966,28 @@ void Backend::fetchOrbit() {
                          QVariantList bpTasks;
                          for (const QJsonValue &ov : p.value("ops").toArray()) {
                              const QJsonObject op = ov.toObject();
-                             if (op.value("op").toString() == "upsert_block") {
+                             const QString opType = op.value("op").toString();
+                             if (opType == "upsert_block") {
                                  QVariantMap pm;
                                  pm["date"] = op.value("date").toString();
                                  pm["slotLabel"] = slotLabelCN(op.value("slot").toString());
                                  pm["title"] = op.value("title").toString();
                                  pm["targetMin"] = op.value("targetMin").toInt();
+                                 previewOps.append(pm);
+                             } else if (opType == "mark_day_reported") {
+                                 QVariantMap pm;
+                                 pm["date"] = op.value("date").toString();
+                                 pm["slotLabel"] = QStringLiteral("报备");
+                                 pm["title"] = op.value("title").toString(QStringLiteral("报备休整"));
+                                 pm["targetMin"] = 0;
+                                 previewOps.append(pm);
+                             } else if (opType == "move_block" && previewOps.size() < 6) {
+                                 QVariantMap pm;
+                                 const QString d = op.value("date").toString();
+                                 pm["date"] = d;
+                                 pm["slotLabel"] = QStringLiteral("顺延");
+                                 pm["title"] = d.isEmpty() ? QStringLiteral("调整日期") : (QStringLiteral("移至 ") + d.mid(5));
+                                 pm["targetMin"] = 0;
                                  previewOps.append(pm);
                              }
                              if (op.contains("blueprint") && op.value("blueprint").isObject()) {
@@ -1161,6 +1183,7 @@ void Backend::startMusePoll(const QString &scope) {
     m_museBaselineReply = (scope == "blueprint") ? m_blueprintMuseReply : m_todayMuseReply;
     m_museBaselineBrief = m_museBrief;
     m_waitingMuse = true;
+    m_musePollTimer.setInterval(5000);
     m_musePollTimer.start();
     emit changed();
 }
